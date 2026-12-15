@@ -9,7 +9,12 @@ fn capture_ecran() {
     }
     let jpeg = embryon_perception::ecran::capturer(None, 1280, 80).expect("capture d'écran");
     let img = embryon_perception::image_util::decode(&jpeg).unwrap();
-    eprintln!("capture : {}×{} ({} octets)", img.width(), img.height(), jpeg.len());
+    eprintln!(
+        "capture : {}×{} ({} octets)",
+        img.width(),
+        img.height(),
+        jpeg.len()
+    );
     assert!(img.width() > 100 && img.height() > 100);
     assert!(img.width().max(img.height()) <= 1280);
 }

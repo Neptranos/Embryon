@@ -108,3 +108,4 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 #liste-journal { list-style: none; padding: 0; margin: 0; overflow-y: auto; flex: 1; font-size: 13px; }
 #liste-journal li { padding: 6px 2px; border-bottom: 1px solid var(--bord); word-break: break-all; }
 #liste-journal .date { color: var(--discret); font-size: 11px; display: block; }
+#piece-jointe[hidden] { display: none; }

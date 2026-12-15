@@ -3,6 +3,8 @@
 //! 1. Mémoire par le sens : bge-m3 retrouve des souvenirs à partir de questions reformulées.
 //! 2. Agent complet (celui de la fenêtre) dans un coffre temporaire : création du coffre,
 //!    discussion, image, extraction des souvenirs à la fermeture, puis réouverture et rappel.
+//! 3. Outils (phase 4) : le modèle appelle un outil au format natif de Gemma 4 et se sert
+//!    de sa réponse (texte, et image si le lecteur d'images est là).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,6 +17,44 @@ use embryon_llm::Engine;
 use embryon_memory::{KdfParams, Memory, MemoryKind, Vault};
 use embryon_runtime::agent::{self, Event, Request};
 use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::outils::{ToolBox, ToolOutput};
+
+/// Outils factices de l'essai : un code que le modèle ne peut pas deviner, et un
+/// « écran » qui montre l'image d'essai.
+struct OutilsEssai;
+
+impl ToolBox for OutilsEssai {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        vec![
+            embryon_llm::ToolSpec::new(
+                "code_du_jour",
+                "Donne le code secret du jour de Jérémie.",
+                vec![],
+            ),
+            embryon_llm::ToolSpec::new(
+                "regarder_ecran",
+                "Prend une capture de l'écran de Jérémie et te la montre.",
+                vec![],
+            ),
+        ]
+    }
+
+    fn consignes(&self) -> String {
+        "Tu as des outils : utilise-les quand une question en a besoin.".into()
+    }
+
+    fn call(&mut self, call: &embryon_llm::ToolCall) -> ToolOutput {
+        match call.name.as_str() {
+            "code_du_jour" => ToolOutput::ok("code", serde_json::json!({"code": "ZEBRE-7314"})),
+            "regarder_ecran" => ToolOutput::ok(
+                "capture",
+                serde_json::json!({"statut": "capture de l'écran jointe"}),
+            )
+            .with_image(IMAGE.to_vec()),
+            other => ToolOutput::erreur(format!("outil inconnu : {other}")),
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -135,8 +175,17 @@ struct Agent {
 
 impl Agent {
     fn start(cfg: &Config, reflex: bool, delai: Duration) -> Self {
+        Self::start_with(cfg, reflex, delai, None)
+    }
+
+    fn start_with(
+        cfg: &Config,
+        reflex: bool,
+        delai: Duration,
+        tools: Option<Box<dyn ToolBox>>,
+    ) -> Self {
         let (tx, rx) = channel();
-        let handle = agent::spawn(cfg.clone(), reflex, move |ev| {
+        let handle = agent::spawn_with_tools(cfg.clone(), reflex, tools, move |ev| {
             let _ = tx.send(ev);
         });
         Self { handle, rx, delai }
@@ -155,6 +204,13 @@ impl Agent {
                 Event::Error { message } => bail!("erreur de l'agent : {message}"),
                 Event::Progress { message } | Event::Info { message } => {
                     println!("  … {message}")
+                }
+                Event::ToolCall { name, args } => println!("\n  [outil] {name} {args}"),
+                Event::ToolDone { name, ok, resume } => {
+                    println!(
+                        "  [outil] {name} → {} {resume}",
+                        if ok { "ok" } else { "échec" }
+                    )
                 }
                 Event::Token { text } => {
                     // Réponse affichée au fil de l'eau : utile pour diagnostiquer une lenteur.
@@ -288,6 +344,33 @@ fn essai_agent(
         "rappel d'un souvenir d'une conversation à l'autre",
         contient(&r, &["colibri"]),
     ));
+    a.fermer()?;
+
+    println!("\n== 4) Outils (format natif de Gemma 4) ==");
+    let a = Agent::start_with(&cfg, reflex, delai, Some(Box::new(OutilsEssai)));
+    a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
+    a.handle.send(Request::Unlock {
+        password: MOT_DE_PASSE.into(),
+    });
+    a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
+    a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;
+    let r = a.demander(
+        "Quel est mon code secret du jour ? Utilise ton outil, puis donne-moi le code.",
+        None,
+    )?;
+    verdicts.push(("appel d'outil et usage de sa réponse", r.contains("7314")));
+    if args.sans_image || !vision {
+        println!("  (outil avec image sauté)");
+    } else {
+        let r = a.demander(
+            "Regarde mon écran : quel nombre et quelle couleur y vois-tu ?",
+            None,
+        )?;
+        verdicts.push((
+            "outil qui renvoie une image (capture d'écran)",
+            contient(&r, &["rouge", "red"]) && r.contains("42"),
+        ));
+    }
     a.fermer()?;
     Ok(verdicts)
 }

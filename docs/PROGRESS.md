@@ -83,6 +83,43 @@ le GPU reste au cœur Gemma 4.
 4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
    processeur chauffe en veille, voix personnalisée.
 
+## Phase 4 — Perception et actions (fil parallèle, branche `claude/project-thread-yusgrr`)
+
+Basée sur la branche de la voix (PR #2), avec la dernière version des phases 1-2 fusionnée.
+Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON.cmd`).
+
+| Élément | État |
+|---|---|
+| Appels d'outils au format natif de Gemma 4 (`crates/embryon-llm/src/tools.rs` : `<\|tool>declaration…`, `<\|tool_call>call:…`, `<\|tool_response>response:…`), repris du modèle Jinja officiel ; la réponse continue dans le même tour, images comprises | fait, testé (format) ; essai réel : étape 4 de `embryon essai` |
+| Boucle d'outils dans l'agent (`spawn_with_tools`, 12 appels max par réponse) et journal d'activité chiffré dans le coffre (table `journal` : pages visitées, outils, validations, capteurs, accessoires) | fait |
+| Validations demandées à Jérémie (`embryon_core::Approbations`) : carte Accepter/Refuser dans la fenêtre, refus au bout de 5 min | fait, testé |
+| **Navigateur** `crates/embryon-browser` : Brave officiel, profil dédié (`%LOCALAPPDATA%\Embryon\navigateur`, sans gestionnaire de mots de passe ni accès des sites au micro/caméra), lancé hors de l'écran et montré en direct dans un panneau à côté du chat ; Jérémie peut cliquer/taper dedans ou afficher la vraie fenêtre | fait ; essai de bout en bout vert sur Chromium (Linux) ; job CI `perception-windows` avec le vrai Brave |
+| Pilotage par le protocole DevTools, client écrit à la main (`cdp.rs`, WebSocket locale 127.0.0.1 uniquement) | fait |
+| Lecture en texte nettoyé (readability via `dom_smoothie`, sinon page entière sans scripts), découpée en parties ; éléments cliquables numérotés | fait, testé |
+| Garde : connexion, achat, envoi de formulaire, téléchargement de programme → validation ; sites interdits ; formulaires envoyés par la page elle-même interceptés (`Fetch`) ; fenêtres surgissantes ramenées dans l'onglet | fait, testé |
+| Outils de l'agent : `chercher_web`, `ouvrir_page`, `lire_page`, `cliquer`, `ecrire`, `page_precedente`, `defiler`, `voir_page` | fait |
+| **Perception** `crates/embryon-perception` : interrupteurs + voyants (micro allumé par défaut, écran/caméra/accessoires coupés) ; si Embryon a besoin d'un capteur coupé, il le demande pour cette fois | fait, testé |
+| Écran (`xcap`), caméra (`nokhwa`, Media Foundation, JPEG décodé en Rust), accessoires (USB `nusb`, audio `cpal`, écrans, caméras) avec alerte branché/débranché ; images gardées en mémoire vive seulement | fait, compile pour Windows ; capture d'écran testée en CI Windows |
+| Boutons 🖥 / 📷 : Jérémie joint une capture de son écran ou une photo à son message | fait |
+| Contrôle CI « seul le navigateur va sur Internet » : aucun client HTTP dans `embryon`, `embryon-fenetre`, `embryon-voix` | fait (job `rust-linux`) |
+| `INSTALLER.cmd` installe Brave (winget `Brave.Brave`) | fait |
+
+**Choix faits (à valider par Jérémie si besoin)** :
+- Panneau = diffusion d'images de l'onglet (screencast) plutôt qu'une fenêtre Brave incrustée : plus fiable
+  sous Windows, et le bouton « Fenêtre » affiche la vraie fenêtre Brave à tout moment.
+- Une recherche tapée dans le champ de recherche d'un site est un envoi de formulaire : elle demande
+  validation. L'outil `chercher_web` passe par l'adresse de Brave Search, sans formulaire.
+- Le profil Brave lui-même (historique, cookies) est protégé par Windows comme un Brave normal ; le journal
+  de navigation d'Embryon, lui, est dans le coffre chiffré.
+
+**Prochaine étape exacte (phase 4)** :
+1. Vérifier les jobs CI `perception-windows` (Brave réel, capture d'écran) et `essai-agent` (étape 4 : outils).
+2. Sur le PC de Jérémie : `EMBRYON.cmd`, demander « cherche … sur le web », « regarde mon écran » ;
+   vérifier la caméra et la liste des accessoires.
+3. Reste de la phase 4 : micro dans la fenêtre (avec la voix de la phase 3), exécution de code en bac à
+   sable, génération d'images (stable-diffusion.cpp), lecteur d'empreinte (Windows Hello), pilotage
+   d'accessoires (Bluetooth, domotique) avec validation.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -118,3 +155,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : 1er essai CI LoRA : cible `llama-cli` inexistante dans QVAC Fabric → retirée.
 - 2026-12-15 : phase 2 commencée : coffre chiffré, mémoire, embeddings, charte.
 - 2026-12-15 : images, base documentaire, fenêtre Tauri ; runner GPU auto-hébergé préparé.
+- 2026-12-15 : phase 4 : outils Gemma 4, navigateur Brave piloté, perception, validations, journal.
