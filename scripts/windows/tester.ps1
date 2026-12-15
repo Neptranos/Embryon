@@ -9,10 +9,10 @@
     presse-papiers : il suffit de le coller dans la discussion avec Claude.
 
 .PARAMETER Etapes
-    lora, bench (par défaut : les deux).
+    lora, essai, voix, bench (par défaut : tous).
 #>
 [CmdletBinding()]
-param([string[]] $Etapes = @('lora', 'bench'))
+param([string[]] $Etapes = @('lora', 'essai', 'voix', 'bench'))
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'commun.ps1')
@@ -34,6 +34,16 @@ try {
         & $EmbryonExe lora-test
         $codeLora = $LASTEXITCODE
         Write-Host "Code de sortie lora-test : $codeLora"
+    }
+    if ($Etapes -contains 'essai') {
+        Write-Titre 'Essai de bout en bout : mémoire, image, agent (réflexe Gemma 4 E4B)'
+        & $EmbryonExe essai --reflex
+        Write-Host "Code de sortie essai : $LASTEXITCODE"
+    }
+    if ($Etapes -contains 'voix') {
+        Write-Titre 'Voix : reconnaissance de la phrase d''éveil (Qwen3-ASR)'
+        & $EmbryonExe ecoute (Join-Path $RepoRoot 'data\essai\eveil.wav') --attendre-eveil
+        Write-Host "Code de sortie voix : $LASTEXITCODE"
     }
     if ($Etapes -contains 'bench') {
         Write-Titre 'Mesure de vitesse'

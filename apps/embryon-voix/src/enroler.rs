@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
 use embryon_core::Config;
 use embryon_voice::audio::Microphone;
-use embryon_voice::resample::Resampler;
+use embryon_voice::filtered::FilteredResampler as Resampler;
 use embryon_voice::text::{levenshtein, phonetic};
 use embryon_voice::{read_wav, Heard, Listener, VoiceConfig, VoicePrint, SAMPLE_RATE};
 

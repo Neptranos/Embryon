@@ -7,9 +7,10 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 
 - **Phase en cours** : 1 (fondations, validation CI) et 2 (MVP texte + image + mémoire) en parallèle.
 - **Branche de travail** : `claude/project-thread-8vxk9i` (PR vers `main`).
-- **Jérémie n'a pas accès à son PC pour l'instant** : tout ce qui peut l'être est validé en CI
-  (GitHub Actions Windows + Vulkan logiciel Lavapipe). Les mesures réelles sur la RX 6900 XT
-  attendent qu'il lance `INSTALLER.cmd` puis `TESTER.cmd`.
+- **Jérémie n'a pas accès à son PC pour l'instant** (retour prévu le 16 au soir ou le 17) : tout ce qui
+  peut l'être est validé en CI (GitHub Actions Windows + Vulkan logiciel Lavapipe). Les mesures réelles
+  sur la RX 6900 XT viendront du job `gpu-6900xt` dès qu'il aura lancé `INSTALLER.cmd` puis `RUNNER-GPU.cmd`
+  (runner auto-hébergé ; job actif seulement si la variable de dépôt `GPU_RUNNER` = 1).
 
 ## Phase 1 — Fondations
 
@@ -24,7 +25,8 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 | CI Linux (fmt, clippy, tests) | à vérifier sur la PR |
 | CI Windows (compilation Vulkan exacte + `embryon info` sur Lavapipe) | à vérifier sur la PR |
 | CI test LoRA Gemma 4 (fumée Vulkan Lavapipe + test complet processeur) | à lancer (commit avec `[lora]`) |
-| Mesures réelles sur la RX 6900 XT | en attente de Jérémie |
+| Runner GPU auto-hébergé (`RUNNER-GPU.cmd`) + job CI `gpu-6900xt` | fait, en attente du PC de Jérémie |
+| Mesures réelles sur la RX 6900 XT | en attente (job `gpu-6900xt`) |
 
 Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust, avec une vitesse mesurée
 (sur la carte de Jérémie).
@@ -41,13 +43,16 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Commandes `embryon memoire`, `embryon coffre` | fait |
 | Lecture d'images (`/image` dans le chat ; mtmd + `mmproj-F16.gguf` de Gemma 4, chargé à la demande) | fait, non testé avec le vrai modèle |
 | Base documentaire (`embryon docs ajouter` : texte, code, PDF → morceaux + vecteurs dans le coffre ; extraits rappelés dans le chat) | fait, testé (stockage) |
-| Interface Tauri | à faire |
+| Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, à lancer |
+| Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
 
 ## Prochaine étape exacte
 
-1. Vérifier la CI (`rust-linux`, `windows` : SQLCipher + OpenSSL embarqué compilés avec MSVC, `lora-gemma4`).
-2. Phase 2 : interface Tauri (fenêtre de discussion, déverrouillage, souvenirs, images par glisser-déposer).
-3. Puis TESTER.cmd étendu (mémoire, image) et CI qui teste la mémoire avec un vrai petit modèle.
+1. Vérifier la CI (`windows` : SQLCipher + Tauri en MSVC ; `lora-gemma4` du commit a2942aa, test de fumée
+   Lavapipe très lent) ; puis pousser un commit avec `[essai]` pour lancer `essai-agent` ; corriger si rouge.
+2. Phase 2 terminée côté code dès que `essai-agent` est vert ; mesures réelles via le job `gpu-6900xt`
+   quand Jérémie aura lancé `RUNNER-GPU.cmd`.
+3. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
 
 ## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
 
@@ -68,6 +73,25 @@ le GPU reste au cœur Gemma 4.
 | Conversation duplex avec l'agent (`embryon-voix converser`, mémoire et charte comprises) | fait, non testé avec micro réel |
 | `embryon-voix auto-test` : scénario complet sans micro (voix de synthèse) | fait ; job CI `voix-windows` |
 | Déverrouillage : **décidé par Jérémie (2026-12-15) : mot de passe au démarrage, puis la voix** (déjà le fonctionnement de `converser`) | fait |
+
+### Variante par llama.cpp (Qwen3-ASR, `embryon ecoute`), apportée par le fil des phases 1-2
+
+Constat clé (2026-12-15) : le llama.cpp embarqué par `llama-cpp-2` 0.1.161 sait **entendre** (Qwen3-ASR,
+Gemma 4 E2B/E4B audio) et **parler** (Qwen3-TTS, Pocket TTS : API expérimentale `mtmd_gen_audio_*` /
+`mtmd_helper_gen_audio_*`, déjà présente dans les liaisons). Toute la voix passe donc par le même moteur,
+une seule copie de ggml, en Vulkan. Whisper (whisper-rs) est écarté : deux copies de ggml dans le même
+exécutable entrent en conflit.
+
+| Élément | État |
+|---|---|
+| Reconnaissance vocale Qwen3-ASR 0.6B (`crates/embryon-llm/src/asr.rs`, ggml-org/Qwen3-ASR-0.6B-GGUF) | fait, à tester en CI |
+| Micro (cpal/WASAPI), rééchantillonnage, détection de parole par l'énergie (`crates/embryon-voice`) | fait, testé (signaux synthétiques) |
+| Phrase d'éveil « Réveille-toi Embryon » : transcription + ressemblance sans accents (`wake.rs`) | fait, testé |
+| `embryon ecoute [fichier] [--toujours] [--attendre-eveil]` ; `data/essai/eveil.wav` (espeak-ng) | fait |
+
+Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix complète ; Qwen3-ASR
+(GPU, même ggml que le cœur) reste une alternative à comparer sur le PC de Jérémie. Les modules légers
+`vad`, `wake`, `resample`, `micro` de cette variante vivent dans `crates/embryon-voice` (sans moteurs).
 
 **Prochaine étape exacte (voix)** :
 1. Vérifier le job CI `voix-windows` (compilation MSVC, DLL sherpa-onnx, auto-test).
@@ -111,3 +135,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : squelette phase 1, scripts Windows, CI.
 - 2026-12-15 : 1er essai CI LoRA : cible `llama-cli` inexistante dans QVAC Fabric → retirée.
 - 2026-12-15 : phase 2 commencée : coffre chiffré, mémoire, embeddings, charte.
+- 2026-12-15 : images, base documentaire, fenêtre Tauri ; runner GPU auto-hébergé préparé.

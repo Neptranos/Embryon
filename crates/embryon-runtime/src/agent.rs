@@ -42,6 +42,8 @@ pub enum Request {
     Forget { id: i64 },
     /// Retenir un texte.
     Remember { text: String },
+    /// Ajouter un document (texte, code, PDF) à la base de savoir.
+    AddDocument { name: String, bytes: Vec<u8> },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -309,6 +311,16 @@ fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Eve
                         emit(Event::Memories {
                             items: memory.list_memories(200)?,
                         });
+                    }
+                    Request::AddDocument { name, bytes } => {
+                        let message =
+                            match docs::add_bytes(&mut memory, embedder.as_mut(), &name, &bytes)? {
+                                Some(n) => {
+                                    format!("« {name} » ajouté à ma base de savoir ({n} morceaux).")
+                                }
+                                None => format!("« {name} » est déjà dans ma base de savoir."),
+                            };
+                        emit(Event::Info { message });
                     }
                     Request::Quit => return Err(anyhow::anyhow!("__quit__")),
                     Request::Unlock { .. } | Request::Create { .. } | Request::Recover { .. } => {

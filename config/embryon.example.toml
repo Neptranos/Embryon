@@ -37,3 +37,13 @@ base_model = "gemma-4-E2B-it-Q8_0.gguf"
 embedding_model = "bge-m3-Q8_0.gguf"
 recall = 6           # souvenirs rappelés à chaque message
 max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
+
+[voice]
+# Reconnaissance vocale (Qwen3-ASR via llama.cpp). Pour plus de précision :
+# Qwen3-ASR-1.7B-Q8_0.gguf + mmproj-Qwen3-ASR-1.7B-Q8_0.gguf (installateur : -Modeles voix-precise).
+# asr_model = "Qwen3-ASR-0.6B-Q8_0.gguf"
+# asr_mmproj = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
+# language = "French"
+# wake_phrase = "Réveille-toi Embryon"
+# wake_threshold = 0.75
+# end_silence_ms = 800

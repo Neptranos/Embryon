@@ -21,6 +21,6 @@ embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
 embryon-runtime.workspace = true
-embryon-voice.workspace = true
+embryon-voice = { workspace = true, features = ["moteurs", "audio"] }
 rpassword.workspace = true
 ctrlc = "3.5"

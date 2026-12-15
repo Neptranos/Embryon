@@ -16,6 +16,8 @@ mod bench;
 mod chat;
 mod coffre;
 mod docs;
+mod ecoute;
+mod essai;
 mod info;
 mod lora_test;
 mod memoire;
@@ -59,6 +61,10 @@ enum Command {
     Coffre(coffre::Args),
     /// Base documentaire : ajouter, lister, retirer, chercher des documents.
     Docs(docs::Args),
+    /// Reconnaissance vocale : transcrit un fichier, ou écoute le micro (phrase d'éveil).
+    Ecoute(ecoute::Args),
+    /// Vérifie la mémoire, les images et l'agent de bout en bout (coffre temporaire).
+    Essai(essai::Args),
 }
 
 fn main() -> Result<()> {
@@ -84,6 +90,8 @@ fn main() -> Result<()> {
         Command::Charte(args) => memoire::charte(&config, args),
         Command::Coffre(args) => coffre::run(&config, args),
         Command::Docs(args) => docs::run(&config, args, cli.verbose),
+        Command::Ecoute(args) => ecoute::run(&config, args, cli.verbose),
+        Command::Essai(args) => essai::run(&config, args, cli.verbose),
     }
 }
 

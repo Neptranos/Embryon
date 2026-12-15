@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
-use embryon_voice::resample::Resampler;
+use embryon_voice::filtered::FilteredResampler as Resampler;
 use embryon_voice::text::{levenshtein, normalize};
 use embryon_voice::{
     Dialogue, Heard, Listener, Outcome, Synthesizer, VoiceConfig, VoicePrint, SAMPLE_RATE,
