@@ -313,6 +313,8 @@ fn main() {
                 approbations: approbations.clone(),
                 nav: nav.clone(),
                 perception: cfg.perception.clone(),
+                home: cfg.home.clone(),
+                python: None,
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());

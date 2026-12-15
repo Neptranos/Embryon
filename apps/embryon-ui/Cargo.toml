@@ -28,6 +28,7 @@ embryon-llm.workspace = true
 embryon-runtime.workspace = true
 embryon-browser.workspace = true
 embryon-perception.workspace = true
+embryon-sandbox.workspace = true
 anyhow.workspace = true
 # Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
 embryon-voice = { workspace = true, features = ["moteurs", "audio"] }

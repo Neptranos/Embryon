@@ -1,0 +1,18 @@
+[package]
+name = "embryon-sandbox"
+description = "Exécution de code isolée pour Embryon : Python (CPython compilé en WebAssembly/WASI) dans wasmtime, sans réseau, sans accès aux fichiers hors d'un dossier de travail, avec limites de temps et de mémoire."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+# Bytecode Alliance (Apache-2.0) : moteur WebAssembly de référence.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std", "anyhow", "parallel-compilation"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }
+
+[dev-dependencies]
+# Modules de test écrits en texte WebAssembly.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std", "anyhow", "wat"] }

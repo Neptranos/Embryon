@@ -172,11 +172,16 @@ jobs:
         run: |
           & scripts\windows\filtres.ps1 -Force
           cargo run --release -p embryon-browser --example shields_bench -- "$env:EMBRYON_HOME\navigateur\filtres"
+      - name: Python du bac à sable (comme INSTALLER.cmd)
+        shell: pwsh
+        run: |
+          & scripts\windows\bac-a-sable.ps1
+          "EMBRYON_PYTHON_WASI=$env:EMBRYON_HOME\outils\python-wasi" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
       - name: Tests du navigateur (CDP + Shields) et de la perception (capture d'écran, caméras, accessoires)
         shell: pwsh
         env:
           EMBRYON_TEST_ECRAN: "1"
-        run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -- --nocapture
+        run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -p embryon-sandbox -- --nocapture
       - name: La fenêtre compile (sans Vulkan)
         shell: pwsh
         run: cargo build --release -p embryon-ui --no-default-features
