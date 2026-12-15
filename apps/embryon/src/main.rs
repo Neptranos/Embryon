@@ -7,6 +7,7 @@
 //! embryon memoire              voir, chercher, oublier des souvenirs ; relire les conversations
 //! embryon charte               voir ou modifier la charte de personnalité
 //! embryon coffre               changer le mot de passe (ou --secours)
+//! embryon docs ajouter <x>     ajouter des documents (texte, code, PDF) à sa base de savoir
 //! embryon bench                mesurer la vitesse des modèles
 //! embryon lora-test            test prioritaire : entraînement LoRA en Vulkan
 //! ```
@@ -14,6 +15,7 @@
 mod bench;
 mod chat;
 mod coffre;
+mod docs;
 mod info;
 mod lora_test;
 mod memoire;
@@ -56,6 +58,8 @@ enum Command {
     Charte(memoire::CharteArgs),
     /// Change le mot de passe du coffre (ou le réinitialise avec le code de secours).
     Coffre(coffre::Args),
+    /// Base documentaire : ajouter, lister, retirer, chercher des documents.
+    Docs(docs::Args),
 }
 
 fn main() -> Result<()> {
@@ -80,6 +84,7 @@ fn main() -> Result<()> {
         Command::Memoire(args) => memoire::run(&config, args, cli.verbose),
         Command::Charte(args) => memoire::charte(&config, args),
         Command::Coffre(args) => coffre::run(&config, args),
+        Command::Docs(args) => docs::run(&config, args, cli.verbose),
     }
 }
 

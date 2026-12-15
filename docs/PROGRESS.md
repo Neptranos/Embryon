@@ -40,15 +40,14 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Charte modifiable (`config/charte.md`, `embryon charte`) | fait |
 | Commandes `embryon memoire`, `embryon coffre` | fait |
 | Lecture d'images (`/image` dans le chat ; mtmd + `mmproj-F16.gguf` de Gemma 4, chargé à la demande) | fait, non testé avec le vrai modèle |
-| Lecture de documents (PDF, texte) → base RAG | à faire |
+| Base documentaire (`embryon docs ajouter` : texte, code, PDF → morceaux + vecteurs dans le coffre ; extraits rappelés dans le chat) | fait, testé (stockage) |
 | Interface Tauri | à faire |
 
 ## Prochaine étape exacte
 
 1. Vérifier la CI (`rust-linux`, `windows` : SQLCipher + OpenSSL embarqué compilés avec MSVC, `lora-gemma4`).
-2. Phase 2 : documents (PDF/texte → morceaux + vecteurs dans le coffre, `embryon docs ajouter`,
-   rappel dans le chat comme les souvenirs).
-3. Puis interface Tauri (fenêtre de discussion), puis TESTER.cmd étendu (mémoire, image).
+2. Phase 2 : interface Tauri (fenêtre de discussion, déverrouillage, souvenirs, images par glisser-déposer).
+3. Puis TESTER.cmd étendu (mémoire, image) et CI qui teste la mémoire avec un vrai petit modèle.
 
 ## Choix techniques à retenir
 

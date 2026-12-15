@@ -5,7 +5,8 @@
 //! - `conversations`, `messages` : tout ce qui a été dit ;
 //! - `souvenirs` : ce qu'Embryon retient (faits, préférences, humeurs, corrections) ;
 //! - `souvenirs_fts` : index plein texte des souvenirs ;
-//! - `souvenirs_vec` : vecteurs des souvenirs (créée dès que la dimension est connue).
+//! - `souvenirs_vec` : vecteurs des souvenirs (créée dès que la dimension est connue) ;
+//! - `documents`, `morceaux`, `morceaux_fts`, `morceaux_vec` : base documentaire (RAG).
 
 use std::path::Path;
 use std::sync::Once;
@@ -165,6 +166,29 @@ impl Memory {
              CREATE TRIGGER IF NOT EXISTS souvenirs_au AFTER UPDATE OF contenu ON souvenirs BEGIN
                  INSERT INTO souvenirs_fts(souvenirs_fts, rowid, contenu) VALUES ('delete', old.id, old.contenu);
                  INSERT INTO souvenirs_fts(rowid, contenu) VALUES (new.id, new.contenu);
+             END;
+             CREATE TABLE IF NOT EXISTS documents (
+                 id INTEGER PRIMARY KEY,
+                 chemin TEXT NOT NULL UNIQUE,
+                 titre TEXT NOT NULL,
+                 ajoute TEXT NOT NULL,
+                 empreinte TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS morceaux (
+                 id INTEGER PRIMARY KEY,
+                 document INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                 ordre INTEGER NOT NULL,
+                 texte TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS morceaux_doc ON morceaux(document, ordre);
+             CREATE VIRTUAL TABLE IF NOT EXISTS morceaux_fts USING fts5(
+                 texte, content='morceaux', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+             );
+             CREATE TRIGGER IF NOT EXISTS morceaux_ai AFTER INSERT ON morceaux BEGIN
+                 INSERT INTO morceaux_fts(rowid, texte) VALUES (new.id, new.texte);
+             END;
+             CREATE TRIGGER IF NOT EXISTS morceaux_ad AFTER DELETE ON morceaux BEGIN
+                 INSERT INTO morceaux_fts(morceaux_fts, rowid, texte) VALUES ('delete', old.id, old.texte);
              END;",
         )?;
         self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
@@ -197,10 +221,12 @@ impl Memory {
         if self.dim == Some(dim) && self.meta("embedding_model")?.as_deref() == Some(model_name) {
             return Ok(());
         }
-        self.conn
-            .execute_batch("DROP TABLE IF EXISTS souvenirs_vec;")?;
+        self.conn.execute_batch(
+            "DROP TABLE IF EXISTS souvenirs_vec; DROP TABLE IF EXISTS morceaux_vec;",
+        )?;
         self.conn.execute_batch(&format!(
-            "CREATE VIRTUAL TABLE souvenirs_vec USING vec0(embedding float[{dim}] distance_metric=cosine);"
+            "CREATE VIRTUAL TABLE souvenirs_vec USING vec0(embedding float[{dim}] distance_metric=cosine);
+             CREATE VIRTUAL TABLE morceaux_vec USING vec0(embedding float[{dim}] distance_metric=cosine);"
         ))?;
         self.set_meta("embedding_dim", &dim.to_string())?;
         self.set_meta("embedding_model", model_name)?;
@@ -369,20 +395,15 @@ impl Memory {
 
     /// Recherche plein texte (mots-clés, sans accents ni casse).
     pub fn search_text(&self, query: &str, k: usize) -> Result<Vec<MemoryItem>> {
-        let terms: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() >= 3)
-            .map(|w| format!("\"{w}\""))
-            .collect();
-        if terms.is_empty() {
+        let Some(q) = fts_query(query) else {
             return Ok(Vec::new());
-        }
+        };
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.genre, s.contenu, s.importance, s.cree
              FROM souvenirs_fts f JOIN souvenirs s ON s.id = f.rowid
              WHERE souvenirs_fts MATCH ?1 ORDER BY rank LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![terms.join(" OR "), k as i64], row_to_memory)?;
+        let rows = stmt.query_map(params![q, k as i64], row_to_memory)?;
         let out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         self.touch(out.iter().map(|m| m.id))?;
         Ok(out)
@@ -397,6 +418,216 @@ impl Memory {
             )?;
         }
         Ok(())
+    }
+}
+
+/// Un document de la base documentaire.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocumentInfo {
+    /// Identifiant.
+    pub id: i64,
+    /// Chemin d'origine.
+    pub path: String,
+    /// Titre.
+    pub title: String,
+    /// Nombre de morceaux.
+    pub chunks: i64,
+    /// Date d'ajout.
+    pub added_at: String,
+}
+
+/// Un extrait de document retrouvé.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChunkHit {
+    /// Identifiant du morceau.
+    pub id: i64,
+    /// Titre du document.
+    pub title: String,
+    /// Texte du morceau.
+    pub text: String,
+    /// Distance cosinus (0 = identique) ; `None` pour un résultat plein texte.
+    pub distance: Option<f64>,
+}
+
+impl Memory {
+    /// Empreinte enregistrée pour un chemin (pour sauter les documents inchangés).
+    pub fn document_fingerprint(&self, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT empreinte FROM documents WHERE chemin = ?1",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Ajoute (ou remplace) un document découpé en morceaux, avec leurs vecteurs si fournis.
+    pub fn add_document(
+        &mut self,
+        path: &str,
+        title: &str,
+        fingerprint: &str,
+        chunks: &[(String, Option<Vec<f32>>)],
+    ) -> Result<i64> {
+        let dim = self.dim;
+        let tx = self.conn.transaction()?;
+        if let Some(old) = tx
+            .query_row("SELECT id FROM documents WHERE chemin = ?1", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+        {
+            if dim.is_some() {
+                tx.execute(
+                    "DELETE FROM morceaux_vec WHERE rowid IN (SELECT id FROM morceaux WHERE document = ?1)",
+                    [old],
+                )?;
+            }
+            tx.execute("DELETE FROM morceaux WHERE document = ?1", [old])?;
+            tx.execute("DELETE FROM documents WHERE id = ?1", [old])?;
+        }
+        tx.execute(
+            "INSERT INTO documents(chemin, titre, ajoute, empreinte) VALUES (?1, ?2, ?3, ?4)",
+            params![path, title, now(), fingerprint],
+        )?;
+        let doc = tx.last_insert_rowid();
+        for (i, (text, emb)) in chunks.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO morceaux(document, ordre, texte) VALUES (?1, ?2, ?3)",
+                params![doc, i as i64, text],
+            )?;
+            let id = tx.last_insert_rowid();
+            if let (Some(e), Some(d)) = (emb, dim) {
+                if e.len() != d {
+                    bail!("vecteur de dimension {} au lieu de {d}", e.len());
+                }
+                tx.execute(
+                    "INSERT INTO morceaux_vec(rowid, embedding) VALUES (?1, ?2)",
+                    params![id, f32_bytes(e)],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(doc)
+    }
+
+    /// Liste des documents.
+    pub fn list_documents(&self) -> Result<Vec<DocumentInfo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, d.chemin, d.titre, d.ajoute,
+                    (SELECT count(*) FROM morceaux m WHERE m.document = d.id)
+             FROM documents d ORDER BY d.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DocumentInfo {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                title: r.get(2)?,
+                added_at: r.get(3)?,
+                chunks: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Retire un document.
+    pub fn delete_document(&self, id: i64) -> Result<bool> {
+        if self.dim.is_some() {
+            self.conn.execute(
+                "DELETE FROM morceaux_vec WHERE rowid IN (SELECT id FROM morceaux WHERE document = ?1)",
+                [id],
+            )?;
+        }
+        self.conn
+            .execute("DELETE FROM morceaux WHERE document = ?1", [id])?;
+        Ok(self
+            .conn
+            .execute("DELETE FROM documents WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// Morceaux sans vecteur (après un changement de modèle d'embeddings).
+    pub fn chunks_without_embedding(&self) -> Result<Vec<(i64, String)>> {
+        let sql = if self.dim.is_some() {
+            "SELECT id, texte FROM morceaux WHERE id NOT IN (SELECT rowid FROM morceaux_vec) ORDER BY id"
+        } else {
+            "SELECT id, texte FROM morceaux ORDER BY id"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Enregistre le vecteur d'un morceau.
+    pub fn set_chunk_embedding(&self, id: i64, embedding: &[f32]) -> Result<()> {
+        if self.dim != Some(embedding.len()) {
+            bail!("dimension de vecteur inattendue");
+        }
+        self.conn
+            .execute("DELETE FROM morceaux_vec WHERE rowid = ?1", [id])?;
+        self.conn.execute(
+            "INSERT INTO morceaux_vec(rowid, embedding) VALUES (?1, ?2)",
+            params![id, f32_bytes(embedding)],
+        )?;
+        Ok(())
+    }
+
+    /// Recherche d'extraits par le sens.
+    pub fn search_chunks_by_embedding(&self, embedding: &[f32], k: usize) -> Result<Vec<ChunkHit>> {
+        if self.dim.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, d.titre, m.texte, v.distance
+             FROM (SELECT rowid, distance FROM morceaux_vec WHERE embedding MATCH ?1 AND k = ?2) v
+             JOIN morceaux m ON m.id = v.rowid JOIN documents d ON d.id = m.document
+             ORDER BY v.distance",
+        )?;
+        let rows = stmt.query_map(params![f32_bytes(embedding), k as i64], |r| {
+            Ok(ChunkHit {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                text: r.get(2)?,
+                distance: Some(r.get(3)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Recherche d'extraits par mots-clés.
+    pub fn search_chunks_text(&self, query: &str, k: usize) -> Result<Vec<ChunkHit>> {
+        let Some(q) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, d.titre, m.texte
+             FROM morceaux_fts f JOIN morceaux m ON m.id = f.rowid JOIN documents d ON d.id = m.document
+             WHERE morceaux_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![q, k as i64], |r| {
+            Ok(ChunkHit {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                text: r.get(2)?,
+                distance: None,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+/// Transforme une phrase en requête FTS5 sûre (mots de 3 lettres ou plus, reliés par OR).
+fn fts_query(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(|w| format!("\"{w}\""))
+        .collect();
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" OR "))
     }
 }
 
@@ -498,6 +729,53 @@ mod tests {
         assert!(m.delete_memory(a).unwrap());
         assert!(m.search_text("cafe", 5).unwrap().is_empty());
         assert_eq!(m.search_by_embedding(&[1.0, 0.0, 0.0], 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn documents_add_replace_search_delete() {
+        let (_d, v) = setup();
+        let mut m = Memory::open(&v).unwrap();
+        m.set_embedding_dim(2, "t").unwrap();
+        let chunks = vec![
+            (
+                "La tarte Tatin se cuit à 180 °C.".to_string(),
+                Some(vec![1.0, 0.0]),
+            ),
+            (
+                "Le moteur Vulkan tourne sur Radeon.".to_string(),
+                Some(vec![0.0, 1.0]),
+            ),
+        ];
+        let _id = m
+            .add_document("/docs/a.md", "Notes", "h1", &chunks)
+            .unwrap();
+        assert_eq!(m.list_documents().unwrap()[0].chunks, 2);
+        assert_eq!(
+            m.document_fingerprint("/docs/a.md").unwrap().as_deref(),
+            Some("h1")
+        );
+        let hit = &m.search_chunks_by_embedding(&[0.1, 0.9], 1).unwrap()[0];
+        assert!(hit.text.contains("Vulkan") && hit.title == "Notes");
+        assert!(m.search_chunks_text("tatin", 3).unwrap()[0]
+            .text
+            .contains("Tatin"));
+        // Remplacement : l'ancien contenu disparaît.
+        let id2 = m
+            .add_document(
+                "/docs/a.md",
+                "Notes",
+                "h2",
+                &[("Nouveau texte".to_string(), Some(vec![1.0, 0.0]))],
+            )
+            .unwrap();
+
+        assert!(m.search_chunks_text("tatin", 3).unwrap().is_empty());
+        assert!(m.delete_document(id2).unwrap());
+        assert!(m.list_documents().unwrap().is_empty());
+        assert!(m
+            .search_chunks_by_embedding(&[1.0, 0.0], 3)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

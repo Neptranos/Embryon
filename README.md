@@ -28,6 +28,7 @@ embryon lora-test            entraîner un petit expert LoRA en Vulkan et vérif
 embryon memoire              voir / chercher / oublier des souvenirs ; --relire extrait ceux des conversations
 embryon charte               voir ou modifier la charte de personnalité (--modifier fichier.md)
 embryon coffre               changer le mot de passe du coffre (--secours si oublié)
+embryon docs ajouter <x>     ajouter des documents (texte, code, PDF) à sa base de savoir chiffrée
 ```
 
 Dans `embryon chat` : `/image <fichier> [question]`, `/souvenirs [mots]`, `/retiens <texte>`, `/oublie <n°>`, `/reset`, `/quitter`.

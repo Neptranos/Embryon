@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use embryon_core::Config;
 use embryon_llm::{ChatSession, Embedder, Model, SessionOptions};
-use embryon_memory::{Memory, MemoryItem, MemoryKind};
+use embryon_memory::{ChunkHit, Memory, MemoryItem, MemoryKind};
 
 /// Souvenirs pertinents pour un message : recherche par le sens + par mots-clés.
 pub fn recall(
@@ -38,17 +38,32 @@ pub fn recall(
 }
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.
+#[cfg(test)]
 pub fn with_memories(message: &str, memories: &[MemoryItem]) -> String {
-    if memories.is_empty() {
+    with_context(message, memories, &[])
+}
+
+/// Message envoyé au modèle : souvenirs, extraits de documents, puis le message.
+pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit]) -> String {
+    if memories.is_empty() && chunks.is_empty() {
         return message.to_owned();
     }
-    let mut s = String::from(
-        "[Souvenirs qui peuvent être utiles — ne les cite pas s'ils ne servent pas]\n",
-    );
-    for m in memories {
-        s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content));
+    let mut s = String::new();
+    if !memories.is_empty() {
+        s.push_str("[Souvenirs qui peuvent être utiles — ne les cite pas s'ils ne servent pas]\n");
+        for m in memories {
+            s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content));
+        }
+        s.push('\n');
     }
-    s.push_str("\n[Message]\n");
+    if !chunks.is_empty() {
+        s.push_str("[Extraits de documents de l'utilisateur — cite le titre si tu t'en sers]\n");
+        for c in chunks {
+            s.push_str(&format!("« {} » : {}\n", c.title, c.text));
+        }
+        s.push('\n');
+    }
+    s.push_str("[Message]\n");
     s.push_str(message);
     s
 }

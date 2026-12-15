@@ -8,7 +8,7 @@ use embryon_core::Config;
 use embryon_llm::{Embedder, Engine, LoadOptions, Model, SessionOptions};
 use embryon_memory::{Memory, MemoryKind};
 
-use crate::{coffre, souvenirs};
+use crate::{coffre, docs, souvenirs};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -193,10 +193,16 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             let prompt = match &store {
                 Some(m) => {
                     let found = souvenirs::recall(cfg, m, embedder.as_mut(), line)?;
-                    if verbose && !found.is_empty() {
-                        eprintln!("  (souvenirs rappelés : {})", found.len());
+                    let extracts =
+                        docs::recall(m, embedder.as_mut(), line, 3, cfg.memory.max_distance)?;
+                    if verbose && (!found.is_empty() || !extracts.is_empty()) {
+                        eprintln!(
+                            "  (souvenirs rappelés : {}, extraits de documents : {})",
+                            found.len(),
+                            extracts.len()
+                        );
                     }
-                    souvenirs::with_memories(line, &found)
+                    souvenirs::with_context(line, &found, &extracts)
                 }
                 None => line.to_owned(),
             };
@@ -339,6 +345,14 @@ pub fn prepare_index(cfg: &Config, mem: &mut Memory, e: &mut Embedder<'_>) -> Re
         for m in missing {
             let v = e.embed(&m.content)?;
             mem.set_memory_embedding(m.id, &v)?;
+        }
+    }
+    let chunks = mem.chunks_without_embedding()?;
+    if !chunks.is_empty() {
+        eprintln!("Indexation de {} extrait(s) de documents…", chunks.len());
+        for (id, text) in chunks {
+            let v = e.embed(&text)?;
+            mem.set_chunk_embedding(id, &v)?;
         }
     }
     Ok(())

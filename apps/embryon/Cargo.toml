@@ -24,3 +24,4 @@ embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
 rpassword.workspace = true
+pdf-extract.workspace = true
