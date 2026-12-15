@@ -173,6 +173,10 @@ function Install-Embryon {
     Assert-VulkanSdk
     Enter-VsDevShell
     if (-not (Use-StrawberryPerl)) { throw 'Strawberry Perl introuvable (nécessaire à la mémoire chiffrée) : lance d''abord l''étape « prerequis ».' }
+    # Ninja plutôt que MSBuild : avec MSBuild en parallèle, l'étape « install » du
+    # sous-projet vulkan-shaders-gen de llama.cpp peut partir avant sa configuration
+    # (vu en CI avec Visual Studio 18 : « Not a file: …/cmake_install.cmake »).
+    if (Test-Commande ninja) { $env:CMAKE_GENERATOR = 'Ninja' }
     Push-Location $RepoRoot
     try {
         cargo build --release
