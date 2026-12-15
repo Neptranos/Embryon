@@ -4,7 +4,8 @@
 //! Cette coquille relaie les demandes de la page vers l'agent, et les
 //! événements de l'agent vers la page (événement « embryon »). Elle possède
 //! aussi les capteurs (interrupteurs et voyants), les validations demandées à
-//! Jérémie et le navigateur Brave montré dans le panneau.
+//! Jérémie et le navigateur intégré (onglet WebView2 + Shields de Brave),
+//! placé dans le panneau à côté du chat.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -13,11 +14,10 @@ mod outils;
 use std::sync::Arc;
 use std::time::Duration;
 
-use embryon_browser::UserInput;
 use embryon_core::{Approbations, Config};
 use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
-use outils::{NavHolder, Outils};
+use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Manager, WindowEvent};
 
 /// Relaie une demande de la page vers l'agent.
@@ -155,23 +155,10 @@ async fn navigateur_retour(nav: tauri::State<'_, Arc<NavHolder>>) -> Result<(), 
     .map_err(|e| e.to_string())?
 }
 
+/// La page indique où placer l'onglet du navigateur (ou de le cacher).
 #[tauri::command]
-fn navigateur_entree(
-    nav: tauri::State<'_, Arc<NavHolder>>,
-    input: UserInput,
-) -> Result<(), String> {
-    match nav.current() {
-        Some(n) => n.entree(input).map_err(err),
-        None => Ok(()),
-    }
-}
-
-#[tauri::command]
-fn navigateur_fenetre(nav: tauri::State<'_, Arc<NavHolder>>, visible: bool) -> Result<(), String> {
-    match nav.current() {
-        Some(n) => n.montrer_fenetre(visible).map_err(err),
-        None => Err("le navigateur n'est pas ouvert".into()),
-    }
+fn navigateur_placer(nav: tauri::State<'_, Arc<NavHolder>>, place: Place) {
+    nav.placer(place);
 }
 
 #[tauri::command]
@@ -287,8 +274,7 @@ fn main() {
             navigateur_ouvrir,
             navigateur_aller,
             navigateur_retour,
-            navigateur_entree,
-            navigateur_fenetre,
+            navigateur_placer,
             navigateur_fermer,
         ])
         .run(tauri::generate_context!())

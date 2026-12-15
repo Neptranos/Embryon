@@ -465,8 +465,30 @@ function afficherJournal(items) {
 }
 
 // ---------------------------------------------------------------- navigateur
-let navTaille = { largeur: 1280, hauteur: 900 };
-let fenetreVisible = false;
+// L'onglet du navigateur est une vue native posée par Rust sur #nav-vue : la page
+// lui donne sa place, et le cache quand un panneau ou une carte passerait dessous.
+let placementPrevu = false;
+function placerOnglet() {
+  if (placementPrevu) return;
+  placementPrevu = true;
+  requestAnimationFrame(() => { placementPrevu = false; placerMaintenant(); });
+}
+function placerMaintenant() {
+  const vue = $("nav-vue");
+  const r = vue.getBoundingClientRect();
+  const recouvert = $("validations").children.length > 0
+    || !$("panneau-souvenirs").hidden || !$("panneau-journal").hidden;
+  const visible = !$("panneau-nav").hidden && $("ecran-chat").classList.contains("actif")
+    && !recouvert && r.width > 1 && r.height > 1;
+  invoke("navigateur_placer", { place: { x: r.left, y: r.top, largeur: r.width, hauteur: r.height, visible } }).catch(() => {});
+}
+new ResizeObserver(placerOnglet).observe($("nav-vue"));
+window.addEventListener("resize", placerOnglet);
+for (const id of ["panneau-nav", "panneau-souvenirs", "panneau-journal", "ecran-chat"]) {
+  new MutationObserver(placerOnglet).observe($(id), { attributes: true, attributeFilter: ["hidden", "class"] });
+}
+new MutationObserver(placerOnglet).observe($("validations"), { childList: true });
+
 $("btn-navigateur").addEventListener("click", () => {
   const p = $("panneau-nav");
   p.hidden = !p.hidden;
@@ -480,82 +502,33 @@ $("form-adresse").addEventListener("submit", async (e) => {
     v = "https://search.brave.com/search?q=" + encodeURIComponent(v);
   }
   try { await invoke("navigateur_aller", { url: v }); } catch (err) { bulle("erreur", String(err)); }
-  $("nav-vue").focus();
 });
 $("nav-retour").addEventListener("click", () => invoke("navigateur_retour").catch((e) => bulle("erreur", String(e))));
-$("nav-fenetre").addEventListener("click", async () => {
-  try {
-    await invoke("navigateur_fenetre", { visible: !fenetreVisible });
-    fenetreVisible = !fenetreVisible;
-    $("nav-fenetre").textContent = fenetreVisible ? "Cacher la fenêtre" : "Fenêtre";
-  } catch (e) { bulle("erreur", String(e)); }
-});
 
 listen("navigateur", ({ payload: ev }) => {
   switch (ev.type) {
     case "demarrage":
       $("panneau-nav").hidden = false;
-      $("nav-vide").textContent = "Démarrage de Brave…";
+      $("nav-vide").textContent = "Ouverture du navigateur…";
       $("nav-vide").hidden = false;
       break;
-    case "image":
-      navTaille = { largeur: ev.largeur || 1280, hauteur: ev.hauteur || 900 };
-      $("nav-image").src = "data:image/jpeg;base64," + ev.jpeg_base64;
-      $("nav-vide").hidden = true;
-      break;
     case "page":
+      $("nav-vide").hidden = true;
       if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
+      break;
+    case "shields":
+      $("nav-shields").textContent = "🛡 " + ev.bloques;
+      break;
+    case "avertissement":
+      bulle("info", ev.message);
       break;
     case "controle":
       $("nav-controle").textContent = ev.embryon ? "Embryon a la main" : "Tu as la main";
       $("nav-controle").classList.toggle("toi", !ev.embryon);
       break;
     case "ferme":
-      $("nav-image").removeAttribute("src");
       $("nav-vide").textContent = "Navigateur fermé. Il se rouvrira à la prochaine recherche.";
       $("nav-vide").hidden = false;
       break;
   }
-});
-
-// Jérémie reprend la main : souris et clavier relayés à la page.
-function coord(e) {
-  const r = $("nav-image").getBoundingClientRect();
-  return {
-    x: ((e.clientX - r.left) / r.width) * navTaille.largeur,
-    y: ((e.clientY - r.top) / r.height) * navTaille.hauteur,
-  };
-}
-const BOUTONS = ["left", "middle", "right"];
-function souris(kind, e, extra = {}) {
-  const { x, y } = coord(e);
-  invoke("navigateur_entree", { input: { type: "souris", kind, x, y, ...extra } }).catch(() => {});
-}
-const img = $("nav-image");
-img.addEventListener("mousedown", (e) => { e.preventDefault(); $("nav-vue").focus(); souris("mousePressed", e, { bouton: BOUTONS[e.button], clics: e.detail || 1 }); });
-img.addEventListener("mouseup", (e) => souris("mouseReleased", e, { bouton: BOUTONS[e.button], clics: e.detail || 1 }));
-let dernierMouvement = 0;
-img.addEventListener("mousemove", (e) => {
-  const t = performance.now();
-  if (t - dernierMouvement < 50) return;
-  dernierMouvement = t;
-  souris("mouseMoved", e);
-});
-img.addEventListener("wheel", (e) => { e.preventDefault(); souris("mouseWheel", e, { dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
-img.addEventListener("contextmenu", (e) => e.preventDefault());
-function modificateurs(e) {
-  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-}
-$("nav-vue").addEventListener("keydown", (e) => {
-  e.preventDefault();
-  const texte = e.key.length === 1 && !e.ctrlKey && !e.altKey ? e.key : (e.key === "Enter" ? "\r" : null);
-  invoke("navigateur_entree", { input: { type: "touche", kind: texte ? "keyDown" : "rawKeyDown", key: e.key, code: e.code, texte, modifiers: modificateurs(e) } }).catch(() => {});
-});
-$("nav-vue").addEventListener("keyup", (e) => {
-  e.preventDefault();
-  invoke("navigateur_entree", { input: { type: "touche", kind: "keyUp", key: e.key, code: e.code, modifiers: modificateurs(e) } }).catch(() => {});
-});
-$("nav-vue").addEventListener("paste", (e) => {
-  const t = e.clipboardData.getData("text");
-  if (t) invoke("navigateur_entree", { input: { type: "texte", texte: t } });
 });

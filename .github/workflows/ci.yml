@@ -135,7 +135,7 @@ jobs:
           name: embryon-windows
           path: target/release/embryon.exe
 
-  # Phase 4 : navigateur (Brave officiel installé) et perception (capture d'écran réelle).
+  # Phase 4 : navigateur intégré (moteur Chromium, comme WebView2), Shields et perception (capture d'écran réelle).
   perception-windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -148,17 +148,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: perception
-      - name: Brave (comme INSTALLER.cmd)
+      - name: Moteur de test = Edge (Chromium, comme le runtime WebView2 de la fenêtre)
         shell: pwsh
         run: |
-          winget install --id Brave.Brave --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --scope machine
-          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) { choco install brave -y --no-progress }
-          $rel = 'BraveSoftware\Brave-Browser\Application\brave.exe'
-          $exe = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | ForEach-Object { Join-Path $_ $rel } | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $exe) { throw 'Brave introuvable après installation.' }
-          & $exe --version
+          $exe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw 'Aucun navigateur Chromium sur le runner.' }
+          (Get-Item $exe).VersionInfo.ProductVersion
           "EMBRYON_NAVIGATEUR=$exe" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-      - name: Tests du navigateur (Brave piloté) et de la perception (capture d'écran, caméras, accessoires)
+      - name: Listes des Shields (comme INSTALLER.cmd)
+        shell: pwsh
+        run: |
+          & scripts\windows\filtres.ps1 -Force
+          cargo run --release -p embryon-browser --example shields_bench -- "$env:EMBRYON_HOME\navigateur\filtres"
+      - name: Tests du navigateur (CDP + Shields) et de la perception (capture d'écran, caméras, accessoires)
         shell: pwsh
         env:
           EMBRYON_TEST_ECRAN: "1"

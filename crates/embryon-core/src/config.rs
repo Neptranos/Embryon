@@ -88,16 +88,14 @@ impl Default for MemoryConfig {
     }
 }
 
-/// Navigateur d'Embryon (Brave officiel, profil dédié).
+/// Navigateur d'Embryon (onglet WebView2 intégré, Shields de Brave).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BrowserConfig {
-    /// Chemin de `brave.exe` ; vide = recherche automatique (installation normale de Brave).
-    pub executable: Option<PathBuf>,
-    /// Profil dédié à Embryon (séparé de ton Brave personnel).
+    /// Profil du navigateur (cookies, cache), à part de tout autre navigateur.
     pub profile_dir: PathBuf,
-    /// Afficher la vraie fenêtre Brave au démarrage (sinon : seulement dans le panneau).
-    pub fenetre_visible: bool,
+    /// Listes de filtres des Shields (`*.txt`, téléchargées par les scripts).
+    pub filtres_dir: PathBuf,
     /// Sites interdits (domaine, sous-domaines compris).
     pub sites_bloques: Vec<String>,
     /// Adresse de recherche (`{q}` = la requête).
@@ -109,9 +107,8 @@ pub struct BrowserConfig {
 impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
-            executable: None,
-            profile_dir: default_home().join("navigateur"),
-            fenetre_visible: false,
+            profile_dir: default_home().join("navigateur").join("profil"),
+            filtres_dir: default_home().join("navigateur").join("filtres"),
             sites_bloques: Vec::new(),
             recherche: "https://search.brave.com/search?q={q}".into(),
             max_caracteres: 3500,
@@ -188,7 +185,8 @@ impl Default for Config {
             memory: MemoryConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
             navigateur: BrowserConfig {
-                profile_dir: home.join("navigateur"),
+                profile_dir: home.join("navigateur").join("profil"),
+                filtres_dir: home.join("navigateur").join("filtres"),
                 ..BrowserConfig::default()
             },
             perception: PerceptionConfig::default(),

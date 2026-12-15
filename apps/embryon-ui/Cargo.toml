@@ -18,7 +18,9 @@ vulkan = ["embryon-llm/vulkan"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# « unstable » : onglet du navigateur dans la fenêtre (webview enfant).
+tauri = { version = "2", features = ["unstable"] }
+tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 embryon-core.workspace = true

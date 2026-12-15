@@ -73,17 +73,16 @@
     </footer>
     </div>
 
-    <!-- Navigateur d'Embryon (Brave, profil dédié) -->
+    <!-- Navigateur d'Embryon : onglet intégré (WebView2) posé sur #nav-vue, Shields de Brave -->
     <aside id="panneau-nav" hidden>
       <div class="nav-barre">
         <button id="nav-retour" class="secondaire" title="Page précédente">←</button>
         <form id="form-adresse"><input id="nav-adresse" placeholder="Adresse ou recherche" spellcheck="false"></form>
+        <span id="nav-shields" class="badge" title="Pubs et traqueurs bloqués par les Shields">🛡 0</span>
         <span id="nav-controle" class="badge">Embryon a la main</span>
-        <button id="nav-fenetre" class="secondaire" title="Afficher la vraie fenêtre Brave à côté">Fenêtre</button>
         <button id="nav-fermer" class="lien" title="Cacher le panneau">✕</button>
       </div>
-      <div id="nav-vue" tabindex="0">
-        <img id="nav-image" alt="" draggable="false">
+      <div id="nav-vue">
         <p id="nav-vide" class="discret">Le navigateur s'ouvre à la première recherche d'Embryon, ou avec la barre d'adresse.</p>
       </div>
     </aside>

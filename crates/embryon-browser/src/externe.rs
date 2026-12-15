@@ -1,4 +1,6 @@
-//! Trouver et lancer le Brave officiel sur le profil d'Embryon.
+//! Lancer un navigateur Chromium à part, pour les essais et la CI (le vrai
+//! navigateur d'Embryon est l'onglet WebView2 de la fenêtre), et lire l'adresse
+//! DevTools qu'un navigateur Chromium publie dans son dossier de profil.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -7,63 +9,36 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-/// Variable d'environnement qui impose un exécutable (tests, CI).
-pub const ENV_EXE: &str = "EMBRYON_NAVIGATEUR";
-
-/// Emplacements habituels de Brave.
-pub fn candidates() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(p) = std::env::var_os(ENV_EXE) {
-        v.push(PathBuf::from(p));
+/// Lit `DevToolsActivePort` (port + chemin) dans `dir` ou un de ses sous-dossiers
+/// directs (WebView2 range son profil dans `EBWebView`).
+pub fn devtools_ws(dir: &Path) -> Option<String> {
+    let mut candidats = vec![dir.join("DevToolsActivePort")];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            candidats.push(e.path().join("DevToolsActivePort"));
+        }
     }
-    #[cfg(windows)]
-    {
-        let rel = Path::new("BraveSoftware")
-            .join("Brave-Browser")
-            .join("Application")
-            .join("brave.exe");
-        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(var) {
-                v.push(PathBuf::from(base).join(&rel));
+    for f in candidats {
+        if let Ok(text) = std::fs::read_to_string(&f) {
+            let mut lines = text.lines();
+            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
+                if !port.trim().is_empty() && path.starts_with('/') {
+                    return Some(format!("ws://127.0.0.1:{}{}", port.trim(), path.trim()));
+                }
             }
         }
     }
-    #[cfg(not(windows))]
-    {
-        for p in [
-            "/usr/bin/brave-browser",
-            "/usr/bin/brave",
-            "/opt/brave.com/brave/brave",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ] {
-            v.push(PathBuf::from(p));
-        }
-    }
-    v
+    None
 }
 
-/// Cherche l'exécutable : celui de la configuration, sinon les emplacements habituels.
-pub fn find(configured: Option<&Path>) -> Result<PathBuf> {
-    if let Some(p) = configured {
-        if p.is_file() {
-            return Ok(p.to_path_buf());
+/// Efface les `DevToolsActivePort` laissés par un lancement précédent.
+pub fn clear_devtools_port(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let _ = std::fs::remove_file(e.path().join("DevToolsActivePort"));
         }
-        bail!("navigateur introuvable : {}", p.display());
     }
-    candidates()
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Brave n'est pas installé. Lance INSTALLER.cmd (il l'installe avec winget), \
-             ou installe-le depuis brave.com."
-            )
-        })
-}
-
-/// `true` si l'exécutable est bien Brave (sinon les Shields manquent).
-pub fn is_brave(exe: &Path) -> bool {
-    exe.to_string_lossy().to_lowercase().contains("brave")
 }
 
 /// Préférences du profil d'Embryon, écrites avant le premier lancement :
@@ -151,8 +126,7 @@ pub fn args(o: &LaunchOptions) -> Vec<String> {
 /// Lance le navigateur et attend son adresse DevTools.
 pub fn launch(o: &LaunchOptions) -> Result<(Child, String)> {
     prepare_profile(&o.profile_dir)?;
-    let port_file = o.profile_dir.join("DevToolsActivePort");
-    let _ = std::fs::remove_file(&port_file);
+    clear_devtools_port(&o.profile_dir);
     let mut child = Command::new(&o.exe)
         .args(args(o))
         .stdin(Stdio::null())
@@ -162,22 +136,11 @@ pub fn launch(o: &LaunchOptions) -> Result<(Child, String)> {
         .with_context(|| format!("lancement de {}", o.exe.display()))?;
     let t0 = Instant::now();
     loop {
-        if let Ok(text) = std::fs::read_to_string(&port_file) {
-            let mut lines = text.lines();
-            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                if !port.trim().is_empty() && path.starts_with('/') {
-                    return Ok((
-                        child,
-                        format!("ws://127.0.0.1:{}{}", port.trim(), path.trim()),
-                    ));
-                }
-            }
+        if let Some(ws) = devtools_ws(&o.profile_dir) {
+            return Ok((child, ws));
         }
         if let Some(status) = child.try_wait()? {
-            bail!(
-                "le navigateur s'est arrêté au démarrage ({status}). Si une fenêtre Brave \
-                 utilise déjà ce profil, ferme-la."
-            );
+            bail!("le navigateur s'est arrêté au démarrage ({status})");
         }
         if t0.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
@@ -228,10 +191,21 @@ mod tests {
     }
 
     #[test]
-    fn brave_detection() {
-        assert!(is_brave(Path::new(
-            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
-        )));
-        assert!(!is_brave(Path::new("/usr/bin/chromium")));
+    fn devtools_port_file() {
+        let dir = std::env::temp_dir().join(format!("embryon-port-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("EBWebView")).unwrap();
+        assert!(devtools_ws(&dir).is_none());
+        std::fs::write(
+            dir.join("EBWebView/DevToolsActivePort"),
+            "9222\n/devtools/browser/abc\n",
+        )
+        .unwrap();
+        assert_eq!(
+            devtools_ws(&dir).as_deref(),
+            Some("ws://127.0.0.1:9222/devtools/browser/abc")
+        );
+        clear_devtools_port(&dir);
+        assert!(devtools_ws(&dir).is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

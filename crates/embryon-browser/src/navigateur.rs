@@ -1,8 +1,12 @@
-//! Le navigateur d'Embryon : un Brave officiel, sur son propre profil, piloté
-//! par le protocole DevTools.
+//! Le navigateur d'Embryon : un onglet Chromium intégré à la fenêtre (WebView2
+//! sous Windows), protégé par les Shields de Brave (`adblock-rust`), piloté par
+//! le protocole DevTools.
 //!
-//! - Un seul onglet, montré en direct dans le panneau de la fenêtre d'Embryon
-//!   (diffusion d'images JPEG) ; Jérémie peut y cliquer et taper lui-même.
+//! - Un seul onglet, affiché dans le panneau à côté du chat ; Jérémie peut y
+//!   cliquer et taper lui-même (il a alors la main : détecté par un écouteur
+//!   d'événements authentiques, sur une liaison au nom tiré au hasard).
+//! - Pubs et traqueurs sont bloqués avant de partir ; les emplacements de pub
+//!   restants sont masqués.
 //! - Les actions d'Embryon passent par la [`Garde`] : connexion, achat, envoi de
 //!   formulaire et téléchargement d'exécutable attendent la validation de Jérémie.
 //! - Les documents envoyés par la page elle-même (POST) pendant qu'Embryon a la
@@ -10,7 +14,6 @@
 //! - Les fenêtres surgissantes sont refermées et leur adresse ouverte dans l'onglet.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,38 +22,28 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use embryon_core::{Approbations, BrowserConfig};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::brave::{self, LaunchOptions};
 use crate::cdp::{Cdp, CdpEvent};
+use crate::externe::{self, LaunchOptions};
 use crate::extraction::{self, ANNOTATE_JS, HTML_JS};
 use crate::garde::{Element, Garde, Verdict};
+use crate::shields::{self, Shields};
 
 /// Délai laissé à Jérémie pour valider une action.
 pub const DELAI_VALIDATION: Duration = Duration::from_secs(300);
-
-/// Une image du panneau (diffusion en direct).
-#[derive(Debug, Clone, Serialize)]
-pub struct Frame {
-    /// Image JPEG en base64.
-    pub jpeg_base64: String,
-    /// Largeur de la page (pixels CSS).
-    pub largeur: f64,
-    /// Hauteur de la page.
-    pub hauteur: f64,
-}
 
 /// Ce que le navigateur signale à l'interface.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BrowserEvent {
-    /// Nouvelle image du panneau.
-    Image(Frame),
     /// La page a changé.
     Page { url: String, titre: String },
     /// Qui a la main.
     Controle { embryon: bool },
+    /// Pubs et traqueurs bloqués depuis le démarrage.
+    Shields { bloques: u64 },
     /// Navigateur fermé.
     Ferme,
 }
@@ -62,38 +55,6 @@ pub struct JournalEntry {
     pub url: String,
     /// Qui a navigué : `embryon` ou `jeremie`.
     pub par: String,
-}
-
-/// Événement d'entrée venant du panneau (Jérémie qui reprend la main).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum UserInput {
-    /// Souris : `kind` = `mousePressed`, `mouseReleased`, `mouseMoved`, `mouseWheel`.
-    Souris {
-        kind: String,
-        x: f64,
-        y: f64,
-        #[serde(default)]
-        bouton: Option<String>,
-        #[serde(default)]
-        clics: Option<u32>,
-        #[serde(default)]
-        dx: Option<f64>,
-        #[serde(default)]
-        dy: Option<f64>,
-    },
-    /// Touche : `kind` = `keyDown` ou `keyUp`.
-    Touche {
-        kind: String,
-        key: String,
-        code: String,
-        #[serde(default)]
-        texte: Option<String>,
-        #[serde(default)]
-        modifiers: Option<u32>,
-    },
-    /// Texte collé ou saisi.
-    Texte { texte: String },
 }
 
 /// Lecture d'une page pour le modèle.
@@ -130,7 +91,13 @@ struct Shared {
     popups: Mutex<HashSet<String>>,
     on_event: Mutex<Option<EventSink>>,
     on_journal: Mutex<Option<JournalSink>>,
-    diffusion: AtomicBool,
+    shields: Option<Arc<Shields>>,
+    /// Adresse de la page (source des requêtes, pour le bloqueur).
+    page_url: Mutex<String>,
+    /// Nom (aléatoire) de la liaison qui signale une action de Jérémie dans la page.
+    liaison: String,
+    /// Les événements d'entrée jusqu'à cet instant viennent d'Embryon.
+    entree_agent_jusqua: Mutex<Instant>,
 }
 
 impl Shared {
@@ -151,39 +118,74 @@ pub struct Navigateur {
     shared: Arc<Shared>,
     child: Mutex<Option<Child>>,
     cfg: BrowserConfig,
-    exe: PathBuf,
 }
 
-/// Options de démarrage.
-#[derive(Debug, Clone, Default)]
-pub struct StartOptions {
-    /// Sans fenêtre (tests, CI).
-    pub headless: bool,
+/// Script injecté dans chaque page : signale les clics et touches authentiques
+/// (de Jérémie) par la liaison, puis efface la liaison pour que la page ne
+/// puisse pas s'en servir.
+fn script_humain(liaison: &str) -> String {
+    format!(
+        r#"(() => {{
+  const f = window["{liaison}"];
+  try {{ delete window["{liaison}"]; }} catch (e) {{}}
+  if (typeof f !== "function") return;
+  let t = 0;
+  const h = (e) => {{
+    if (!e.isTrusted) return;
+    const n = Date.now();
+    if (n - t < 400) return;
+    t = n;
+    try {{ f("1"); }} catch (e) {{}}
+  }};
+  addEventListener("pointerdown", h, true);
+  addEventListener("keydown", h, true);
+}})()"#
+    )
+}
+
+fn nom_aleatoire() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut x = (n as u64) ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15;
+    // xorshift : imprévisible pour une page web, sans dépendance de plus.
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    format!("__e{x:016x}")
 }
 
 impl Navigateur {
-    /// Lance Brave sur le profil d'Embryon.
-    pub fn start(
+    /// Lance un navigateur Chromium à part (essais et CI) et s'y connecte.
+    pub fn lancer(
+        exe: &std::path::Path,
+        headless: bool,
         cfg: &BrowserConfig,
         approbations: Arc<Approbations>,
-        opts: StartOptions,
+        shields: Option<Arc<Shields>>,
     ) -> Result<Arc<Self>> {
-        let exe = brave::find(cfg.executable.as_deref())?;
-        if !brave::is_brave(&exe) {
-            tracing::warn!(
-                "{} n'est pas Brave : pas de Shields (bloqueur de pubs et de traqueurs)",
-                exe.display()
-            );
-        }
-        let (child, ws) = brave::launch(&LaunchOptions {
-            exe: exe.clone(),
+        let (child, ws) = externe::launch(&LaunchOptions {
+            exe: exe.to_path_buf(),
             profile_dir: cfg.profile_dir.clone(),
-            headless: opts.headless,
-            visible: cfg.fenetre_visible,
+            headless,
+            visible: true,
             width: 1280,
             height: 900,
         })?;
-        let cdp = Cdp::connect(&ws)?;
+        Self::connecter(&ws, cfg, approbations, shields, Some(child))
+    }
+
+    /// Se connecte à un navigateur déjà lancé (l'onglet WebView2 de la fenêtre)
+    /// par son adresse DevTools locale.
+    pub fn connecter(
+        ws: &str,
+        cfg: &BrowserConfig,
+        approbations: Arc<Approbations>,
+        shields: Option<Arc<Shields>>,
+        child: Option<Child>,
+    ) -> Result<Arc<Self>> {
+        let cdp = Cdp::connect(ws)?;
         let events = cdp.subscribe();
 
         // L'onglet d'Embryon.
@@ -212,7 +214,7 @@ impl Navigateur {
             .as_str()
             .ok_or_else(|| anyhow!("onglet inaccessible"))?
             .to_owned();
-        cdp.call("Target.setDiscoverTargets", json!({"discover": true}), None)?;
+        let _ = cdp.call("Target.setDiscoverTargets", json!({"discover": true}), None);
 
         let shared = Arc::new(Shared {
             cdp,
@@ -226,15 +228,38 @@ impl Navigateur {
             popups: Mutex::new(HashSet::new()),
             on_event: Mutex::new(None),
             on_journal: Mutex::new(None),
-            diffusion: AtomicBool::new(false),
+            shields,
+            page_url: Mutex::new(String::new()),
+            liaison: nom_aleatoire(),
+            entree_agent_jusqua: Mutex::new(Instant::now()),
         });
         shared.call("Page.enable", json!({}))?;
         shared.call("Runtime.enable", json!({}))?;
-        // Toute ouverture de document passe par nous (formulaires, téléchargements).
+        shared.call("Runtime.addBinding", json!({"name": shared.liaison}))?;
+        shared.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": script_humain(&shared.liaison)}),
+        )?;
+        // Toute requête passe par nous : Shields pour les ressources, garde pour
+        // les documents (formulaires, téléchargements).
         shared.call(
             "Fetch.enable",
-            json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]}),
+            json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
         )?;
+        // Les sites n'ont ni micro, ni caméra, ni position, ni notifications :
+        // seule la perception d'Embryon (avec ses interrupteurs) s'en sert.
+        for name in [
+            "audioCapture",
+            "videoCapture",
+            "geolocation",
+            "notifications",
+        ] {
+            let _ = shared.cdp.call(
+                "Browser.setPermission",
+                json!({"permission": {"name": name}, "setting": "denied"}),
+                None,
+            );
+        }
         let downloads = cfg.profile_dir.join("telechargements");
         std::fs::create_dir_all(&downloads).ok();
         let _ = shared.cdp.call(
@@ -258,15 +283,19 @@ impl Navigateur {
 
         Ok(Arc::new(Self {
             shared,
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(child),
             cfg: cfg.clone(),
-            exe,
         }))
     }
 
-    /// Exécutable utilisé.
-    pub fn executable(&self) -> &std::path::Path {
-        &self.exe
+    /// Pubs et traqueurs bloqués depuis le démarrage.
+    pub fn bloques(&self) -> u64 {
+        self.shared.shields.as_ref().map_or(0, |s| s.bloques())
+    }
+
+    /// Embryon a-t-il la main (sinon Jérémie) ?
+    pub fn embryon_a_la_main(&self) -> bool {
+        self.shared.agent.load(Ordering::SeqCst)
     }
 
     /// Le navigateur tourne-t-il encore ?
@@ -459,7 +488,13 @@ impl Navigateur {
         ))
     }
 
+    fn agent_input(&self) {
+        *self.shared.entree_agent_jusqua.lock().expect("entree") =
+            Instant::now() + Duration::from_millis(1500);
+    }
+
     fn mouse_click(&self, x: f64, y: f64) -> Result<()> {
+        self.agent_input();
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             self.shared.call(
                 "Input.dispatchMouseEvent",
@@ -489,6 +524,7 @@ impl Navigateur {
         self.take_control();
         let e = self.element(id)?;
         self.check(self.shared.garde.saisie(&e, texte, envoyer))?;
+        self.agent_input();
         if self.eval(&extraction::focus_js(id))? != Value::Bool(true) {
             bail!("élément {id} disparu : relis la page");
         }
@@ -502,6 +538,7 @@ impl Navigateur {
     }
 
     fn key(&self, key: &str, code: &str, text: Option<&str>) -> Result<()> {
+        self.agent_input();
         let vk = if key == "Enter" { 13 } else { 0 };
         let mut down =
             json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk});
@@ -527,94 +564,26 @@ impl Navigateur {
             .context("capture illisible")
     }
 
-    /// Démarre la diffusion en direct vers le panneau.
-    pub fn diffuser(&self, largeur: u32, hauteur: u32) -> Result<()> {
-        self.shared.diffusion.store(true, Ordering::SeqCst);
-        self.shared.call(
-            "Page.startScreencast",
-            json!({"format": "jpeg", "quality": 60, "maxWidth": largeur, "maxHeight": hauteur, "everyNthFrame": 1}),
-        )?;
-        Ok(())
+    #[doc(hidden)]
+    /// Essais : évalue une expression dans la page.
+    pub fn essai_eval(&self, expr: &str) -> Result<Value> {
+        self.eval(expr)
     }
 
-    /// Arrête la diffusion.
-    pub fn arreter_diffusion(&self) -> Result<()> {
-        self.shared.diffusion.store(false, Ordering::SeqCst);
-        self.shared.call("Page.stopScreencast", json!({}))?;
-        Ok(())
-    }
-
-    /// Jérémie agit dans le panneau : il a la main (pas de validation pour lui).
-    pub fn entree(&self, input: UserInput) -> Result<()> {
-        if self.shared.agent.swap(false, Ordering::SeqCst) {
-            self.shared.emit(BrowserEvent::Controle { embryon: false });
-        }
-        match input {
-            UserInput::Souris {
-                kind,
-                x,
-                y,
-                bouton,
-                clics,
-                dx,
-                dy,
-            } => {
-                let mut p = json!({"type": kind, "x": x, "y": y});
-                if kind == "mouseWheel" {
-                    p["deltaX"] = json!(dx.unwrap_or(0.0));
-                    p["deltaY"] = json!(dy.unwrap_or(0.0));
-                } else {
-                    p["button"] = json!(bouton.unwrap_or_else(|| "none".into()));
-                    p["clickCount"] = json!(clics.unwrap_or(0));
-                }
-                self.shared.call("Input.dispatchMouseEvent", p)?;
-            }
-            UserInput::Touche {
-                kind,
-                key,
-                code,
-                texte,
-                modifiers,
-            } => {
-                let mut p = json!({"type": kind, "key": key, "code": code, "modifiers": modifiers.unwrap_or(0)});
-                if let Some(vk) = virtual_key(&key) {
-                    p["windowsVirtualKeyCode"] = json!(vk);
-                }
-                if let Some(t) = texte.filter(|t| !t.is_empty()) {
-                    p["text"] = json!(t);
-                }
-                self.shared.call("Input.dispatchKeyEvent", p)?;
-            }
-            UserInput::Texte { texte } => {
-                self.shared
-                    .call("Input.insertText", json!({"text": texte}))?;
-            }
+    #[doc(hidden)]
+    /// Essais : clic « humain » (hors des actions d'Embryon), comme Jérémie dans le panneau.
+    pub fn essai_clic_humain(&self, x: f64, y: f64) -> Result<()> {
+        *self.shared.entree_agent_jusqua.lock().expect("entree") = Instant::now();
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.shared.call(
+                "Input.dispatchMouseEvent",
+                json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
+            )?;
         }
         Ok(())
     }
 
-    /// Montre (ou cache hors de l'écran) la vraie fenêtre Brave.
-    pub fn montrer_fenetre(&self, visible: bool) -> Result<()> {
-        let w = self.shared.cdp.call(
-            "Browser.getWindowForTarget",
-            json!({"targetId": self.shared.target_id}),
-            None,
-        )?;
-        let id = w["windowId"].clone();
-        let bounds = if visible {
-            json!({"left": 80, "top": 60, "width": 1280, "height": 900, "windowState": "normal"})
-        } else {
-            json!({"left": -32000, "top": -32000, "windowState": "normal"})
-        };
-        self.shared.cdp.call(
-            "Browser.setWindowBounds",
-            json!({"windowId": id, "bounds": bounds}),
-            None,
-        )?;
-        Ok(())
-    }
-
-    /// Ferme Brave.
+    /// Ferme le navigateur (et le processus lancé par [`lancer`](Self::lancer)).
     pub fn fermer(&self) {
         let _ =
             self.shared
@@ -642,27 +611,55 @@ impl Drop for Navigateur {
 
 fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
     match ev.method.as_str() {
-        "Page.screencastFrame" if ev.session_id.as_deref() == Some(&shared.session) => {
-            if let Some(sid) = ev.params["sessionId"].as_i64() {
-                shared.cdp.send(
-                    "Page.screencastFrameAck",
-                    json!({"sessionId": sid}),
-                    Some(&shared.session),
-                );
+        "Runtime.bindingCalled" if ev.params["name"].as_str() == Some(&shared.liaison) => {
+            let agent_en_cours =
+                Instant::now() < *shared.entree_agent_jusqua.lock().expect("entree");
+            if !agent_en_cours && shared.agent.swap(false, Ordering::SeqCst) {
+                shared.emit(BrowserEvent::Controle { embryon: false });
             }
-            if shared.diffusion.load(Ordering::SeqCst) {
-                let m = &ev.params["metadata"];
-                shared.emit(BrowserEvent::Image(Frame {
-                    jpeg_base64: ev.params["data"].as_str().unwrap_or_default().to_owned(),
-                    largeur: m["deviceWidth"].as_f64().unwrap_or(0.0),
-                    hauteur: m["deviceHeight"].as_f64().unwrap_or(0.0),
-                }));
+        }
+        "Page.domContentEventFired" if ev.session_id.as_deref() == Some(&shared.session) => {
+            if let Some(sh) = shared.shields.clone() {
+                let s = shared.clone();
+                std::thread::spawn(move || {
+                    let url = s.page_url.lock().expect("page_url").clone();
+                    let noms: Value = s
+                        .call(
+                            "Runtime.evaluate",
+                            json!({"expression": shields::CLASSES_IDS_JS, "returnByValue": true}),
+                        )
+                        .ok()
+                        .and_then(|r| r["result"]["value"].as_str().map(str::to_owned))
+                        .and_then(|t| serde_json::from_str(&t).ok())
+                        .unwrap_or(Value::Null);
+                    let liste = |k: &str| -> Vec<String> {
+                        noms[k]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let css = sh.css_cosmetique(&url, &liste("classes"), &liste("ids"));
+                    if !css.is_empty() {
+                        let _ = s.call(
+                            "Runtime.evaluate",
+                            json!({"expression": shields::inject_css_js(&css)}),
+                        );
+                    }
+                    s.emit(BrowserEvent::Shields {
+                        bloques: sh.bloques(),
+                    });
+                });
             }
         }
         "Page.frameNavigated" if ev.session_id.as_deref() == Some(&shared.session) => {
             let frame = &ev.params["frame"];
             if frame.get("parentId").is_none() {
                 let url = frame["url"].as_str().unwrap_or_default().to_owned();
+                *shared.page_url.lock().expect("page_url") = url.clone();
                 let par = if shared.agent.load(Ordering::SeqCst) {
                     "embryon"
                 } else {
@@ -694,8 +691,13 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
             }
         }
         "Fetch.requestPaused" => {
-            let s = shared.clone();
-            std::thread::spawn(move || handle_paused(&s, &ev));
+            if ev.params["resourceType"] != "Document" {
+                // Ressource de la page : Shields, tout de suite (pas de fil).
+                handle_resource(shared, &ev);
+            } else {
+                let s = shared.clone();
+                std::thread::spawn(move || handle_paused(&s, &ev));
+            }
         }
         "Target.targetCreated" | "Target.targetInfoChanged" => {
             let info = &ev.params["targetInfo"];
@@ -728,6 +730,29 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
             });
         }
         _ => {}
+    }
+}
+
+fn handle_resource(shared: &Arc<Shared>, ev: &CdpEvent) {
+    let p = &ev.params;
+    let id = p["requestId"].as_str().unwrap_or_default();
+    let url = p["request"]["url"].as_str().unwrap_or_default();
+    let source = shared.page_url.lock().expect("page_url").clone();
+    let bloquer = shared
+        .shields
+        .as_ref()
+        .is_some_and(|sh| sh.bloquer(url, &source, p["resourceType"].as_str().unwrap_or("Other")));
+    let session = ev.session_id.as_deref();
+    if bloquer {
+        shared.cdp.send(
+            "Fetch.failRequest",
+            json!({"requestId": id, "errorReason": "BlockedByClient"}),
+            session,
+        );
+    } else {
+        shared
+            .cdp
+            .send("Fetch.continueRequest", json!({"requestId": id}), session);
     }
 }
 
@@ -807,34 +832,6 @@ pub fn url_encode(s: &str) -> String {
         }
     }
     out
-}
-
-fn virtual_key(key: &str) -> Option<u32> {
-    Some(match key {
-        "Enter" => 13,
-        "Backspace" => 8,
-        "Tab" => 9,
-        "Escape" => 27,
-        "ArrowLeft" => 37,
-        "ArrowUp" => 38,
-        "ArrowRight" => 39,
-        "ArrowDown" => 40,
-        "Delete" => 46,
-        "Home" => 36,
-        "End" => 35,
-        "PageUp" => 33,
-        "PageDown" => 34,
-        " " => 32,
-        k if k.chars().count() == 1 => {
-            let c = k.chars().next()?.to_ascii_uppercase();
-            if c.is_ascii_alphanumeric() {
-                c as u32
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

@@ -38,12 +38,11 @@ embedding_model = "bge-m3-Q8_0.gguf"
 recall = 6           # souvenirs rappelés à chaque message
 max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 
-# Navigateur d'Embryon : le Brave officiel, sur un profil à part (Shields actifs).
-# C'est le seul composant d'Embryon qui va sur Internet.
+# Navigateur d'Embryon : un onglet intégré à la fenêtre (WebView2), protégé par les
+# Shields de Brave (adblock-rust + listes de filtres). Seul composant qui va sur Internet.
 [navigateur]
-# executable = 'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe'   # vide = trouvé tout seul
-# profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur'
-fenetre_visible = false      # true = la vraie fenêtre Brave s'affiche aussi à côté
+# profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\profil'
+# filtres_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\filtres'
 sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
 recherche = "https://search.brave.com/search?q={q}"
 max_caracteres = 3500        # taille d'un morceau de page lu par le modèle

@@ -1,11 +1,13 @@
 //! Outils d'Embryon dans la fenêtre : perception (écran, caméra, accessoires)
-//! et navigateur Brave.
+//! et navigateur intégré (onglet WebView2 + Shields de Brave).
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use embryon_browser::{BrowserEvent, Navigateur, PageLue, StartOptions};
+use embryon_browser::{Navigateur, PageLue, Shields};
 use embryon_core::{Approbations, BrowserConfig, PerceptionConfig};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_perception::capteurs::Usage;
@@ -13,18 +15,33 @@ use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
 use embryon_runtime::outils::{ToolBox, ToolOutput};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Étiquette de l'onglet du navigateur dans la fenêtre.
+pub const ONGLET: &str = "navigateur";
+
+/// Place de l'onglet dans la fenêtre (pixels CSS), donnée par la page.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub largeur: f64,
+    pub hauteur: f64,
+    pub visible: bool,
+}
 
 /// Délai pour qu'une demande d'allumer un capteur reçoive une réponse.
 const DELAI_CAPTEUR: Duration = Duration::from_secs(120);
 
-/// Le navigateur, lancé à la première utilisation (par Embryon ou par le panneau).
+/// Le navigateur, ouvert à la première utilisation (par Embryon ou par le panneau).
 pub struct NavHolder {
     inner: Mutex<Option<Arc<Navigateur>>>,
     cfg: BrowserConfig,
     approbations: Arc<Approbations>,
     app: AppHandle,
     agent: Mutex<Option<AgentHandle>>,
+    shields: Mutex<Option<Arc<Shields>>>,
+    place: Mutex<Place>,
 }
 
 impl NavHolder {
@@ -35,6 +52,14 @@ impl NavHolder {
             approbations,
             app,
             agent: Mutex::new(None),
+            shields: Mutex::new(None),
+            place: Mutex::new(Place {
+                x: 0.0,
+                y: 0.0,
+                largeur: 10.0,
+                hauteur: 10.0,
+                visible: false,
+            }),
         })
     }
 
@@ -43,7 +68,36 @@ impl NavHolder {
         *self.agent.lock().expect("agent") = Some(agent);
     }
 
-    /// Le navigateur, lancé si besoin.
+    /// Les Shields (listes chargées une fois).
+    fn shields(&self) -> Option<Arc<Shields>> {
+        let mut s = self.shields.lock().expect("shields");
+        if s.is_none() {
+            match Shields::load_dir(&self.cfg.filtres_dir) {
+                Ok(Some(sh)) => {
+                    tracing::info!("Shields : {} règles", sh.regles());
+                    *s = Some(Arc::new(sh));
+                }
+                Ok(None) => {
+                    let _ = self.app.emit(
+                        "navigateur",
+                        json!({"type": "avertissement", "message": "Listes de filtres absentes : pubs et traqueurs ne sont pas bloqués. Relance INSTALLER.cmd."}),
+                    );
+                }
+                Err(e) => tracing::warn!("listes de filtres illisibles : {e:#}"),
+            }
+        }
+        s.clone()
+    }
+
+    /// Place l'onglet dans le panneau (ou le cache).
+    pub fn placer(&self, place: Place) {
+        *self.place.lock().expect("place") = place;
+        if let Some(w) = self.app.get_webview(ONGLET) {
+            appliquer_place(&w, place);
+        }
+    }
+
+    /// Le navigateur, ouvert si besoin.
     pub fn get(&self) -> Result<Arc<Navigateur>> {
         let mut inner = self.inner.lock().expect("navigateur");
         if let Some(n) = inner.as_ref() {
@@ -52,22 +106,16 @@ impl NavHolder {
             }
         }
         let _ = self.app.emit("navigateur", json!({"type": "demarrage"}));
-        let nav = Navigateur::start(
+        let ws = self.ouvrir_onglet()?;
+        let nav = Navigateur::connecter(
+            &ws,
             &self.cfg,
             self.approbations.clone(),
-            StartOptions::default(),
+            self.shields(),
+            None,
         )?;
         let app = self.app.clone();
-        let derniere = Mutex::new(Instant::now() - Duration::from_secs(1));
         nav.on_event(move |ev| {
-            if let BrowserEvent::Image(_) = &ev {
-                // 25 images/s au plus vers la page.
-                let mut d = derniere.lock().expect("derniere");
-                if d.elapsed() < Duration::from_millis(40) {
-                    return;
-                }
-                *d = Instant::now();
-            }
             let _ = app.emit("navigateur", &ev);
         });
         let agent = self.agent.lock().expect("agent").clone();
@@ -79,9 +127,69 @@ impl NavHolder {
                 });
             }
         });
-        nav.diffuser(1280, 900)?;
         *inner = Some(nav.clone());
         Ok(nav)
+    }
+
+    /// Crée l'onglet WebView2 dans la fenêtre, avec son propre profil et un port
+    /// DevTools local (127.0.0.1, choisi par le système) ; renvoie son adresse.
+    #[cfg(windows)]
+    fn ouvrir_onglet(&self) -> Result<String> {
+        use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+        if let Some(w) = self.app.get_webview(ONGLET) {
+            let _ = w.close();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let data = self.cfg.profile_dir.join("webview2");
+        std::fs::create_dir_all(&data)?;
+        embryon_browser::externe::clear_devtools_port(&data);
+        let window = self
+            .app
+            .get_window("main")
+            .ok_or_else(|| anyhow!("fenêtre principale introuvable"))?;
+        let garde = embryon_browser::Garde::new(&self.cfg.sites_bloques);
+        let app = self.app.clone();
+        let builder = tauri::webview::WebviewBuilder::new(
+            ONGLET,
+            WebviewUrl::External("about:blank".parse().expect("about:blank")),
+        )
+        .data_directory(data.clone())
+        // Les arguments par défaut de wry, plus le port DevTools (pilotage par Embryon).
+        .additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --remote-debugging-port=0",
+        )
+        // Pas de nouvelle fenêtre : l'adresse s'ouvre dans l'onglet d'Embryon.
+        .on_new_window(move |url, _| {
+            if garde.url(url.as_str()) == embryon_browser::Verdict::Libre {
+                if let Some(w) = app.get_webview(ONGLET) {
+                    let _ = w.navigate(url);
+                }
+            }
+            tauri::webview::NewWindowResponse::Deny
+        });
+        let place = *self.place.lock().expect("place");
+        let w = window.add_child(
+            builder,
+            LogicalPosition::new(place.x, place.y),
+            LogicalSize::new(place.largeur.max(10.0), place.hauteur.max(10.0)),
+        )?;
+        appliquer_place(&w, place);
+        let t0 = Instant::now();
+        loop {
+            if let Some(ws) = embryon_browser::externe::devtools_ws(&data) {
+                return Ok(ws);
+            }
+            if t0.elapsed() > Duration::from_secs(30) {
+                anyhow::bail!("l'onglet du navigateur n'a pas ouvert son port DevTools en 30 s");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn ouvrir_onglet(&self) -> Result<String> {
+        anyhow::bail!("le navigateur intégré (WebView2) n'existe que sous Windows")
     }
 
     /// Le navigateur s'il tourne déjà.
@@ -99,6 +207,19 @@ impl NavHolder {
         if let Some(n) = self.inner.lock().expect("navigateur").take() {
             n.fermer();
         }
+        if let Some(w) = self.app.get_webview(ONGLET) {
+            let _ = w.close();
+        }
+    }
+}
+
+fn appliquer_place<R: tauri::Runtime>(w: &tauri::Webview<R>, p: Place) {
+    if p.visible && p.largeur > 1.0 && p.hauteur > 1.0 {
+        let _ = w.set_position(tauri::LogicalPosition::new(p.x, p.y));
+        let _ = w.set_size(tauri::LogicalSize::new(p.largeur, p.hauteur));
+        let _ = w.show();
+    } else {
+        let _ = w.hide();
     }
 }
 

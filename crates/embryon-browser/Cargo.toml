@@ -1,6 +1,6 @@
 [package]
 name = "embryon-browser"
-description = "Navigateur d'Embryon : le Brave officiel sur un profil dédié, piloté par le protocole DevTools."
+description = "Navigateur d'Embryon : onglet Chromium intégré (WebView2), Shields de Brave (adblock-rust), piloté par le protocole DevTools."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ embryon-core.workspace = true
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 dom_smoothie = "0.20"
 html2text = "0.17"
+# Moteur de blocage de Brave (Shields), MPL-2.0. Sans « single-thread » : partageable entre fils.
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

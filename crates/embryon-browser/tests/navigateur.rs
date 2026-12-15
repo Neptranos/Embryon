@@ -1,7 +1,8 @@
 //! Essai de bout en bout du navigateur, sur un petit site local.
 //!
-//! Lancé seulement si `EMBRYON_NAVIGATEUR` désigne un navigateur Chromium
-//! (Brave en CI Windows ; Chromium ailleurs) :
+//! Le moteur est le même que l'onglet WebView2 de la fenêtre (Chromium, protocole
+//! DevTools). Lancé seulement si `EMBRYON_NAVIGATEUR` désigne un navigateur Chromium
+//! (Chrome ou Edge en CI) :
 //! `EMBRYON_NAVIGATEUR=/chemin/brave cargo test -p embryon-browser --test navigateur`
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,7 +10,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use embryon_browser::{BrowserEvent, Navigateur, StartOptions};
+use embryon_browser::{Navigateur, Shields};
 use embryon_core::{Approbations, BrowserConfig, Demande};
 
 fn page(body: &str) -> String {
@@ -46,6 +47,7 @@ fn serve() -> String {
                 let html = match path.as_str() {
                     "/" => page(&format!(
                         "<nav><a href='/'>Accueil</a></nav>\
+                         <div class='pub'>PUBLICITE</div><img id='banniere' src='/banniere-pub/1.png'>\
                          <article><h1>Article d'essai</h1><p>{para}</p><p>{para}</p></article>\
                          <a href='/page2' target='_blank'>Deuxième page</a>\
                          <form method='post' action='/envoi'><input name='nom' placeholder='Ton nom'>\
@@ -85,7 +87,6 @@ fn navigation_lecture_et_validations() {
     let site = serve();
     let profile = std::env::temp_dir().join(format!("embryon-nav-essai-{}", std::process::id()));
     let cfg = BrowserConfig {
-        executable: Some(exe.into()),
         profile_dir: profile.clone(),
         sites_bloques: vec!["interdit.test".into()],
         ..BrowserConfig::default()
@@ -118,17 +119,18 @@ fn navigation_lecture_et_validations() {
         });
     }
 
-    let nav = Navigateur::start(&cfg, approbations, StartOptions { headless: true }).unwrap();
-    let images = Arc::new(Mutex::new(0usize));
+    // Shields : une règle réseau et une règle cosmétique, comme dans les listes de Brave.
+    let shields = Arc::new(Shields::from_lists(&["/banniere-pub/*\n##.pub\n"]));
+    let nav = Navigateur::lancer(
+        std::path::Path::new(&exe),
+        true,
+        &cfg,
+        approbations,
+        Some(shields.clone()),
+    )
+    .unwrap();
     let journal = Arc::new(Mutex::new(Vec::new()));
     {
-        let images = images.clone();
-        nav.on_event(move |ev| {
-            if let BrowserEvent::Image(f) = ev {
-                assert!(!f.jpeg_base64.is_empty());
-                *images.lock().unwrap() += 1;
-            }
-        });
         let journal = journal.clone();
         nav.on_journal(move |e| journal.lock().unwrap().push(e.url));
     }
@@ -138,6 +140,13 @@ fn navigation_lecture_et_validations() {
     let lue = nav.lire(1).unwrap();
     assert!(lue.texte.contains("Article d'essai"), "{}", lue.texte);
     assert!(lue.texte.contains("texte nettoyé"));
+    // 1 bis. Shields : la bannière n'a pas été chargée, l'emplacement est masqué.
+    assert!(shields.bloques() >= 1, "bannière non bloquée");
+    std::thread::sleep(Duration::from_millis(500));
+    let cache = nav
+        .essai_eval("getComputedStyle(document.querySelector('.pub')).display")
+        .unwrap();
+    assert_eq!(cache, "none", "emplacement de pub visible");
     let lien = lue
         .elements
         .iter()
@@ -192,14 +201,22 @@ fn navigation_lecture_et_validations() {
     // 5. Site interdit.
     assert!(nav.naviguer("https://www.interdit.test/").is_err());
 
-    // 6. Capture et diffusion en direct.
+    // 6. Capture.
     let jpeg = nav.capture().unwrap();
     assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
-    nav.diffuser(800, 600).unwrap();
     nav.naviguer(&format!("{site}/page2")).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    nav.arreter_diffusion().unwrap();
-    assert!(*images.lock().unwrap() > 0, "aucune image diffusée");
+    assert!(nav.embryon_a_la_main());
+
+    // 6 bis. Jérémie clique dans la page : il a la main ; la page ne peut pas le simuler.
+    nav.essai_eval("typeof Object.keys(window).find(k => k.startsWith('__e'))")
+        .unwrap();
+    let fuite = nav
+        .essai_eval("Object.keys(window).filter(k => k.startsWith('__e')).length")
+        .unwrap();
+    assert_eq!(fuite, 0, "la liaison est restée visible par la page");
+    nav.essai_clic_humain(20.0, 20.0).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!nav.embryon_a_la_main(), "clic de Jérémie non détecté");
 
     // 7. Journal.
     assert!(journal

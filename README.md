@@ -3,7 +3,7 @@
 IA personnelle, locale et évolutive : un cœur MoE multimodal (Gemma 4 26B-A4B) piloté par une
 application Rust, enrichi d'experts LoRA qu'Embryon crée, évalue et retire elle-même pendant
 les heures creuses. Tout reste sur le PC, chiffré ; Internet passe uniquement par son navigateur
-(Brave + Shields, phase 4).
+intégré (moteur WebView2 + bloqueur des Shields de Brave, phase 4).
 
 Plan complet : [architecture et feuille de route](https://claude.ai/artifact/WVuvHjCLNhpube29VQg4Jf).
 Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
@@ -13,8 +13,8 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
 1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le, par exemple dans `C:\Embryon`.
 2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~27 Go). Compte 1 h environ.
 3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
-4. Double-clic sur **`EMBRYON.cmd`** : ouvre la fenêtre de discussion (coffre, souvenirs, images, navigateur Brave
-   d'Embryon, capteurs écran/caméra/micro/accessoires avec leurs interrupteurs).
+4. Double-clic sur **`EMBRYON.cmd`** : ouvre la fenêtre de discussion (coffre, souvenirs, images, navigateur intégré
+   avec les Shields de Brave, capteurs écran/caméra/micro/accessoires avec leurs interrupteurs).
 5. Double-clic sur **`VOIX.cmd`** : conversation vocale (« Réveille-toi Embryon »). La première fois, il télécharge
    les modèles vocaux (~620 Mo) et te fait lire 5 phrases pour reconnaître ta voix.
 6. Facultatif, **`RUNNER-GPU.cmd`** : ton PC exécute alors tout seul les tests GPU envoyés par GitHub à chaque modification.
