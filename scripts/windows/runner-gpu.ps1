@@ -95,6 +95,36 @@ if (-not (Test-Path (Join-Path $Dossier '.runner'))) {
     Write-Ok 'Runner déjà enregistré'
 }
 
+# --- Verrous de sécurité (dépôt public) -------------------------------------------------
+# 1) Garde locale : avant chaque job, le runner exécute ce script ; il refuse tout ce qui
+#    n'est pas un envoi (push) ou un lancement manuel, par le propriétaire, sur ce dépôt.
+#    Une PR venant d'un fork ne peut donc jamais exécuter de code sur ce PC, même si elle
+#    modifie les workflows.
+$Proprietaire = $Depot.Split('/')[0]
+$garde = Join-Path $Dossier 'garde-embryon.ps1'
+@"
+`$ok = (`$env:GITHUB_REPOSITORY -eq '$Depot') -and
+       (@('push', 'workflow_dispatch') -contains `$env:GITHUB_EVENT_NAME) -and
+       (`$env:GITHUB_ACTOR -eq '$Proprietaire') -and
+       (`$env:GITHUB_TRIGGERING_ACTOR -eq '$Proprietaire')
+if (-not `$ok) {
+    Write-Host "Job refusé par la garde d'Embryon : dépôt=`$env:GITHUB_REPOSITORY, événement=`$env:GITHUB_EVENT_NAME, auteur=`$env:GITHUB_ACTOR / `$env:GITHUB_TRIGGERING_ACTOR"
+    exit 1
+}
+Write-Host "Garde d'Embryon : job autorisé (`$env:GITHUB_EVENT_NAME par `$env:GITHUB_ACTOR)."
+"@ | Set-Content -Path $garde -Encoding UTF8
+"ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde" | Set-Content -Path (Join-Path $Dossier '.env') -Encoding ASCII
+Write-Ok 'Garde locale installée (seuls tes envois sur ce dépôt peuvent lancer un job)'
+
+# 2) Réglages GitHub du dépôt : approbation obligatoire des workflows de contributeurs
+#    extérieurs, et jeton des workflows en lecture seule par défaut.
+gh api -X PUT "repos/$Depot/actions/permissions/fork-pr-contributor-approval" -f approval_policy=all_external_contributors 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Write-Ok 'Workflows des contributeurs extérieurs : approbation obligatoire' }
+else { Write-Host '  ! Règle à cocher à la main : Settings > Actions > General > « Require approval for all external contributors »' -ForegroundColor Yellow }
+gh api -X PUT "repos/$Depot/actions/permissions/workflow" -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Write-Ok 'Jeton des workflows : lecture seule par défaut' }
+else { Write-Host '  ! Règle à cocher à la main : Settings > Actions > General > Workflow permissions > « Read repository contents »' -ForegroundColor Yellow }
+
 # Démarrage à l'ouverture de session, sous ton compte (accès au GPU), fenêtre cachée.
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$Dossier\run.cmd`"" -WorkingDirectory $Dossier
 $declencheur = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"

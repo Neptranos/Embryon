@@ -18,6 +18,10 @@
 
 name: CI
 
+# Dépôt public : le jeton des jobs ne peut que lire le dépôt.
+permissions:
+  contents: read
+
 # Seulement « push » (toutes les branches) : une PR affiche les résultats du commit
 # poussé sans relancer une deuxième fois les mêmes jobs.
 on:
