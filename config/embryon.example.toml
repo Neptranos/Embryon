@@ -62,3 +62,4 @@ max_caracteres = 3500        # taille d'un morceau de page lu par le modèle
 taille_max_image = 1280      # plus grand côté envoyé au modèle
 qualite_jpeg = 80
 camera = 0                   # numéro de la caméra
+vision_directe_s = 2         # vision en direct : image de la caméra rafraîchie toutes les N s

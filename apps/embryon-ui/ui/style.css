@@ -112,3 +112,4 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 #etat-voix[hidden] { display: none; }
 #etat-voix.ecoute { color: #4cd28a; }
 #etat-voix.erreur { color: #ff8a8a; }
+#btn-vision.actif { background: #2b5f45; color: #fff; box-shadow: 0 0 8px #4cd28a; }

@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod outils;
+mod vision;
 mod voix;
 
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Manager, WindowEvent};
+use vision::VisionDirecte;
 use voix::Voix;
 
 /// Relaie une demande de la page vers l'agent.
@@ -27,11 +29,17 @@ use voix::Voix;
 fn agent_send(
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
     request: Request,
 ) {
-    if matches!(request, Request::Send { .. }) {
-        voix.message_tape();
-    }
+    let request = match request {
+        Request::Send { text, image } => {
+            voix.message_tape();
+            let (text, image) = vision.joindre(text, image);
+            Request::Send { text, image }
+        }
+        r => r,
+    };
     agent.send(request);
 }
 
@@ -59,12 +67,15 @@ fn capteur_basculer(
     capteurs: tauri::State<'_, Arc<Capteurs>>,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
     capteur: Capteur,
     allume: bool,
 ) {
     capteurs.basculer(capteur, allume);
-    if capteur == Capteur::Micro {
-        voix.actualiser();
+    match capteur {
+        Capteur::Micro => voix.actualiser(),
+        Capteur::Camera => vision.suivre_interrupteur(),
+        _ => {}
     }
     agent.send(Request::Journal {
         genre: "capteur".into(),
@@ -74,6 +85,38 @@ fn capteur_basculer(
             if allume { "allumé" } else { "coupé" }
         ),
     });
+}
+
+/// Vision en direct allumée ou coupée par Jérémie (bouton 👁). Renvoie l'état final.
+#[tauri::command]
+async fn vision_directe(
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
+    agent: tauri::State<'_, AgentHandle>,
+    actif: bool,
+) -> Result<bool, String> {
+    let v = vision.inner().clone();
+    agent.send(Request::Journal {
+        genre: "capteur".into(),
+        detail: format!(
+            "vision en direct {}",
+            if actif { "allumée" } else { "coupée" }
+        ),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        v.basculer(actif).map_err(err)?;
+        if actif {
+            // Laisser à la caméra le temps de s'ouvrir pour signaler tout de suite une erreur.
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Some(e) = v.erreur() {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(v.active())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Capture demandée par Jérémie (bouton) : jointe à son prochain message.
@@ -256,7 +299,8 @@ fn main() {
                 perception: cfg.perception.clone(),
             };
 
-            let voix = Voix::new(cfg_voix, handle.clone(), capteurs.clone());
+            let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
+            let voix = Voix::new(cfg_voix, handle.clone(), capteurs.clone(), vision.clone());
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();
             let agent = agent::spawn_with_tools(
@@ -272,6 +316,7 @@ fn main() {
             nav.set_agent(agent.clone());
             voix.set_agent(agent.clone());
             app.manage(voix);
+            app.manage(vision);
             app.manage(agent);
             app.manage(capteurs.clone());
             app.manage(approbations);
@@ -298,6 +343,7 @@ fn main() {
             capturer,
             accessoires,
             validation_repondre,
+            vision_directe,
             navigateur_ouvrir,
             navigateur_aller,
             navigateur_retour,

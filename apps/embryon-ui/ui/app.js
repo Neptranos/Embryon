@@ -117,7 +117,7 @@ $("form-message").addEventListener("submit", (e) => {
     img.src = imageJointe.url;
     b.appendChild(img);
   }
-  b.appendChild(document.createTextNode(texte || "Décris cette image."));
+  b.appendChild(document.createTextNode((visionActive && !imageJointe ? "👁 " : "") + (texte || "Décris cette image.")));
   envoyer({ type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null });
   $("message").value = "";
   ajusterHauteur();
@@ -368,6 +368,11 @@ const AIDE_CAPTEURS = {
   accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
 };
 function afficherCapteurs(etats) {
+  const cam = etats.find((e) => e.capteur === "camera");
+  if (cam && !cam.allume && visionActive) {
+    visionActive = false;
+    afficherVision();
+  }
   const zone = $("capteurs");
   zone.textContent = "";
   for (const e of etats) {
@@ -409,7 +414,7 @@ listen("voix", ({ payload: ev }) => {
       etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
       break;
     case "requete":
-      bulle("moi", "🎙 " + ev.texte);
+      bulle("moi", "🎙 " + (visionActive ? "👁 " : "") + ev.texte);
       if (!enCours) {
         enCours = bulle("embryon curseur");
         enCours.dataset.brut = "";
@@ -451,6 +456,29 @@ async function joindreCapture(capteur) {
 }
 $("btn-capture-ecran").addEventListener("click", () => joindreCapture("ecran"));
 $("btn-capture-camera").addEventListener("click", () => joindreCapture("camera"));
+
+// Vision en direct : l'image la plus récente de la caméra part avec chaque message.
+let visionActive = false;
+function afficherVision() {
+  const b = $("btn-vision");
+  b.classList.toggle("actif", visionActive);
+  b.title = visionActive
+    ? "Vision en direct allumée : Embryon voit ta caméra à chaque message (clic pour couper)"
+    : "Vision en direct : Embryon voit ce que filme ta caméra à chaque message";
+}
+$("btn-vision").addEventListener("click", async () => {
+  $("btn-vision").disabled = true;
+  try {
+    visionActive = await invoke("vision_directe", { actif: !visionActive });
+    bulle("info", visionActive ? "👁 Vision en direct allumée : Embryon voit ce que filme ta caméra à chaque message." : "👁 Vision en direct coupée.");
+  } catch (e) {
+    visionActive = false;
+    bulle("info", "Vision en direct impossible : " + e);
+  }
+  $("btn-vision").disabled = false;
+  afficherVision();
+});
+afficherVision();
 
 // ---------------------------------------------------------------- validations
 const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁" };

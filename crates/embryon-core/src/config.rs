@@ -126,6 +126,8 @@ pub struct PerceptionConfig {
     pub qualite_jpeg: u8,
     /// Index de la caméra à utiliser.
     pub camera: u32,
+    /// Vision en direct : une image de la caméra rafraîchie toutes les N secondes.
+    pub vision_directe_s: u64,
 }
 
 impl Default for PerceptionConfig {
@@ -134,6 +136,7 @@ impl Default for PerceptionConfig {
             taille_max_image: 1280,
             qualite_jpeg: 80,
             camera: 0,
+            vision_directe_s: 2,
         }
     }
 }

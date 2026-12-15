@@ -15,6 +15,8 @@ use embryon_voice::{VoiceConfig, VoiceEvent, VoicePrint, VoiceSession};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::vision::VisionDirecte;
+
 /// Clé de l'empreinte vocale dans le coffre (comme `embryon-voix`).
 pub const CLE_EMPREINTE: &str = "empreinte_vocale";
 
@@ -62,16 +64,23 @@ pub struct Voix {
     cfg: VoiceConfig,
     app: AppHandle,
     capteurs: Arc<Capteurs>,
+    vision: Arc<VisionDirecte>,
     agent: Mutex<Option<AgentHandle>>,
     etat: Mutex<Etat>,
 }
 
 impl Voix {
-    pub fn new(cfg: VoiceConfig, app: AppHandle, capteurs: Arc<Capteurs>) -> Arc<Self> {
+    pub fn new(
+        cfg: VoiceConfig,
+        app: AppHandle,
+        capteurs: Arc<Capteurs>,
+        vision: Arc<VisionDirecte>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             app,
             capteurs,
+            vision,
             agent: Mutex::new(None),
             etat: Mutex::new(Etat::default()),
         })
@@ -241,10 +250,8 @@ impl Voix {
             VoiceEvent::Request(texte) => {
                 let Some(agent) = self.agent() else { return };
                 self.etat.lock().unwrap().reponses.push_back(true);
-                agent.send(Request::Send {
-                    text: texte.clone(),
-                    image: None,
-                });
+                let (text, image) = self.vision.joindre(texte.clone(), None);
+                agent.send(Request::Send { text, image });
                 EvVoix::Requete { texte }
             }
             VoiceEvent::Interrupted => {
