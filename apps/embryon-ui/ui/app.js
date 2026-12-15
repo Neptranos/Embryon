@@ -234,6 +234,11 @@ function afficherSouvenirs(items) {
 }
 
 // ---------------------------------------------------------------- événements de l'agent
+listen("empreinte_refusee", () => {
+  montrer("ecran-chargement");
+  $("chargement-texte").textContent = "Empreinte non reconnue : Embryon se ferme.";
+});
+
 listen("embryon-fermeture", () => {
   pret = false;
   occupe(true);
@@ -498,9 +503,10 @@ listen("validation", ({ payload: d }) => {
   non.textContent = "Refuser";
   const oui = document.createElement("button");
   oui.textContent = "Accepter";
-  const repondre = (ok) => {
-    invoke("validation_repondre", { id: d.id, ok, titre: d.titre });
+  const repondre = async (ok) => {
     c.remove();
+    const final = await invoke("validation_repondre", { id: d.id, ok, titre: d.titre });
+    if (ok && !final) bulle("info", "Empreinte non reconnue : « " + d.titre + " » est refusé.");
   };
   non.addEventListener("click", () => repondre(false));
   oui.addEventListener("click", () => repondre(true));

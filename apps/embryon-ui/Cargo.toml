@@ -31,3 +31,8 @@ embryon-perception.workspace = true
 anyhow.workspace = true
 # Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
 embryon-voice = { workspace = true, features = ["moteurs", "audio"] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows Hello (empreinte digitale) : API officielles de Windows, liaisons Microsoft (MIT).
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Devices_BiometricFramework", "Win32_System_WinRT", "Win32_Foundation"] }
+windows-future = "0.3"

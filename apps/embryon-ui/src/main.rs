@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hello;
 mod outils;
 mod vision;
 mod voix;
@@ -19,6 +20,7 @@ use std::time::Duration;
 use embryon_core::{Approbations, Config};
 use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
+use hello::Porte;
 use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Manager, WindowEvent};
 use vision::VisionDirecte;
@@ -157,13 +159,26 @@ async fn accessoires() -> Vec<Accessoire> {
 // ------------------------------------------------------------------ validations
 
 #[tauri::command]
-fn validation_repondre(
+async fn validation_repondre(
     approbations: tauri::State<'_, Arc<Approbations>>,
     agent: tauri::State<'_, AgentHandle>,
+    porte: tauri::State<'_, Arc<Porte>>,
     id: u64,
     ok: bool,
     titre: Option<String>,
-) {
+) -> Result<bool, String> {
+    // Avec un lecteur d'empreinte, accepter se confirme au doigt.
+    let ok = if ok && porte.lecteur() {
+        let p = porte.inner().clone();
+        let t = titre.clone().unwrap_or_default();
+        tauri::async_runtime::spawn_blocking(move || {
+            p.verifier(&format!("Embryon : valider « {t} »"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        ok
+    };
     if approbations.repondre(id, ok) {
         agent.send(Request::Journal {
             genre: "validation".into(),
@@ -174,6 +189,7 @@ fn validation_repondre(
             ),
         });
     }
+    Ok(ok)
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -301,22 +317,43 @@ fn main() {
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
             let voix = Voix::new(cfg_voix, handle.clone(), capteurs.clone(), vision.clone());
+            let porte = Porte::new();
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(h) = w.hwnd() {
+                    porte.set_hwnd(h.0 as isize);
+                }
+            }
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();
+            let livrer: hello::Livrer = Arc::new(move |event: Event| {
+                if voix_agent.evenement_agent(&event) {
+                    let _ = emit_handle.emit("embryon", &event);
+                }
+            });
+            let h_refus = handle.clone();
+            let refus: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let _ = h_refus.emit("empreinte_refusee", ());
+                let h = h_refus.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    h.exit(1);
+                });
+            });
+            let porte_agent = porte.clone();
             let agent = agent::spawn_with_tools(
                 cfg.clone(),
                 use_reflex,
                 Some(Box::new(tools)),
                 move |event: Event| {
-                    if voix_agent.evenement_agent(&event) {
-                        let _ = emit_handle.emit("embryon", &event);
-                    }
+                    porte_agent.passer(event, &livrer, refus.clone());
                 },
             );
             nav.set_agent(agent.clone());
             voix.set_agent(agent.clone());
             app.manage(voix);
             app.manage(vision);
+            app.manage(porte);
             app.manage(agent);
             app.manage(capteurs.clone());
             app.manage(approbations);
