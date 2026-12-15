@@ -13,6 +13,8 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
 1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le, par exemple dans `C:\Embryon`.
 2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~27 Go). Compte 1 h environ.
 3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
+4. Double-clic sur **`EMBRYON.cmd`** : ouvre la fenêtre de discussion (coffre, souvenirs, images).
+5. Facultatif, **`RUNNER-GPU.cmd`** : ton PC exécute alors tout seul les tests GPU envoyés par GitHub à chaque modification.
 
 Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
 
