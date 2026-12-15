@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::aec::EchoCanceller;
 use crate::audio::{Microphone, Player};
 use crate::config::VoiceConfig;
 use crate::dialogue::{Dialogue, Outcome};
@@ -91,8 +92,10 @@ impl VoiceSession {
         let mut listener = Listener::load(&cfg, print)?;
         let has_print = listener.has_voiceprint();
 
-        // Fil de parole : il possède le lecteur audio.
-        let (ready_tx, ready_rx) = channel::<Result<(String, PlayerHandle)>>();
+        // Fil de parole : il possède le lecteur audio. Ce qu'il joue est copié
+        // vers l'écoute pour l'annulation d'écho.
+        let (tap_tx, tap_rx) = channel::<Vec<f32>>();
+        let (ready_tx, ready_rx) = channel::<Result<(String, u32, PlayerHandle)>>();
         {
             let emit = emit.clone();
             let turn = turn.clone();
@@ -101,18 +104,22 @@ impl VoiceSession {
             std::thread::Builder::new()
                 .name("embryon-parole".into())
                 .spawn(move || {
-                    let player = match Player::open(out_dev.as_deref()) {
+                    let player = match Player::open(out_dev.as_deref(), Some(tap_tx)) {
                         Ok(p) => p,
                         Err(e) => {
                             let _ = ready_tx.send(Err(e));
                             return;
                         }
                     };
-                    let _ = ready_tx.send(Ok((player.name.clone(), PlayerHandle::from(&player))));
+                    let _ = ready_tx.send(Ok((
+                        player.name.clone(),
+                        player.sample_rate(),
+                        PlayerHandle::from(&player),
+                    )));
                     speak_loop(&tts, &player, &speak_rx, &turn, &generation, &*emit);
                 })?;
         }
-        let (out_name, player_handle) = ready_rx.recv()??;
+        let (out_name, out_rate, player_handle) = ready_rx.recv()??;
 
         // Fil d'écoute : il possède le micro.
         let (ready_tx, ready_rx) = channel::<Result<String>>();
@@ -135,6 +142,8 @@ impl VoiceSession {
                     };
                     let _ = ready_tx.send(Ok(mic.name.clone()));
                     let resampler = Resampler::new(mic.sample_rate, SAMPLE_RATE as u32);
+                    let render_rs = Resampler::new(out_rate, SAMPLE_RATE as u32);
+                    let mut aec = EchoCanceller::new();
                     let mut dialogue =
                         Dialogue::new(&cfg.wake_phrase, cfg.wake_threshold, cfg.idle_timeout_s);
                     let t0 = Instant::now();
@@ -153,7 +162,11 @@ impl VoiceSession {
                         if chunk.is_empty() {
                             continue;
                         }
-                        let samples = resampler.process(&chunk, false);
+                        // Référence d'abord (ce qui a été joué), puis le micro sans l'écho.
+                        while let Ok(r) = tap_rx.try_recv() {
+                            aec.push_render(&render_rs.process(&r, false));
+                        }
+                        let samples = aec.process_capture(&resampler.process(&chunk, false));
                         for h in listener.feed(&samples, speaking) {
                             match h {
                                 Heard::SpeechStart => {}

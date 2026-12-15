@@ -74,12 +74,12 @@ impl Dialogue {
         turn_active: bool,
         now: f64,
     ) -> Outcome {
+        if speaker == Speaker::Stranger {
+            return Outcome::Stranger;
+        }
         let text = text.trim();
         if text.is_empty() {
             return Outcome::Ignore;
-        }
-        if speaker == Speaker::Stranger {
-            return Outcome::Stranger;
         }
         let wake = find_phrase(text, &self.wake_phrase, self.wake_threshold);
         if !self.awake {

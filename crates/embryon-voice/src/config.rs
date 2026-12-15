@@ -32,6 +32,8 @@ pub struct VoiceConfig {
     pub idle_timeout_s: f32,
     /// Couper la parole d'Embryon quand l'utilisateur parle (« barge-in »).
     pub barge_in: bool,
+    /// Score d'empreinte suffisant pour une interruption (voix mêlées : plus bas).
+    pub barge_in_threshold: f32,
     /// Durée de parole (secondes) nécessaire pour décider d'une interruption.
     pub barge_in_s: f32,
     /// Sensibilité de la détection de parole (0 à 1 ; plus haut = moins sensible).
@@ -58,7 +60,8 @@ impl Default for VoiceConfig {
             speaker_threshold: 0.5,
             idle_timeout_s: 60.0,
             barge_in: true,
-            barge_in_s: 0.6,
+            barge_in_threshold: 0.4,
+            barge_in_s: 0.5,
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
@@ -203,7 +206,7 @@ impl ModelPaths {
             ));
             let file = d.url.rsplit('/').next().unwrap_or(d.target);
             let dest = self.dir.join(format!("{file}.part"));
-            run(Command::new("curl")
+            run(Command::new(system_tool("curl"))
                 .args([
                     "-L",
                     "--fail",
@@ -234,6 +237,21 @@ impl ModelPaths {
         }
         Ok(())
     }
+}
+
+/// Sous Windows, les `curl.exe` et `tar.exe` du système (System32) : un autre
+/// `tar` dans le PATH (celui de Git, par exemple) ne sait pas toujours lire le bzip2.
+fn system_tool(name: &str) -> PathBuf {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let p = PathBuf::from(root)
+            .join("System32")
+            .join(format!("{name}.exe"));
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from(name)
 }
 
 fn run(cmd: &mut Command) -> Result<()> {

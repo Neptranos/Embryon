@@ -120,7 +120,9 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(wanted: Option<&str>) -> Result<Self> {
+    /// `tap` reçoit une copie mono de tout ce qui est joué (référence de
+    /// l'annulation d'écho), à la fréquence de la sortie.
+    pub fn open(wanted: Option<&str>, tap: Option<Sender<Vec<f32>>>) -> Result<Self> {
         let host = cpal::default_host();
         let device = match wanted {
             Some(w) => pick(host.output_devices()?, w)
@@ -141,10 +143,10 @@ impl Player {
         let channels = config.channels as usize;
         let (s, p) = (state.clone(), playing.clone());
         let stream = match format {
-            SampleFormat::F32 => build_output::<f32>(&device, &config, channels, s, p)?,
-            SampleFormat::I16 => build_output::<i16>(&device, &config, channels, s, p)?,
-            SampleFormat::I32 => build_output::<i32>(&device, &config, channels, s, p)?,
-            SampleFormat::U16 => build_output::<u16>(&device, &config, channels, s, p)?,
+            SampleFormat::F32 => build_output::<f32>(&device, &config, channels, s, p, tap)?,
+            SampleFormat::I16 => build_output::<i16>(&device, &config, channels, s, p, tap)?,
+            SampleFormat::I32 => build_output::<i32>(&device, &config, channels, s, p, tap)?,
+            SampleFormat::U16 => build_output::<u16>(&device, &config, channels, s, p, tap)?,
             f => return Err(anyhow!("format de sortie non géré : {f}")),
         };
         stream.play()?;
@@ -173,6 +175,11 @@ impl Player {
     pub fn stop(&self) {
         self.state.lock().unwrap().queue.clear();
         self.playing.store(false, Ordering::SeqCst);
+    }
+
+    /// Fréquence de la sortie.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// Vrai tant qu'il reste du son à jouer.
@@ -221,6 +228,7 @@ fn build_output<T>(
     channels: usize,
     state: Arc<Mutex<PlayerState>>,
     playing: Arc<AtomicBool>,
+    tap: Option<Sender<Vec<f32>>>,
 ) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32> + Send + 'static,
@@ -229,11 +237,16 @@ where
         *config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             let mut st = state.lock().unwrap();
+            let mut copy = Vec::with_capacity(data.len() / channels);
             for frame in data.chunks_mut(channels) {
                 let v = st.queue.pop_front().unwrap_or(0.0);
+                copy.push(v);
                 for s in frame.iter_mut() {
                     *s = T::from_sample(v);
                 }
+            }
+            if let Some(t) = &tap {
+                let _ = t.send(copy);
             }
             if st.queue.is_empty() {
                 playing.store(false, Ordering::SeqCst);

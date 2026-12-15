@@ -9,6 +9,7 @@
 //!
 //! Le GPU reste entièrement libre pour le cœur Gemma 4.
 
+pub mod aec;
 pub mod config;
 pub mod dialogue;
 pub mod listener;

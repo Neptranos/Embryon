@@ -20,11 +20,12 @@ serde_json.workspace = true
 toml.workspace = true
 embryon-core.workspace = true
 cpal = { version = "0.18", optional = true }
+# Annulation d'écho (port Rust pur de WebRTC AEC3) : le micro n'entend plus Embryon.
+sonora = "0.3"
 
-# sherpa-onnx (ONNX Runtime) : bibliothèques précompilées téléchargées à la compilation.
-# Sous Windows elles sont compilées en /MT : on les prend en DLL pour ne pas
-# mélanger les runtimes C (llama.cpp et Rust sont en /MD).
-[target.'cfg(windows)'.dependencies]
+# sherpa-onnx (ONNX Runtime) : bibliothèques précompilées téléchargées à la compilation,
+# prises en bibliothèques partagées (DLL copiées à côté de l'exécutable) :
+# - sous Windows elles sont compilées en /MT, llama.cpp et Rust en /MD ;
+# - liées en statique avec llama.cpp, leurs copies de la bibliothèque C++
+#   standard (std::regex…) se mélangent et font planter le programme.
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
-[target.'cfg(not(windows))'.dependencies]
-sherpa-onnx = { version = "=2.0.4" }

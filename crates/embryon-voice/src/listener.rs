@@ -30,6 +30,8 @@ pub enum Heard {
         /// Score d'empreinte vocale (si une empreinte existe).
         score: Option<f32>,
         seconds: f32,
+        /// L'extrait audio (16 kHz).
+        audio: Vec<f32>,
     },
 }
 
@@ -42,16 +44,31 @@ pub struct Listener {
     speaker_threshold: f32,
     barge_in: bool,
     barge_in_samples: usize,
+    barge_in_threshold: f32,
     /// Derniers échantillons reçus (pour l'analyse d'une interruption).
     history: VecDeque<f32>,
     /// Nombre total d'échantillons reçus.
     pos: usize,
     in_speech: bool,
-    onset: usize,
     barge_checked: bool,
+    since_check: usize,
 }
 
 const WINDOW: i32 = 512;
+/// Niveau (dB pleine échelle) au-dessus duquel une trame compte comme sonore.
+const BARGE_GATE_DB: f32 = -45.0;
+
+/// Trames de 20 ms dont le niveau dépasse `gate_db`, mises bout à bout.
+pub fn voiced_frames(samples: &[f32], gate_db: f32) -> Vec<f32> {
+    let frame = SAMPLE_RATE as usize / 50;
+    let gate = 10f32.powf(gate_db / 10.0);
+    samples
+        .chunks(frame)
+        .filter(|f| f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32 > gate)
+        .flatten()
+        .copied()
+        .collect()
+}
 const HISTORY_S: usize = 4;
 
 impl Listener {
@@ -79,11 +96,12 @@ impl Listener {
             speaker_threshold: cfg.speaker_threshold,
             barge_in: cfg.barge_in,
             barge_in_samples: (cfg.barge_in_s * SAMPLE_RATE as f32) as usize,
+            barge_in_threshold: cfg.barge_in_threshold,
             history: VecDeque::with_capacity(HISTORY_S * SAMPLE_RATE as usize),
             pos: 0,
             in_speech: false,
-            onset: 0,
             barge_checked: false,
+            since_check: 0,
         })
     }
 
@@ -137,28 +155,16 @@ impl Listener {
 
         let det = self.vad.detected();
         if det && !self.in_speech {
-            // La détection confirme la parole après ~0,25 s : on recule d'autant.
-            self.onset = self.pos.saturating_sub(SAMPLE_RATE as usize / 4);
-            self.barge_checked = false;
+            tracing::debug!(
+                "début de parole à {:.2} s",
+                self.pos as f32 / SAMPLE_RATE as f32
+            );
             out.push(Heard::SpeechStart);
         }
         self.in_speech = det;
 
-        if det && speaking && self.barge_in && !self.barge_checked && self.print.is_some() {
-            let spoken = self.pos - self.onset;
-            if spoken >= self.barge_in_samples {
-                self.barge_checked = true;
-                let take = spoken.min(self.history.len());
-                let recent: Vec<f32> = self
-                    .history
-                    .iter()
-                    .skip(self.history.len() - take)
-                    .copied()
-                    .collect();
-                if let (Speaker::Owner, Some(score)) = self.identify(&recent) {
-                    out.push(Heard::BargeIn { score });
-                }
-            }
+        if let Some(score) = self.check_barge_in(samples.len(), speaking) {
+            out.push(Heard::BargeIn { score });
         }
 
         while let Some(seg) = self.vad.front() {
@@ -167,6 +173,51 @@ impl Listener {
             out.push(self.process_segment(&samples));
         }
         out
+    }
+
+    /// Interruption : pendant qu'Embryon parle, toutes les 0,25 s, on garde
+    /// les trames sonores des 1,5 dernières secondes (l'écho, déjà retiré par
+    /// l'annuleur, n'en laisse presque pas) et on les compare à l'empreinte.
+    /// Indépendant de la détection de parole, que l'annulation d'écho
+    /// perturbe quand les deux voix se chevauchent.
+    fn check_barge_in(&mut self, added: usize, speaking: bool) -> Option<f32> {
+        if !speaking {
+            self.barge_checked = false;
+            self.since_check = 0;
+            return None;
+        }
+        if !self.barge_in || self.barge_checked || self.print.is_none() {
+            return None;
+        }
+        self.since_check += added;
+        if self.since_check < SAMPLE_RATE as usize / 4 {
+            return None;
+        }
+        self.since_check = 0;
+        let take = self.history.len().min(SAMPLE_RATE as usize * 3 / 2);
+        let recent: Vec<f32> = self
+            .history
+            .iter()
+            .skip(self.history.len() - take)
+            .copied()
+            .collect();
+        let voiced = voiced_frames(&recent, BARGE_GATE_DB);
+        if voiced.len() < self.barge_in_samples {
+            return None;
+        }
+        let score = match (&self.print, self.encoder.embed(&voiced)) {
+            (Some(p), Some(e)) => p.score(&e),
+            _ => return None,
+        };
+        tracing::debug!(
+            "interruption ? ressemblance {score:.2} à {:.2} s",
+            self.pos as f32 / SAMPLE_RATE as f32
+        );
+        if score >= self.barge_in_threshold {
+            self.barge_checked = true;
+            return Some(score);
+        }
+        None
     }
 
     /// Fin du flux (fichier) : traite la parole en cours.
@@ -196,6 +247,7 @@ impl Listener {
             speaker,
             score,
             seconds: samples.len() as f32 / SAMPLE_RATE as f32,
+            audio: samples.to_vec(),
         }
     }
 }

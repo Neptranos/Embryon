@@ -49,6 +49,34 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 2. Phase 2 : interface Tauri (fenêtre de discussion, déverrouillage, souvenirs, images par glisser-déposer).
 3. Puis TESTER.cmd étendu (mémoire, image) et CI qui teste la mémoire avec un vrai petit modèle.
 
+## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
+
+Développée en parallèle des phases 1-2, dans sa propre bibliothèque `crates/embryon-voice` et son
+programme `apps/embryon-voix` (double-clic : `VOIX.cmd`). Tout hors ligne, sur le processeur :
+le GPU reste au cœur Gemma 4.
+
+| Élément | État |
+|---|---|
+| Moteur : sherpa-onnx 2.0.4 (ONNX Runtime), en DLL (voir « Choix ») | fait |
+| Écoute : Silero VAD + Parakeet TDT 0.6B v3 (25 langues dont le français, ponctuation) | fait, testé : 0 % d'erreur sur les phrases test, ~0,1 s de calcul par seconde de parole |
+| Voix : Supertonic 3 (MIT), voix féminine douce **F5** par défaut, phrase par phrase pendant que le modèle écrit | fait, ~0,3 s de calcul par seconde de parole |
+| Réveil « Réveille-toi Embryon » : reconnu dans la transcription (comparaison phonétique tolérante), demande dans la même phrase acceptée | fait, testé |
+| Mise en veille (« dors », « mets-toi en veille », « au revoir »…) et après 60 s d'inactivité | fait, testé |
+| Empreinte vocale : WeSpeaker ResNet34, 5 phrases à lire, stockée chiffrée dans le coffre (`meta` `empreinte_vocale`) ; voix étrangères ignorées et non transcrites | fait ; test : utilisateur 0,80, autre voix 0,15, seuil 0,5 |
+| Annulation d'écho : WebRTC AEC3 en Rust pur (`sonora`), référence = ce que joue le haut-parleur | fait ; test : −33 à −45 dB |
+| Interruption (barge-in) : fenêtre de 1,5 s jugée toutes les 0,25 s par l'empreinte, seuil 0,4 | fait ; test voix mêlées (écho à −10 dB) : 1,7 à 2,4 s |
+| Conversation duplex avec l'agent (`embryon-voix converser`, mémoire et charte comprises) | fait, non testé avec micro réel |
+| `embryon-voix auto-test` : scénario complet sans micro (voix de synthèse) | fait ; job CI `voix-windows` |
+| Déverrouillage par la voix au démarrage | en attente du choix de Jérémie (proposé : mot de passe au démarrage, puis la voix) |
+
+**Prochaine étape exacte (voix)** :
+1. Vérifier le job CI `voix-windows` (compilation MSVC, DLL sherpa-onnx, auto-test).
+2. Sur le PC de Jérémie : `VOIX.cmd` (modèles, empreinte, conversation) ; régler `speaker_threshold`,
+   `barge_in_threshold` et le délai d'interruption avec son vrai micro.
+3. Brancher la voix dans la fenêtre Tauri (bouton micro, voyant d'écoute) une fois la PR #1 fusionnée.
+4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
+   processeur chauffe en veille, voix personnalisée.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -68,6 +96,13 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - Lavapipe est ignoré par défaut par llama.cpp : en CI, `GGML_VK_VISIBLE_DEVICES=0`.
 - SQLCipher compilé avec OpenSSL embarqué (`rusqlite` feature `bundled-sqlcipher-vendored-openssl`) :
   sous Windows il faut Strawberry Perl (`OPENSSL_SRC_PERL`), installé par `INSTALLER.cmd`.
+- Voix : sherpa-onnx est pris en bibliothèques partagées (DLL copiées à côté de l'exécutable). En
+  statique, sous Windows il est compilé en /MT (Rust et llama.cpp en /MD), et sous Linux ses copies de
+  la bibliothèque C++ (std::regex) entrent en conflit avec llama.cpp et font planter le programme.
+  Les tests Windows ont besoin de `target\release` dans le PATH.
+- Voix : le réveil n'utilise pas de modèle de mot d'éveil (il n'en existe pas de libre en français) :
+  détection de parole + transcription Parakeet + comparaison phonétique. Aucun entraînement, aucun
+  enregistrement nécessaire.
 - Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
   garde le cache KV valide d'un tour à l'autre.
 

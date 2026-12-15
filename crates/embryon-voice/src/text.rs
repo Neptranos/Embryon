@@ -57,7 +57,7 @@ pub fn phonetic(text: &str) -> String {
     // Lettres doublées.
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if out.chars().last() != Some(c) {
+        if !out.ends_with(c) {
             out.push(c);
         }
     }
@@ -133,25 +133,53 @@ pub fn find_phrase(heard: &str, phrase: &str, threshold: f32) -> Option<PhraseMa
 
 /// Vrai si la transcription est une demande de mise en veille
 /// (« dors », « mets-toi en veille », « au revoir Embryon », « bonne nuit »…).
+/// La comparaison est phonétique : « met toi en veil » passe aussi.
 pub fn is_sleep_request(heard: &str) -> bool {
-    let n = normalize(heard);
-    let n = n.trim_end_matches(" embryon").trim();
+    let mut n = normalize(heard);
+    while let Some(x) = [
+        " s il te plait",
+        " s il vous plait",
+        " stp",
+        " merci",
+        " embryon",
+    ]
+    .iter()
+    .find_map(|suffix| n.strip_suffix(suffix))
+    {
+        n = x.to_string();
+    }
+    let n = n.strip_prefix("embryon ").unwrap_or(&n);
+    let p = phonetic(n);
+    if p.is_empty() {
+        return false;
+    }
     const PHRASES: &[&str] = &[
         "dors",
         "rendors toi",
         "va dormir",
+        "tu peux dormir",
+        "tu peux aller dormir",
         "mets toi en veille",
-        "met toi en veille",
         "en veille",
+        "retourne en veille",
         "au revoir",
         "bonne nuit",
         "a plus tard",
         "c est tout",
         "c est tout merci",
         "merci c est tout",
-        "tu peux dormir",
+        "ce sera tout",
     ];
-    PHRASES.contains(&n)
+    PHRASES.iter().any(|ph| {
+        let t = phonetic(ph);
+        let d = levenshtein(&p, &t);
+        // Mots très courts (« dors ») : correspondance exacte seulement.
+        if t.len() <= 4 {
+            d == 0
+        } else {
+            1.0 - d as f32 / t.len().max(p.len()) as f32 >= 0.8
+        }
+    })
 }
 
 /// Découpe un flux de texte (morceaux de réponse du modèle) en phrases prêtes
@@ -174,8 +202,7 @@ impl SentenceSplitter {
     pub fn push(&mut self, piece: &str) -> Vec<String> {
         self.buf.push_str(piece);
         let mut out = Vec::new();
-        loop {
-            let Some(cut) = self.find_cut() else { break };
+        while let Some(cut) = self.find_cut() {
             let sentence: String = self.buf.drain(..cut).collect();
             let s = sentence.trim();
             if !s.is_empty() {
@@ -207,7 +234,7 @@ impl SentenceSplitter {
                             }
                             return Some(end);
                         }
-                        Some(n) if matches!(n, '.' | '!' | '?' | '»' | '"' | ')') => continue,
+                        Some('.' | '!' | '?' | '»' | '"' | ')') => continue,
                         _ => {}
                     }
                 }
@@ -349,7 +376,12 @@ mod tests {
         assert!(is_sleep_request("Dors."));
         assert!(is_sleep_request("Au revoir Embryon !"));
         assert!(is_sleep_request("Mets-toi en veille."));
+        assert!(is_sleep_request(
+            "Mets-toi en veille, s'il te plaît Embryon."
+        ));
+        assert!(is_sleep_request("Embryon, tu peux dormir."));
         assert!(!is_sleep_request("Je dors mal en ce moment."));
+        assert!(!is_sleep_request("Mets la musique en route."));
     }
 
     #[test]

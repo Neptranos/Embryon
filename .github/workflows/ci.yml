@@ -4,6 +4,9 @@
 # - windows      : compilation EXACTE de la cible (Windows + Vulkan SDK) via
 #                  scripts/windows/installer.ps1, tests, puis « embryon info »
 #                  avec Lavapipe (Vulkan logiciel) pour vérifier que Vulkan est vu.
+# - voix-windows : phase 3, voix hors ligne : compile embryon-voix, télécharge les
+#                  modèles vocaux et lance « embryon-voix auto-test » (réveil, voix
+#                  étrangère, annulation d'écho, interruption) sans micro.
 # - lora-gemma4  : test prioritaire de la phase 1 sans la carte de Jérémie :
 #                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
 #                  1) test de fumée : entraînement LoRA court sur Vulkan (Lavapipe) ;
@@ -49,7 +52,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Bibliothèques de la fenêtre (Tauri / WebKitGTK)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev
+        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libasound2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - run: cargo test --workspace --no-default-features
@@ -80,6 +83,8 @@ jobs:
         shell: pwsh
         run: |
           foreach ($p in 'C:\Strawberry\perl\bin\perl.exe') { if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p } }
+          # DLL de sherpa-onnx (voix) copiées dans target\release, pas dans deps\ où sont les tests.
+          $env:Path = "$PWD\target\release;$env:Path"
           cargo test --workspace --release
       - name: embryon info (doit voir un périphérique Vulkan)
         shell: pwsh
@@ -90,6 +95,55 @@ jobs:
         with:
           name: embryon-windows
           path: target/release/embryon.exe
+
+  voix-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    concurrency:
+      group: voix-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voix
+      - name: Cache des modèles vocaux
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\modeles\voix
+          key: modeles-voix-${{ hashFiles('crates/embryon-voice/src/config.rs') }}
+      - name: Compilation d'embryon-voix (sans Vulkan : la voix tourne sur le processeur)
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          $env:OPENSSL_SRC_PERL = 'C:\Strawberry\perl\bin\perl.exe'
+          cargo build --release -p embryon-voix --no-default-features
+      - name: Tests unitaires de la voix
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          $env:OPENSSL_SRC_PERL = 'C:\Strawberry\perl\bin\perl.exe'
+          $env:Path = "$PWD\target\release;$env:Path"
+          cargo test --release -p embryon-voice -p embryon-voix --no-default-features
+      - name: Modèles vocaux
+        shell: pwsh
+        run: ./target/release/embryon-voix.exe installer
+      - name: Test complet de la voix (sans micro)
+        shell: pwsh
+        run: ./target/release/embryon-voix.exe auto-test --wav voix-test
+      - name: Échantillons des voix féminines
+        if: always()
+        shell: pwsh
+        run: ./target/release/embryon-voix.exe voix --dossier voix-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voix-windows
+          path: |
+            voix-test
+            target/release/embryon-voix.exe
+            target/release/*.dll
 
   lora-gemma4:
     if: >-
