@@ -113,7 +113,7 @@ jobs:
         with:
           path: ${{ env.EMBRYON_HOME }}\modeles\voix
           key: modeles-voix-${{ hashFiles('crates/embryon-voice/src/config.rs') }}
-      - name: Compilation d'embryon-voix (sans Vulkan : la voix tourne sur le processeur)
+      - name: "Compilation d'embryon-voix (sans Vulkan, la voix tourne sur le processeur)"
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
