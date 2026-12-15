@@ -4,6 +4,7 @@
 //! 2. Agent complet (celui de la fenêtre) dans un coffre temporaire : création du coffre,
 //!    discussion, image, extraction des souvenirs à la fermeture, puis réouverture et rappel.
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -155,7 +156,11 @@ impl Agent {
                 Event::Progress { message } | Event::Info { message } => {
                     println!("  … {message}")
                 }
-                Event::Token { .. } => {}
+                Event::Token { text } => {
+                    // Réponse affichée au fil de l'eau : utile pour diagnostiquer une lenteur.
+                    print!("{text}");
+                    let _ = std::io::stdout().flush();
+                }
                 other => {
                     if let Some(t) = choisir(other) {
                         return Ok(t);
@@ -167,6 +172,7 @@ impl Agent {
 
     fn demander(&self, text: &str, image: Option<Vec<u8>>) -> Result<String> {
         println!("  > {text}");
+        let debut = Instant::now();
         self.handle.send(Request::Send {
             text: text.into(),
             image,
@@ -181,10 +187,10 @@ impl Agent {
             _ => None,
         })?;
         println!(
-            "  < {} ({:.1} tokens/s, {} souvenir(s) rappelé(s))",
-            r.0.trim(),
+            "\n  < ({:.1} tokens/s, {} souvenir(s) rappelé(s), {:.0} s)",
             r.1,
-            r.2
+            r.2,
+            debut.elapsed().as_secs_f64()
         );
         Ok(r.0)
     }
