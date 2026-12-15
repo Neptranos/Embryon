@@ -67,7 +67,7 @@ le GPU reste au cœur Gemma 4.
 | Interruption (barge-in) : fenêtre de 1,5 s jugée toutes les 0,25 s par l'empreinte, seuil 0,4 | fait ; test voix mêlées (écho à −10 dB) : 1,7 à 2,4 s |
 | Conversation duplex avec l'agent (`embryon-voix converser`, mémoire et charte comprises) | fait, non testé avec micro réel |
 | `embryon-voix auto-test` : scénario complet sans micro (voix de synthèse) | fait ; job CI `voix-windows` |
-| Déverrouillage par la voix au démarrage | en attente du choix de Jérémie (proposé : mot de passe au démarrage, puis la voix) |
+| Déverrouillage : **décidé par Jérémie (2026-12-15) : mot de passe au démarrage, puis la voix** (déjà le fonctionnement de `converser`) | fait |
 
 **Prochaine étape exacte (voix)** :
 1. Vérifier le job CI `voix-windows` (compilation MSVC, DLL sherpa-onnx, auto-test).
