@@ -10,6 +10,10 @@
 #                  2) test complet : entraînement + vérification des réponses (processeur).
 #                  Long (1 à 3 h) : lancé seulement si le message de commit contient [lora],
 #                  ou à la main (onglet Actions → CI → Run workflow).
+# - essai-agent  : phase 2 de bout en bout sur processeur (bge-m3 + Gemma 4 E2B) :
+#                  mémoire par le sens, agent complet, souvenirs d'une conversation à l'autre.
+#                  Lancé si le message de commit contient [essai], ou à la main.
+# - gpu-6900xt   : vrais tests sur la carte de Jérémie (runner auto-hébergé, RUNNER-GPU.cmd).
 
 name: CI
 
@@ -22,6 +26,9 @@ on:
     inputs:
       lora:
         description: "Lancer aussi le test LoRA Gemma 4 (long)"
+        type: boolean
+      essai:
+        description: "Lancer aussi l'essai de bout en bout de l'agent (processeur)"
         type: boolean
         default: true
 
@@ -146,6 +153,36 @@ jobs:
             ${{ env.EMBRYON_HOME }}\experts\tests\*.md
             ${{ env.EMBRYON_HOME }}\experts\tests\*.log
 
+  essai-agent:
+    if: >-
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[essai]')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.essai)
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Vulkan SDK (compilation)
+        uses: jakoch/install-vulkan-sdk-action@v1.8.2
+        with:
+          install_runtime: true
+          cache: true
+          stripdown: true
+      - name: Cache modèles (Gemma 4 E2B, bge-m3)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\modeles
+          key: gemma4-e2b-q8-bge-m3-v1
+      - name: Modèles + Embryon
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire
+      - name: Essai de bout en bout (processeur)
+        shell: pwsh
+        run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 60
+
   # Vrais tests sur la RX 6900 XT de Jérémie (runner auto-hébergé installé par RUNNER-GPU.cmd).
   # Actif seulement quand la variable de dépôt GPU_RUNNER vaut 1 (posée par ce script) ;
   # si le PC est éteint, le job attend qu'il revienne en ligne.
@@ -167,13 +204,17 @@ jobs:
         shell: powershell
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
-          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire
+          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur
       - name: Matériel vu par Embryon
         shell: powershell
         run: ./target/release/embryon.exe info
       - name: Test LoRA Gemma 4 sur le GPU (Vulkan)
         shell: powershell
         run: ./target/release/embryon.exe lora-test --ngl 999
+      - name: Essai de bout en bout (mémoire, image, agent) sur le réflexe
+        if: always()
+        shell: powershell
+        run: ./target/release/embryon.exe essai --reflex
       - name: Mesures de vitesse (réflexe, cœur)
         if: always()
         shell: powershell

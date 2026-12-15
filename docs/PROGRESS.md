@@ -43,16 +43,17 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Commandes `embryon memoire`, `embryon coffre` | fait |
 | Lecture d'images (`/image` dans le chat ; mtmd + `mmproj-F16.gguf` de Gemma 4, chargé à la demande) | fait, non testé avec le vrai modèle |
 | Base documentaire (`embryon docs ajouter` : texte, code, PDF → morceaux + vecteurs dans le coffre ; extraits rappelés dans le chat) | fait, testé (stockage) |
+| Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, à lancer |
 | Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
 
 ## Prochaine étape exacte
 
-1. Vérifier la CI sur le dernier commit (`rust-linux` avec WebKitGTK, `windows` : SQLCipher + Tauri en MSVC,
-   et le job `lora-gemma4` du commit a2942aa) ; corriger si rouge.
-2. Phase 2 : TESTER.cmd et job GPU étendus (mémoire avec bge-m3, image avec mmproj) ; test de bout en bout
-   de l'agent en CI avec un petit modèle (Gemma 4 E2B sur processeur).
-3. (fait) Glisser-déposer d'images et de documents dans la fenêtre.
-4. Puis phase 3 (voix).
+1. Vérifier la CI (`windows` : SQLCipher + Tauri en MSVC ; `lora-gemma4` du commit a2942aa, test de fumée
+   Lavapipe très lent) ; puis pousser un commit avec `[essai]` pour lancer `essai-agent` ; corriger si rouge.
+2. Phase 2 terminée côté code dès que `essai-agent` est vert ; mesures réelles via le job `gpu-6900xt`
+   quand Jérémie aura lancé `RUNNER-GPU.cmd`.
+3. Phase 3 (voix) : mot d'éveil « Réveille-toi Embryon », reconnaissance vocale (whisper.cpp Vulkan),
+   synthèse vocale locale en français, empreinte vocale.
 
 ## Feuille de route (mise à jour du 2026-12-15)
 
