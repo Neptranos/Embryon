@@ -5,7 +5,7 @@
 .DESCRIPTION
     Étapes, toutes relançables sans risque (ce qui est déjà fait est sauté) :
       prerequis : Git, CMake, Ninja, LLVM, Rust, Visual Studio Build Tools (C++), Vulkan SDK (via winget),
-                  listes de filtres des Shields (bloqueur du navigateur intégré), Python du bac à sable
+                  listes de filtres des Shields (bloqueur du navigateur intégré), Python du bac à sable, création d'images
       fabric    : télécharge et compile QVAC Fabric (llama.cpp + entraînement LoRA) en Vulkan
       modeles   : télécharge les modèles Gemma 4 (GGUF) depuis Hugging Face
       embryon   : compile Embryon en Vulkan
@@ -104,6 +104,8 @@ function Install-Prerequis {
     # Navigateur intégré : moteur WebView2 (déjà dans Windows 11) + listes de filtres des Shields de Brave.
     & (Join-Path $PSScriptRoot 'filtres.ps1') -Force
     # Bac à sable : Python compilé en WebAssembly (exécution de code isolée).
+    # Création d'images : stable-diffusion.cpp (Vulkan) + Z-Image-Turbo (~6 Go).
+    try { & (Join-Path $PSScriptRoot 'images.ps1') } catch { Write-Host "  ! Création d'images : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
     try { & (Join-Path $PSScriptRoot 'bac-a-sable.ps1') } catch { Write-Host "  ! Python du bac à sable : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
 }
 

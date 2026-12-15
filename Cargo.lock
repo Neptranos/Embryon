@@ -1690,6 +1690,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "embryon-images"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tracing",
+]
+
+[[package]]
 name = "embryon-llm"
 version = "0.1.0"
 dependencies = [
@@ -1769,8 +1777,10 @@ name = "embryon-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "embryon-browser",
  "embryon-core",
+ "embryon-images",
  "embryon-llm",
  "embryon-perception",
  "embryon-runtime",

@@ -315,6 +315,7 @@ fn main() {
                 perception: cfg.perception.clone(),
                 home: cfg.home.clone(),
                 python: None,
+                app: handle.clone(),
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());

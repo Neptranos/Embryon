@@ -358,6 +358,8 @@ const NOMS_OUTILS = {
   page_precedente: () => "Je reviens à la page précédente",
   defiler: () => "Je fais défiler la page",
   voir_page: () => "Je regarde la page",
+  creer_image: (a) => "Je dessine : " + (a.description || "").slice(0, 80),
+  executer_python: () => "J'exécute un programme Python (bac à sable)",
 };
 function decrireOutil(nom, args) {
   const f = NOMS_OUTILS[nom];
@@ -440,6 +442,24 @@ listen("voix", ({ payload: ev }) => {
       bulle("info", "Voix : " + ev.message);
       break;
   }
+});
+
+// ---------------------------------------------------------------- images créées
+listen("image_creee", ({ payload: im }) => {
+  const b = bulle("embryon image-creee");
+  const octets = Uint8Array.from(atob(im.png), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([octets], { type: "image/png" }));
+  const img = document.createElement("img");
+  img.src = url;
+  img.alt = im.description;
+  img.title = im.description;
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "embryon-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".png";
+  a.textContent = "Enregistrer l'image";
+  a.className = "lien";
+  b.append(img, a);
+  $("fil").scrollTop = $("fil").scrollHeight;
 });
 
 listen("accessoires", ({ payload: c }) => {

@@ -1,0 +1,11 @@
+[package]
+name = "embryon-images"
+description = "Création d'images pour Embryon : stable-diffusion.cpp (sd-cli, Vulkan) lancé à part, modèle Z-Image-Turbo (Apache 2.0)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true

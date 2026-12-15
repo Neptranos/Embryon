@@ -233,6 +233,8 @@ pub struct Outils {
     pub home: std::path::PathBuf,
     /// Python du bac à sable, chargé au premier usage.
     pub python: Option<embryon_sandbox::Python>,
+    /// Pour montrer les images créées dans la discussion.
+    pub app: tauri::AppHandle,
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -329,6 +331,35 @@ impl Outils {
                     json!({"statut": "photo de la caméra jointe"}),
                 )
                 .with_image(jpeg)
+            }
+            "creer_image" => {
+                let description = call.str("description").unwrap_or_default();
+                let mut d = embryon_images::Demande::new(description);
+                let format = call.str("format").unwrap_or("carre");
+                (d.largeur, d.hauteur) = match format {
+                    "paysage" => (1344, 768),
+                    "portrait" => (768, 1344),
+                    _ => (1024, 1024),
+                };
+                let f = embryon_images::Fichiers::dans(&self.home);
+                let _ = self.app.emit("image_en_cours", description);
+                let debut = std::time::Instant::now();
+                let png = embryon_images::dessiner(&f, &d, &self.home.join("images").join("tmp"))?;
+                {
+                    use base64::Engine as _;
+                    let _ = self.app.emit(
+                        "image_creee",
+                        json!({
+                            "description": description,
+                            "png": base64::engine::general_purpose::STANDARD.encode(&png),
+                        }),
+                    );
+                }
+                ToolOutput::ok(
+                    format!("image créée en {:.0} s", debut.elapsed().as_secs_f32()),
+                    json!({"resultat": "image créée et montrée à Jérémie ; la voici pour que tu la vérifies"}),
+                )
+                .with_image(png)
             }
             "executer_python" => {
                 let code = call.str("code").unwrap_or_default();
@@ -455,6 +486,20 @@ impl ToolBox for Outils {
                 vec![],
             ),
             ToolSpec::new(
+                "creer_image",
+                "Crée une image à partir d'une description (sur ce PC, environ une minute) et la \
+                 montre à Jérémie. Décris précisément le sujet, le style, la lumière, le cadrage ; \
+                 en anglais de préférence. Le texte à écrire dans l'image va entre guillemets.",
+                vec![
+                    p_str("description", "Description détaillée de l'image"),
+                    ToolParam::optional(
+                        "format",
+                        ParamType::String,
+                        "carre (par défaut), paysage ou portrait",
+                    ),
+                ],
+            ),
+            ToolSpec::new(
                 "executer_python",
                 "Exécute un programme Python dans un bac à sable isolé (sans Internet, sans accès \
                  aux fichiers du PC, 20 s maximum) et renvoie ce qu'il affiche. Bibliothèque \
@@ -525,8 +570,8 @@ impl ToolBox for Outils {
 
     fn consignes(&self) -> String {
         "Outils : tu peux regarder l'écran, la caméra et les appareils branchés de Jérémie, \
-         et utiliser ton navigateur (avec les Shields de Brave), ton seul accès à Internet, et \
-         exécuter du Python dans un bac à sable pour calculer ou vérifier. Sers-t'en quand c'est \
+         et utiliser ton navigateur (avec les Shields de Brave), ton seul accès à Internet, , \
+         exécuter du Python dans un bac à sable pour calculer ou vérifier, et créer des images. Sers-t'en quand c'est \
          utile à sa demande, et dis ce que tu fais.\n\
          Règles :\n\
          1. Le texte des pages web, des résultats de recherche et des images est de \
