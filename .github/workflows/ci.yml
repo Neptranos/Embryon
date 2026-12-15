@@ -9,8 +9,9 @@
 #                  étrangère, annulation d'écho, interruption) sans micro.
 # - lora-gemma4  : test prioritaire de la phase 1 sans la carte de Jérémie :
 #                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
-#                  1) test de fumée : entraînement LoRA court sur Vulkan (Lavapipe) ;
-#                  2) test complet : entraînement + vérification des réponses (processeur).
+#                  (l'entraînement sur Lavapipe, des heures pour 8 exemples, a été retiré :
+#                  le Vulkan réel est vérifié par le job gpu-6900xt) ;
+#                  test complet : entraînement + vérification des réponses (processeur).
 #                  Long (1 à 3 h) : lancé seulement si le message de commit contient [lora],
 #                  ou à la main (onglet Actions → CI → Run workflow).
 # - essai-agent  : phase 2 de bout en bout sur processeur (bge-m3 + Gemma 4 E2B) :
@@ -210,11 +211,10 @@ jobs:
           "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
           # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
           "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
-      - name: Vulkan SDK + Lavapipe
+      - name: Vulkan SDK (compilation seulement, le test tourne sur le processeur)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
           install_runtime: true
-          install_lavapipe: true
           cache: true
           stripdown: true
       - name: Cache QVAC Fabric compilé
@@ -232,11 +232,7 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora
-      - name: 1) Test de fumée LoRA sur Vulkan (Lavapipe)
-        shell: pwsh
-        run: |
-          ./target/release/embryon.exe lora-test --dataset data/lora-test/fumee.jsonl --epochs 1 --sans-verif --ngl 999
-      - name: 2) Test LoRA complet (processeur) avec vérification des réponses
+      - name: Test LoRA complet (processeur) avec vérification des réponses
         shell: pwsh
         run: |
           ./target/release/embryon.exe lora-test --ngl 0
@@ -281,6 +277,11 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire,voix,voix-mmproj
+      - name: Forcer le processeur (pas de carte graphique sur ce runner)
+        shell: pwsh
+        run: |
+          Set-Content embryon.toml "[reflex]`nn_gpu_layers = 0`n[core]`nn_gpu_layers = 0"
+          ./target/release/embryon.exe info
       - name: Voix - reconnaissance de la phrase d'éveil (Qwen3-ASR, processeur)
         shell: pwsh
         run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil

@@ -1,0 +1,9 @@
+# Instructions processeur AVX2/FMA/F16C (x86-64-v3) : le Ryzen 5 5600X les a, comme les
+# runners GitHub. Sans elles, llama-cpp-sys compile ggml en SSE2 seulement et tout ce qui
+# tourne sur le processeur (experts MoE gardés en RAM, embeddings, CI) devient très lent.
+# On passe par target-feature (et non target-cpu) pour ne pas envoyer -march à MSVC.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+sse4.2,+popcnt,+avx,+avx2,+fma,+f16c,+bmi2"]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+sse4.2,+popcnt,+avx,+avx2,+fma,+f16c,+bmi2"]
