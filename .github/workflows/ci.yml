@@ -13,10 +13,11 @@
 
 name: CI
 
+# Seulement « push » (toutes les branches) : une PR affiche les résultats du commit
+# poussé sans relancer une deuxième fois les mêmes jobs.
 on:
   push:
     branches: ["**"]
-  pull_request:
   workflow_dispatch:
     inputs:
       lora:

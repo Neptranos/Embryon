@@ -134,7 +134,7 @@ function Install-Fabric {
     if ($LASTEXITCODE -ne 0) { throw 'La configuration CMake a échoué.' }
 
     Write-Etape 'Compilation (5-15 min)…'
-    $cibles = @('llama-finetune-lora', 'llama-cli', 'llama-bench', 'llama-export-lora')
+    $cibles = @('llama-finetune-lora', 'llama-bench', 'llama-export-lora')
     cmake --build $build --config Release --target $cibles -j $env:NUMBER_OF_PROCESSORS
     if ($LASTEXITCODE -ne 0) { throw 'La compilation de QVAC Fabric a échoué.' }
 
