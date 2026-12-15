@@ -1,0 +1,30 @@
+[package]
+name = "embryon-voice"
+description = "Voix d'Embryon : écoute (VAD, reconnaissance vocale), mot d'éveil, synthèse vocale, empreinte vocale, conversation duplex."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["audio"]
+# Micro et haut-parleurs (cpal : WASAPI sous Windows, ALSA sous Linux).
+audio = ["dep:cpal"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+embryon-core.workspace = true
+cpal = { version = "0.18", optional = true }
+
+# sherpa-onnx (ONNX Runtime) : bibliothèques précompilées téléchargées à la compilation.
+# Sous Windows elles sont compilées en /MT : on les prend en DLL pour ne pas
+# mélanger les runtimes C (llama.cpp et Rust sont en /MD).
+[target.'cfg(windows)'.dependencies]
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+[target.'cfg(not(windows))'.dependencies]
+sherpa-onnx = { version = "=2.0.4" }
