@@ -51,7 +51,7 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
    et le job `lora-gemma4` du commit a2942aa) ; corriger si rouge.
 2. Phase 2 : TESTER.cmd et job GPU étendus (mémoire avec bge-m3, image avec mmproj) ; test de bout en bout
    de l'agent en CI avec un petit modèle (Gemma 4 E2B sur processeur).
-3. Phase 2 : glisser-déposer d'image et de documents dans la fenêtre.
+3. (fait) Glisser-déposer d'images et de documents dans la fenêtre.
 4. Puis phase 3 (voix).
 
 ## Feuille de route (mise à jour du 2026-12-15)

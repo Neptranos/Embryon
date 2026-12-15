@@ -139,14 +139,44 @@ function ajusterHauteur() {
 }
 $("message").addEventListener("input", ajusterHauteur);
 
-$("fichier-image").addEventListener("change", async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
+async function joindreImage(f) {
   const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
   imageJointe = { octets, url: URL.createObjectURL(f) };
   $("apercu").src = imageJointe.url;
   $("piece-jointe").hidden = false;
+}
+$("fichier-image").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  await joindreImage(f);
   e.target.value = "";
+});
+
+// Glisser-déposer : une image est jointe au prochain message ; un texte, du code
+// ou un PDF est ajouté à la base de savoir chiffrée.
+const EXT_DOCS = /\.(pdf|txt|md|markdown|rst|csv|json|toml|ya?ml|xml|html?|rs|py|kt|java|c|h|cpp|hpp|cs|js|ts|go|sh|ps1|sql|tex|log|ini|cfg)$/i;
+document.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  document.body.classList.toggle("depot", pret);
+});
+document.addEventListener("dragleave", (e) => {
+  if (!e.relatedTarget) document.body.classList.remove("depot");
+});
+document.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  document.body.classList.remove("depot");
+  if (!pret) return;
+  for (const f of e.dataTransfer.files) {
+    if (f.type.startsWith("image/")) {
+      await joindreImage(f);
+    } else if (EXT_DOCS.test(f.name)) {
+      bulle("info", `Lecture de « ${f.name} »…`);
+      const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+      envoyer({ type: "add_document", name: f.name, bytes: octets });
+    } else {
+      bulle("info", `« ${f.name} » : type de fichier non pris en charge.`);
+    }
+  }
 });
 function retirerImage() {
   imageJointe = null;
