@@ -1497,8 +1497,11 @@ dependencies = [
 name = "embryon-ui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "embryon-browser",
  "embryon-core",
  "embryon-llm",
+ "embryon-perception",
  "embryon-runtime",
  "serde",
  "serde_json",

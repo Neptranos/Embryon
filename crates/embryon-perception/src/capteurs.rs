@@ -145,15 +145,21 @@ impl Capteurs {
         if !self.est_allume(c) {
             anyhow::bail!("le capteur {} est coupé", c.nom());
         }
+        Ok(self.utiliser_ponctuel(c))
+    }
+
+    /// Utilisation ponctuelle demandée ou validée par Jérémie : allume le voyant
+    /// sans toucher à l'interrupteur.
+    pub fn utiliser_ponctuel(self: &Arc<Self>, c: Capteur) -> Usage {
         let heure = chrono_like_now();
         self.modifier(c, |e| {
             e.en_cours = true;
             e.dernier_usage = Some(heure);
         });
-        Ok(Usage {
+        Usage {
             capteurs: self.clone(),
             capteur: c,
-        })
+        }
     }
 }
 

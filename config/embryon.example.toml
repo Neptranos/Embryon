@@ -46,7 +46,7 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 fenetre_visible = false      # true = la vraie fenêtre Brave s'affiche aussi à côté
 sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
 recherche = "https://search.brave.com/search?q={q}"
-max_caracteres = 6000        # taille d'un morceau de page lu par le modèle
+max_caracteres = 3500        # taille d'un morceau de page lu par le modèle
 
 # Perception : les captures restent en mémoire vive, jamais sur le disque.
 [perception]

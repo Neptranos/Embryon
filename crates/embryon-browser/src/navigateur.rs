@@ -368,6 +368,20 @@ impl Navigateur {
         self.url()
     }
 
+    /// Jérémie tape une adresse dans la barre du panneau : il a la main
+    /// (seuls les sites interdits sont refusés).
+    pub fn naviguer_par_jeremie(&self, url: &str) -> Result<()> {
+        if self.shared.agent.swap(false, Ordering::SeqCst) {
+            self.shared.emit(BrowserEvent::Controle { embryon: false });
+        }
+        let url = normalize_url(url);
+        if let Verdict::Bloque(r) = self.shared.garde.url(&url) {
+            bail!("refusé : {r}");
+        }
+        self.shared.call("Page.navigate", json!({"url": url}))?;
+        Ok(())
+    }
+
     /// Lance une recherche web (Brave Search par défaut).
     pub fn chercher(&self, requete: &str) -> Result<String> {
         let q: String = url_encode(requete);

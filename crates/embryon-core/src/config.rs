@@ -114,7 +114,7 @@ impl Default for BrowserConfig {
             fenetre_visible: false,
             sites_bloques: Vec::new(),
             recherche: "https://search.brave.com/search?q={q}".into(),
-            max_caracteres: 6000,
+            max_caracteres: 3500,
         }
     }
 }

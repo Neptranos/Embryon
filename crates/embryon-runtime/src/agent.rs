@@ -13,6 +13,7 @@ use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vau
 use serde::{Deserialize, Serialize};
 
 use crate::index::{load_embedder_model, prepare_index};
+use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
 
 /// Demandes envoyées à l'agent.
@@ -44,6 +45,13 @@ pub enum Request {
     Remember { text: String },
     /// Ajouter un document (texte, code, PDF) à la base de savoir.
     AddDocument { name: String, bytes: Vec<u8> },
+    /// Noter une ligne dans le journal d'activité chiffré (navigation, capteurs…).
+    Journal { genre: String, detail: String },
+    /// Lire le journal d'activité.
+    ListJournal {
+        #[serde(default)]
+        genre: Option<String>,
+    },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -81,6 +89,21 @@ pub enum Event {
     },
     /// Liste de souvenirs.
     Memories { items: Vec<MemoryItem> },
+    /// Embryon utilise un outil.
+    ToolCall {
+        name: String,
+        args: serde_json::Value,
+    },
+    /// Outil terminé.
+    ToolDone {
+        name: String,
+        ok: bool,
+        resume: String,
+    },
+    /// Journal d'activité.
+    Journal {
+        items: Vec<embryon_memory::JournalLine>,
+    },
     /// Information à afficher.
     Info { message: String },
     /// Erreur (l'agent continue).
@@ -104,11 +127,21 @@ impl AgentHandle {
 
 /// Démarre l'agent. `emit` est appelé depuis le fil de l'agent pour chaque événement.
 pub fn spawn(cfg: Config, use_reflex: bool, emit: impl Fn(Event) + Send + 'static) -> AgentHandle {
+    spawn_with_tools(cfg, use_reflex, None, emit)
+}
+
+/// Comme [`spawn`], avec des outils (perception, navigateur…).
+pub fn spawn_with_tools(
+    cfg: Config,
+    use_reflex: bool,
+    tools: Option<Box<dyn ToolBox>>,
+    emit: impl Fn(Event) + Send + 'static,
+) -> AgentHandle {
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
-            if let Err(e) = run(&cfg, use_reflex, &rx, &emit) {
+            if let Err(e) = run(&cfg, use_reflex, tools, &rx, &emit) {
                 emit(Event::Error {
                     message: format!("{e:#}"),
                 });
@@ -146,6 +179,7 @@ fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Op
                     Memory::open(&v).map(|m| (m, None))
                 }),
             Request::Quit => return None,
+            Request::Journal { .. } => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
         match result {
@@ -164,20 +198,30 @@ fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Op
     None
 }
 
-fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Result<()> {
+fn run(
+    cfg: &Config,
+    use_reflex: bool,
+    mut tools: Option<Box<dyn ToolBox>>,
+    rx: &Receiver<Request>,
+    emit: &dyn Fn(Event),
+) -> Result<()> {
     let Some(mut memory) = unlock_loop(cfg, rx, emit) else {
         emit(Event::Closed {
             retained: Vec::new(),
         });
         return Ok(());
     };
-    let system = format!(
+    let mut system = format!(
         "{}\n\nNous sommes le {}.",
         memory
             .meta("charte")?
             .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned()),
         chrono::Local::now().format("%d/%m/%Y")
     );
+    if let Some(t) = tools.as_ref() {
+        system.push_str("\n\n");
+        system.push_str(&t.consignes());
+    }
 
     emit(Event::Progress {
         message: "Démarrage du moteur…".into(),
@@ -226,7 +270,23 @@ fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Eve
 
     {
         let mut session = model.chat(&opts, &system, 1.0)?;
+        if let Some(t) = tools.as_ref() {
+            session.set_tools(&t.specs())?;
+        }
         let mut vision: Option<Vision> = None;
+        let load_vision = |vision: &mut Option<Vision>| -> Result<()> {
+            if vision.is_none() {
+                let mm = spec
+                    .mmproj
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("aucun lecteur d'images configuré"))?;
+                emit(Event::Progress {
+                    message: "Chargement du lecteur d'images…".into(),
+                });
+                *vision = Some(model.vision(&cfg.model_path(mm))?);
+            }
+            Ok(())
+        };
         while let Ok(req) = rx.recv() {
             let outcome: Result<()> = (|| {
                 match req {
@@ -245,17 +305,9 @@ fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Eve
                                 text: piece.to_owned(),
                             })
                         };
-                        let (answer, stats) = match &image {
+                        let (mut answer, mut stats) = match &image {
                             Some(bytes) => {
-                                if vision.is_none() {
-                                    let mm = spec.mmproj.as_ref().ok_or_else(|| {
-                                        anyhow::anyhow!("aucun lecteur d'images configuré")
-                                    })?;
-                                    emit(Event::Progress {
-                                        message: "Chargement du lecteur d'images…".into(),
-                                    });
-                                    vision = Some(model.vision(&cfg.model_path(mm))?);
-                                }
+                                load_vision(&mut vision)?;
                                 session.ask_with_images(
                                     vision.as_mut().expect("chargé juste avant"),
                                     &[ImageInput::Bytes(bytes)],
@@ -266,6 +318,69 @@ fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Eve
                             }
                             None => session.ask(&prompt, 1024, on_token)?,
                         };
+                        // Appels d'outils : exécuter, rendre le résultat, laisser le modèle continuer.
+                        let mut etapes = 0;
+                        while let Some(call) = session.take_tool_call() {
+                            etapes += 1;
+                            emit(Event::ToolCall {
+                                name: call.name.clone(),
+                                args: serde_json::Value::Object(call.args.clone()),
+                            });
+                            let out = match tools.as_mut() {
+                                _ if etapes > MAX_ETAPES => ToolOutput::erreur(
+                                    "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
+                                ),
+                                Some(t) => t.call(&call),
+                                None => ToolOutput::erreur("aucun outil disponible"),
+                            };
+                            let _ = memory.journal_add(
+                                "outil",
+                                &format!(
+                                    "{} {} → {}",
+                                    call.name,
+                                    serde_json::Value::Object(call.args.clone()),
+                                    out.resume
+                                ),
+                            );
+                            emit(Event::ToolDone {
+                                name: call.name.clone(),
+                                ok: out.ok,
+                                resume: out.resume.clone(),
+                            });
+                            let mut response = out.response.clone();
+                            let images_ok = !out.images.is_empty()
+                                && match load_vision(&mut vision) {
+                                    Ok(()) => true,
+                                    Err(e) => {
+                                        response = serde_json::json!({
+                                            "erreur": format!("image reçue mais illisible : {e:#}")
+                                        });
+                                        false
+                                    }
+                                };
+                            let inputs: Vec<ImageInput<'_>> = if images_ok {
+                                out.images.iter().map(|b| ImageInput::Bytes(b)).collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let imgs = if images_ok {
+                                Some((vision.as_mut().expect("chargé juste avant"), &inputs[..]))
+                            } else {
+                                None
+                            };
+                            let on_token = |piece: &str| {
+                                emit(Event::Token {
+                                    text: piece.to_owned(),
+                                })
+                            };
+                            let (suite, s2) = session
+                                .tool_response(&call.name, &response, imgs, 1024, on_token)?;
+                            if !answer.is_empty() && !suite.is_empty() {
+                                answer.push('\n');
+                            }
+                            answer.push_str(&suite);
+                            stats = s2;
+                        }
                         let said = if image.is_some() {
                             format!("[image] {text}")
                         } else {
@@ -321,6 +436,14 @@ fn run(cfg: &Config, use_reflex: bool, rx: &Receiver<Request>, emit: &dyn Fn(Eve
                                 None => format!("« {name} » est déjà dans ma base de savoir."),
                             };
                         emit(Event::Info { message });
+                    }
+                    Request::Journal { genre, detail } => {
+                        memory.journal_add(&genre, &detail)?;
+                    }
+                    Request::ListJournal { genre } => {
+                        emit(Event::Journal {
+                            items: memory.journal(genre.as_deref(), 300)?,
+                        });
                     }
                     Request::Quit => return Err(anyhow::anyhow!("__quit__")),
                     Request::Unlock { .. } | Request::Create { .. } | Request::Recover { .. } => {
