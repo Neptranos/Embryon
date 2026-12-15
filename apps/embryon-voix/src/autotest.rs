@@ -33,6 +33,20 @@ struct Report {
 }
 
 impl Report {
+    /// Mesure de vitesse : sur les machines GitHub (2 processeurs lents),
+    /// elle est seulement signalée ; sur le PC (ou son runner), elle compte.
+    fn perf(&mut self, ok: bool, what: &str) {
+        if !ok && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted") {
+            println!("⚠️ {what} (machine GitHub lente : non bloquant)");
+            let _ = writeln!(
+                self.md,
+                "| ⚠️ | {what} (machine GitHub lente : non bloquant) |"
+            );
+            return;
+        }
+        self.check(ok, what);
+    }
+
     fn check(&mut self, ok: bool, what: &str) {
         let mark = if ok { "✅" } else { "❌" };
         println!("{mark} {what}");
@@ -103,7 +117,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
         "| ℹ️ | Synthèse (voix {}) : {:.2} s de calcul par seconde de parole |",
         v.voice, rtf_tts
     );
-    rep.check(
+    rep.perf(
         rtf_tts < 1.0,
         &format!("synthèse plus rapide que le temps réel ({rtf_tts:.2})"),
     );
@@ -136,7 +150,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
             wer_mean * 100.0
         ),
     );
-    rep.check(
+    rep.perf(
         rtf_stt < 0.5,
         &format!("reconnaissance : {rtf_stt:.2} s de calcul par seconde de parole"),
     );
@@ -250,7 +264,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
         );
     }
     let max_lat = latencies.iter().cloned().fold(0.0f32, f32::max);
-    rep.check(
+    rep.perf(
         max_lat < 1.5,
         &format!("délai de traitement d'une phrase : {max_lat:.2} s au pire"),
     );
