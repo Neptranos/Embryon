@@ -172,6 +172,11 @@ jobs:
         run: |
           & scripts\windows\filtres.ps1 -Force
           cargo run --release -p embryon-browser --example shields_bench -- "$env:EMBRYON_HOME\navigateur\filtres"
+      - name: stable-diffusion.cpp (comme INSTALLER.cmd, sans les modèles de 6 Go)
+        shell: pwsh
+        run: |
+          & scripts\windows\images.ps1 -SansModeles
+          & "$env:EMBRYON_HOME\outils\stable-diffusion\sd-cli.exe" --help | Select-Object -First 5
       - name: Python du bac à sable (comme INSTALLER.cmd)
         shell: pwsh
         run: |

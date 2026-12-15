@@ -9,7 +9,7 @@
     Relançable sans risque : ce qui est déjà là est gardé.
 #>
 [CmdletBinding()]
-param([switch] $Force)
+param([switch] $Force, [switch] $SansModeles)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -39,6 +39,8 @@ if ($Force -or -not (Test-Path $Cli)) {
     } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp }
     Write-Ok "stable-diffusion.cpp $($rel.tag_name) : $Outils"
 } else { Write-Ok 'stable-diffusion.cpp déjà présent' }
+
+if ($SansModeles) { return }
 
 # 2. Modèles : on choisit le fichier dans la liste du dépôt Hugging Face.
 function Get-FichierHf([string] $Depot, [string[]] $Motifs, [string] $Nom) {
