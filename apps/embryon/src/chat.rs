@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use embryon_core::Config;
-use embryon_llm::{Embedder, Engine, LoadOptions, Model, SessionOptions};
+use embryon_llm::{Embedder, Engine, LoadOptions, SessionOptions};
 use embryon_memory::{Memory, MemoryKind};
 
-use crate::{coffre, docs, souvenirs};
+use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::{docs, souvenirs};
+
+use crate::coffre;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -318,44 +321,6 @@ fn command(
         other => eprintln!("Commande inconnue : {other}. {HELP}\n"),
     }
     Ok(true)
-}
-
-/// Charge bge-m3 s'il est présent ; sinon la mémoire marche par mots-clés.
-pub fn load_embedder_model<'e>(cfg: &Config, engine: &'e Engine) -> Option<Model<'e>> {
-    let path = cfg.model_path(&cfg.memory.embedding_model);
-    if !path.is_file() {
-        return None;
-    }
-    match engine.load(&path, &LoadOptions::default()) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            eprintln!("  ⚠ modèle d'embeddings non chargé : {e:#}");
-            None
-        }
-    }
-}
-
-/// Fixe la dimension de l'index et calcule les vecteurs manquants.
-pub fn prepare_index(cfg: &Config, mem: &mut Memory, e: &mut Embedder<'_>) -> Result<()> {
-    let name = cfg.memory.embedding_model.to_string_lossy().into_owned();
-    mem.set_embedding_dim(e.dim(), &name)?;
-    let missing = mem.memories_without_embedding()?;
-    if !missing.is_empty() {
-        eprintln!("Indexation de {} souvenir(s)…", missing.len());
-        for m in missing {
-            let v = e.embed(&m.content)?;
-            mem.set_memory_embedding(m.id, &v)?;
-        }
-    }
-    let chunks = mem.chunks_without_embedding()?;
-    if !chunks.is_empty() {
-        eprintln!("Indexation de {} extrait(s) de documents…", chunks.len());
-        for (id, text) in chunks {
-            let v = e.embed(&text)?;
-            mem.set_chunk_embedding(id, &v)?;
-        }
-    }
-    Ok(())
 }
 
 /// Sépare « chemin question » ; le chemin peut être entre guillemets (espaces).

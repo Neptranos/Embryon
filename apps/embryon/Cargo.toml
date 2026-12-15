@@ -23,5 +23,5 @@ chrono.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
+embryon-runtime.workspace = true
 rpassword.workspace = true
-pdf-extract.workspace = true

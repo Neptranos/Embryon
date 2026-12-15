@@ -49,6 +49,14 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 2. Phase 2 : interface Tauri (fenêtre de discussion, déverrouillage, souvenirs, images par glisser-déposer).
 3. Puis TESTER.cmd étendu (mémoire, image) et CI qui teste la mémoire avec un vrai petit modèle.
 
+## Feuille de route (mise à jour du 2026-12-15)
+
+1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
+5. Évolution autonome : Embryon **crée, modifie (affine par entraînement continu) et retire** ses experts LoRA ·
+6. **Avatar** · 7. **Embryon mobile** (Pixel 8a).
+Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (affiner un expert) et
+`--resume-from` ; un expert affiné n'est gardé que s'il bat sa version précédente au banc de tests.
+
 ## Choix techniques à retenir
 
 - Format de conversation Gemma 4 écrit à la main (`crates/embryon-llm/src/chat.rs`), repris du

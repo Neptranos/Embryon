@@ -19,7 +19,6 @@ mod docs;
 mod info;
 mod lora_test;
 mod memoire;
-mod souvenirs;
 
 use std::path::PathBuf;
 

@@ -459,7 +459,7 @@ dependencies = [
  "embryon-core",
  "embryon-llm",
  "embryon-memory",
- "pdf-extract",
+ "embryon-runtime",
  "rpassword",
  "serde",
  "serde_json",
@@ -508,6 +508,21 @@ dependencies = [
  "thiserror",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "embryon-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "embryon-core",
+ "embryon-llm",
+ "embryon-memory",
+ "pdf-extract",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

@@ -6,7 +6,10 @@ use anyhow::Result;
 use embryon_core::Config;
 use embryon_llm::Engine;
 
-use crate::{chat, coffre, souvenirs};
+use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::souvenirs;
+
+use crate::coffre;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -44,13 +47,13 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             return Ok(());
         }
         let engine = Engine::new(verbose)?;
-        let emb_model = chat::load_embedder_model(cfg, &engine);
+        let emb_model = load_embedder_model(cfg, &engine);
         let mut embedder = match &emb_model {
             Some(m) => Some(m.embedder()?),
             None => None,
         };
         if let Some(e) = embedder.as_mut() {
-            chat::prepare_index(cfg, &mut memory, e)?;
+            prepare_index(cfg, &mut memory, e)?;
         }
         let spec = if args.reflex { &cfg.reflex } else { &cfg.core };
         let model = engine.load(

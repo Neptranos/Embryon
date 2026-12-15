@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "apps/embryon"]
+members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime", "apps/embryon"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd
 embryon-core = { path = "crates/embryon-core" }
 embryon-llm = { path = "crates/embryon-llm" }
 embryon-memory = { path = "crates/embryon-memory" }
+embryon-runtime = { path = "crates/embryon-runtime" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 sqlite-vec = "0.1.9"

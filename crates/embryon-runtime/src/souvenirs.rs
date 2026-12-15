@@ -38,7 +38,6 @@ pub fn recall(
 }
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.
-#[cfg(test)]
 pub fn with_memories(message: &str, memories: &[MemoryItem]) -> String {
     with_context(message, memories, &[])
 }
