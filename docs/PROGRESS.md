@@ -94,7 +94,8 @@ Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix
 `vad`, `wake`, `resample`, `micro` de cette variante vivent dans `crates/embryon-voice` (sans moteurs).
 
 **Prochaine étape exacte (voix)** :
-1. Vérifier le job CI `voix-windows` après la fusion de Ninja/AVX2 (compilation MSVC, DLL sherpa-onnx, auto-test).
+1. ~~Vérifier le job CI `voix-windows` après la fusion de Ninja/AVX2~~ : fait, toute la CI de la PR #2 est verte
+   (bd1f4f6, 2026-12-15) et la PR est fusionnable.
 2. Sur le PC de Jérémie : `VOIX.cmd` (modèles, empreinte, conversation) ; régler `speaker_threshold`,
    `barge_in_threshold` et le délai d'interruption avec son vrai micro.
 3. Fenêtre Tauri (bouton micro, voyant d'écoute) : pris en charge par le fil phase 4 (PR #3) avec
