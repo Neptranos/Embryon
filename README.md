@@ -1,0 +1,41 @@
+# Embryon
+
+IA personnelle, locale et évolutive : un cœur MoE multimodal (Gemma 4 26B-A4B) piloté par une
+application Rust, enrichi d'experts LoRA qu'Embryon crée, évalue et retire elle-même pendant
+les heures creuses. Tout reste sur le PC, chiffré ; Internet passe uniquement par son navigateur
+(Brave + Shields, phase 4).
+
+Plan complet : [architecture et feuille de route](https://claude.ai/artifact/WVuvHjCLNhpube29VQg4Jf).
+Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
+
+## Démarrer (Windows 11)
+
+1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le, par exemple dans `C:\Embryon`.
+2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~26 Go). Compte 1 h environ.
+3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
+
+Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
+
+## Commandes
+
+```text
+embryon info                 état de l'installation (GPU, modèles, outils)
+embryon chat                 discuter avec le cœur Gemma 4 26B-A4B
+embryon chat --reflex        discuter avec le modèle réflexe Gemma 4 E4B
+embryon chat --lora X.gguf   discuter avec un expert LoRA activé
+embryon bench                mesurer la vitesse des modèles sur la carte
+embryon lora-test            entraîner un petit expert LoRA en Vulkan et vérifier qu'il marche
+```
+
+## Organisation
+
+| Dossier | Langage | Rôle |
+|---|---|---|
+| `crates/embryon-core` | Rust | configuration, chemins (plus tard : mémoire, coffre chiffré, charte) |
+| `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4, mesures, LoRA |
+| `apps/embryon` | Rust | l'exécutable `embryon` (ligne de commande en phase 1, interface Tauri en phase 2) |
+| `scripts/windows` | PowerShell | installation en un clic, tests |
+| `data/lora-test` | JSONL | jeu de données du test LoRA (généré par `tools/generer_lora_test.py`) |
+| QVAC Fabric (téléchargé) | C++/Vulkan | fork de llama.cpp qui entraîne les LoRA en Vulkan, lancé par Embryon |
+
+Licence : Apache 2.0, comme Gemma 4.

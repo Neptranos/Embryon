@@ -1,0 +1,12 @@
+//! Moteur de langage d'Embryon.
+//!
+//! Enveloppe mince autour de llama.cpp (crate `llama-cpp-2`) : chargement d'un
+//! modèle GGUF sur la carte graphique, discussion au format Gemma 4, mesure de
+//! vitesse et application d'un adaptateur LoRA (« expert »).
+
+mod chat;
+mod engine;
+mod utf8;
+
+pub use chat::{ChatSession, GenStats, Role, Turn};
+pub use engine::{BenchResult, DeviceInfo, Engine, LoadOptions, Model, SessionOptions};

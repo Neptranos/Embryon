@@ -1,0 +1,31 @@
+# Configuration d'Embryon — exemple commenté.
+#
+# Copie ce fichier en  %APPDATA%\Embryon\embryon.toml  (ou sous le nom
+# embryon.toml dans le dossier d'où tu lances Embryon) seulement si tu veux changer quelque
+# chose : sans fichier, Embryon utilise exactement ces valeurs par défaut.
+# Sous Windows, écris les chemins entre apostrophes : 'D:\IA\modeles'.
+
+# Dossier racine des données (par défaut %LOCALAPPDATA%\Embryon).
+# home = 'D:\Embryon'
+
+# Dossier des modèles GGUF (par défaut <home>\modeles).
+# models_dir = 'D:\Embryon\modeles'
+
+# Cœur MoE : Gemma 4 26B-A4B quantifié en 3 bits (~12,9 Go).
+[core]
+file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
+n_gpu_layers = 999   # 999 = tout sur la carte graphique
+n_ctx = 8192         # contexte ; à monter une fois la VRAM mesurée
+moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
+
+# Modèle réflexe : Gemma 4 E4B en 8 bits (~8,2 Go).
+[reflex]
+file = "gemma-4-E4B-it-Q8_0.gguf"
+n_gpu_layers = 999
+n_ctx = 8192
+
+# Entraînement des experts LoRA en Vulkan (QVAC Fabric).
+[training]
+base_model = "gemma-4-E2B-it-Q8_0.gguf"
+# fabric_bin_dir = 'C:\Users\toi\AppData\Local\Embryon\outils\qvac-fabric\bin'
+# adapters_dir = 'C:\Users\toi\AppData\Local\Embryon\experts'

@@ -1,0 +1,139 @@
+# Intégration continue d'Embryon.
+#
+# - rust-linux   : format, clippy et tests unitaires (sans GPU), rapide.
+# - windows      : compilation EXACTE de la cible (Windows + Vulkan SDK) via
+#                  scripts/windows/installer.ps1, tests, puis « embryon info »
+#                  avec Lavapipe (Vulkan logiciel) pour vérifier que Vulkan est vu.
+# - lora-gemma4  : test prioritaire de la phase 1 sans la carte de Jérémie :
+#                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
+#                  1) test de fumée : entraînement LoRA court sur Vulkan (Lavapipe) ;
+#                  2) test complet : entraînement + vérification des réponses (processeur).
+#                  Long (1 à 3 h) : lancé seulement si le message de commit contient [lora],
+#                  ou à la main (onglet Actions → CI → Run workflow).
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      lora:
+        description: "Lancer aussi le test LoRA Gemma 4 (long)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Dossier des données d'Embryon sur les machines Windows de CI.
+  EMBRYON_HOME: C:\embryon-home
+  # Lavapipe est un périphérique Vulkan « CPU », ignoré par défaut par llama.cpp :
+  # on le désigne explicitement (index 0, seul périphérique Vulkan de la machine).
+  GGML_VK_VISIBLE_DEVICES: "0"
+
+jobs:
+  rust-linux:
+    runs-on: ubuntu-latest
+    env:
+      EMBRYON_HOME: /tmp/embryon-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - run: cargo test --workspace --no-default-features
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Vulkan SDK + Lavapipe (Vulkan logiciel)
+        uses: jakoch/install-vulkan-sdk-action@v1.8.2
+        with:
+          install_runtime: true
+          install_lavapipe: true
+          cache: true
+          stripdown: true
+      - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          ./scripts/windows/installer.ps1 -Etapes embryon
+      - name: Tests (build Vulkan)
+        shell: pwsh
+        run: cargo test --workspace --release
+      - name: embryon info (doit voir un périphérique Vulkan)
+        shell: pwsh
+        run: |
+          ./target/release/embryon.exe info | Tee-Object -FilePath info.txt
+          if (-not (Select-String -Path info.txt -Pattern '\[Vulkan\]' -Quiet)) { throw 'Aucun périphérique Vulkan vu par Embryon.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embryon-windows
+          path: target/release/embryon.exe
+
+  lora-gemma4:
+    if: >-
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[lora]')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.lora)
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Vulkan SDK + Lavapipe
+        uses: jakoch/install-vulkan-sdk-action@v1.8.2
+        with:
+          install_runtime: true
+          install_lavapipe: true
+          cache: true
+          stripdown: true
+      - name: Cache QVAC Fabric compilé
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\outils\qvac-fabric\bin
+          key: qvac-fabric-${{ hashFiles('scripts/windows/commun.ps1') }}
+      - name: Cache modèle Gemma 4 E2B
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\modeles
+          key: gemma4-e2b-q8-v1
+      - name: QVAC Fabric + modèle + Embryon (scripts d'installation)
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora
+      - name: 1) Test de fumée LoRA sur Vulkan (Lavapipe)
+        shell: pwsh
+        run: |
+          ./target/release/embryon.exe lora-test --dataset data/lora-test/fumee.jsonl --epochs 1 --sans-verif --ngl 999
+      - name: 2) Test LoRA complet (processeur) avec vérification des réponses
+        shell: pwsh
+        run: |
+          ./target/release/embryon.exe lora-test --ngl 0
+      - name: Rapports
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:EMBRYON_HOME\experts\tests\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-Content $_ -Raw | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rapports-lora
+          path: |
+            ${{ env.EMBRYON_HOME }}\experts\tests\*.md
+            ${{ env.EMBRYON_HOME }}\experts\tests\*.log

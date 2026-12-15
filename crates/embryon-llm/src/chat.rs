@@ -1,0 +1,309 @@
+//! Discussion au format de conversation de Gemma 4.
+//!
+//! L'API C de llama.cpp ne connaît pas le modèle Jinja de Gemma 4 ; on écrit donc
+//! le format nous-mêmes (repris du modèle officiel `google-gemma-4-31B-it.jinja`) :
+//!
+//! ```text
+//! <bos><|turn>system\n{système}<turn|>\n
+//! <|turn>user\n{message}<turn|>\n
+//! <|turn>model\n<|channel>thought\n<channel|>{réponse}<turn|>\n
+//! ```
+//!
+//! Le canal « thought » vide désactive le mode réflexion : le modèle répond directement.
+//! La session garde le cache KV d'un tour à l'autre, donc seul le nouveau
+//! message est lu à chaque tour.
+
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::{LlamaLoraAdapter, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use serde::Serialize;
+
+use crate::engine::{Model, SessionOptions};
+use crate::utf8::Utf8Buffer;
+
+const TURN_OPEN: &str = "<|turn>";
+const TURN_CLOSE: &str = "<turn|>";
+const EMPTY_THOUGHT: &str = "<|channel>thought\n<channel|>";
+
+/// Rôle d'un message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Consignes générales.
+    System,
+    /// L'utilisateur.
+    User,
+    /// Embryon.
+    Assistant,
+}
+
+/// Un message de conversation.
+#[derive(Debug, Clone)]
+pub struct Turn {
+    /// Qui parle.
+    pub role: Role,
+    /// Le texte.
+    pub content: String,
+}
+
+/// Rend une conversation complète au format Gemma 4 (sans BOS : il est ajouté
+/// à la tokenisation). Si `add_generation_prompt`, termine par l'ouverture du
+/// tour du modèle.
+pub fn render_gemma4(turns: &[Turn], add_generation_prompt: bool) -> String {
+    let mut out = String::new();
+    for t in turns {
+        let role = match t.role {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "model",
+        };
+        out.push_str(TURN_OPEN);
+        out.push_str(role);
+        out.push('\n');
+        out.push_str(t.content.trim());
+        out.push_str(TURN_CLOSE);
+        out.push('\n');
+    }
+    if add_generation_prompt {
+        out.push_str(TURN_OPEN);
+        out.push_str("model\n");
+        out.push_str(EMPTY_THOUGHT);
+    }
+    out
+}
+
+/// Statistiques d'une réponse.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenStats {
+    /// Tokens du message lu.
+    pub prompt_tokens: usize,
+    /// Tokens générés.
+    pub gen_tokens: usize,
+    /// Vitesse de lecture (tokens/s).
+    pub prompt_tps: f64,
+    /// Vitesse de génération (tokens/s).
+    pub gen_tps: f64,
+    /// Tokens occupés dans le contexte après la réponse.
+    pub ctx_used: usize,
+}
+
+/// Une conversation en cours avec un modèle.
+pub struct ChatSession<'m> {
+    ctx: LlamaContext<'m>,
+    model: &'m LlamaModel,
+    sampler: LlamaSampler,
+    system: String,
+    n_ctx: usize,
+    n_batch: usize,
+    n_past: i32,
+    /// Le dernier tour du modèle n'a pas encore été refermé dans le cache.
+    close_pending: bool,
+}
+
+impl<'e> Model<'e> {
+    /// Charge un adaptateur LoRA (« expert ») pour ce modèle. À faire avant
+    /// d'ouvrir une session.
+    pub fn load_lora(&mut self, path: &std::path::Path) -> Result<LlamaLoraAdapter> {
+        self.model
+            .lora_adapter_init(path)
+            .with_context(|| format!("chargement de l'adaptateur LoRA {}", path.display()))
+    }
+
+    /// Ouvre une conversation.
+    pub fn chat(
+        &self,
+        opts: &SessionOptions,
+        system: &str,
+        temperature: f32,
+    ) -> Result<ChatSession<'_>> {
+        let ctx = self.new_context(opts)?;
+        let sampler = if temperature <= 0.0 {
+            LlamaSampler::greedy()
+        } else {
+            // Réglages recommandés par Google pour Gemma 4 : temp 1.0, top_p 0.95, top_k 64.
+            LlamaSampler::chain_simple([
+                LlamaSampler::top_k(64),
+                LlamaSampler::top_p(0.95, 1),
+                LlamaSampler::temp(temperature),
+                LlamaSampler::dist(seed()),
+            ])
+        };
+        Ok(ChatSession {
+            ctx,
+            model: &self.model,
+            sampler,
+            system: system.to_owned(),
+            n_ctx: opts.n_ctx as usize,
+            n_batch: opts.n_batch as usize,
+            n_past: 0,
+            close_pending: false,
+        })
+    }
+}
+
+fn seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(42)
+}
+
+impl<'m> ChatSession<'m> {
+    /// Active un adaptateur LoRA avec l'intensité donnée (1.0 = normale).
+    pub fn set_lora(&mut self, adapter: &mut LlamaLoraAdapter, scale: f32) -> Result<()> {
+        self.ctx
+            .lora_adapter_set(adapter, scale)
+            .context("activation de l'adaptateur LoRA")
+    }
+
+    /// Oublie la conversation (vide le cache KV).
+    pub fn reset(&mut self) {
+        self.ctx.clear_kv_cache();
+        self.n_past = 0;
+        self.close_pending = false;
+        self.sampler.reset();
+    }
+
+    /// Tokens occupés dans le contexte.
+    pub fn ctx_used(&self) -> usize {
+        self.n_past as usize
+    }
+
+    /// Envoie un message et appelle `on_text` à chaque morceau de réponse.
+    /// Renvoie la réponse complète et ses statistiques.
+    pub fn ask(
+        &mut self,
+        user: &str,
+        max_tokens: usize,
+        mut on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        // 1) Texte à ajouter au cache.
+        let mut text = String::new();
+        let first = self.n_past == 0;
+        if self.close_pending {
+            text.push_str(TURN_CLOSE);
+            text.push('\n');
+        }
+        let mut turns = Vec::new();
+        if first && !self.system.trim().is_empty() {
+            turns.push(Turn {
+                role: Role::System,
+                content: self.system.clone(),
+            });
+        }
+        turns.push(Turn {
+            role: Role::User,
+            content: user.to_owned(),
+        });
+        text.push_str(&render_gemma4(&turns, true));
+
+        let tokens = self.model.vocab().tokenize(text.as_bytes(), first, true);
+        if self.n_past as usize + tokens.len() + max_tokens > self.n_ctx {
+            bail!(
+                "contexte plein ({} / {} tokens) : tape /reset pour recommencer, ou augmente n_ctx",
+                self.n_past as usize + tokens.len(),
+                self.n_ctx
+            );
+        }
+
+        // 2) Lecture du message.
+        let t0 = Instant::now();
+        let mut batch = LlamaBatch::new(self.n_batch, 1);
+        for chunk in tokens.chunks(self.n_batch) {
+            batch.clear();
+            let last = chunk.len() - 1;
+            for (i, &tok) in chunk.iter().enumerate() {
+                batch.add(tok, self.n_past, &[0], i == last)?;
+                self.n_past += 1;
+            }
+            self.ctx.decode(&mut batch).context("lecture du message")?;
+        }
+        let prompt_s = t0.elapsed().as_secs_f64();
+
+        // 3) Génération.
+        let vocab = self.model.vocab();
+        let mut utf8 = Utf8Buffer::default();
+        let mut answer = String::new();
+        let mut gen = 0usize;
+        let mut last_idx = batch.n_tokens() - 1;
+        let t1 = Instant::now();
+        while gen < max_tokens {
+            let tok = self.sampler.sample(&self.ctx, last_idx);
+            self.sampler.accept(tok);
+            gen += 1;
+
+            let special = vocab.token_to_piece(tok, true, None);
+            if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
+                // Fin du tour : le jeton de fermeture sera ajouté au prochain message.
+                break;
+            }
+            if !vocab.is_control(tok) {
+                let piece = utf8.push(&vocab.token_to_piece(tok, false, None));
+                if !piece.is_empty() {
+                    on_text(&piece);
+                    answer.push_str(&piece);
+                }
+            }
+
+            batch.clear();
+            batch.add(tok, self.n_past, &[0], true)?;
+            self.n_past += 1;
+            self.ctx.decode(&mut batch).context("génération")?;
+            last_idx = 0;
+        }
+        let rest = utf8.flush();
+        if !rest.is_empty() {
+            on_text(&rest);
+            answer.push_str(&rest);
+        }
+        self.close_pending = true;
+        let gen_s = t1.elapsed().as_secs_f64();
+
+        Ok((
+            answer,
+            GenStats {
+                prompt_tokens: tokens.len(),
+                gen_tokens: gen,
+                prompt_tps: tokens.len() as f64 / prompt_s.max(1e-9),
+                gen_tps: gen as f64 / gen_s.max(1e-9),
+                ctx_used: self.n_past as usize,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemma4_format_matches_official_template() {
+        let turns = [
+            Turn {
+                role: Role::System,
+                content: "Sois brève.".into(),
+            },
+            Turn {
+                role: Role::User,
+                content: " Bonjour ".into(),
+            },
+        ];
+        assert_eq!(
+            render_gemma4(&turns, true),
+            "<|turn>system\nSois brève.<turn|>\n<|turn>user\nBonjour<turn|>\n\
+             <|turn>model\n<|channel>thought\n<channel|>"
+        );
+    }
+
+    #[test]
+    fn assistant_is_model_role() {
+        let turns = [Turn {
+            role: Role::Assistant,
+            content: "Salut".into(),
+        }];
+        assert_eq!(render_gemma4(&turns, false), "<|turn>model\nSalut<turn|>\n");
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "embryon"
+description = "Embryon — IA personnelle locale (phase 1 : ligne de commande)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Vulkan est activé par défaut : c'est la cible (Windows 11 + RX 6900 XT).
+# Pour compiler sans carte graphique : cargo build --no-default-features
+default = ["vulkan"]
+vulkan = ["embryon-llm/vulkan"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+embryon-core.workspace = true
+embryon-llm.workspace = true

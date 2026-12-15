@@ -1,0 +1,75 @@
+# Installer et tester Embryon sous Windows 11
+
+Cible : Windows 11, AMD Radeon RX 6900 XT (16 Go), Ryzen 5 5600X, 16 Go de RAM.
+Tout passe par **Vulkan** : pas besoin de ROCm.
+
+## En bref (2 doubles-clics)
+
+1. **`INSTALLER.cmd`**
+   - installe avec `winget` : Git, CMake, Ninja, LLVM, Rust, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
+   - compile **QVAC Fabric** (llama.cpp + entraînement LoRA) en Vulkan dans `%LOCALAPPDATA%\Embryon\outils` ;
+   - télécharge les modèles dans `%LOCALAPPDATA%\Embryon\modeles` :
+     | Rôle | Fichier | Taille |
+     |---|---|---|
+     | cœur | `gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf` | 12,9 Go |
+     | réflexe | `gemma-4-E4B-it-Q8_0.gguf` | 8,2 Go |
+     | test LoRA | `gemma-4-E2B-it-Q8_0.gguf` | ~5 Go |
+   - compile Embryon (`target\release\embryon.exe`) et lance `embryon info`.
+
+   Windows peut demander d'autoriser des installations (fenêtres administrateur) : accepte-les.
+   Si une étape échoue (coupure réseau…), relance simplement `INSTALLER.cmd` : ce qui est fait est sauté.
+
+2. **`TESTER.cmd`**
+   - `embryon lora-test` : entraîne en Vulkan un mini-expert sur Gemma 4 E2B (quelques minutes),
+     puis pose 3 questions sans et avec l'expert. Verdict attendu : **RÉUSSI**.
+   - `embryon bench` : vitesse de Gemma 4 E4B et 26B-A4B (lecture et génération, en tokens/s) et VRAM utilisée,
+     puis le cœur avec un contexte de 32K.
+   - le résumé est copié dans le presse-papiers : colle-le dans la discussion avec Claude.
+
+Ensuite, pour discuter : ouvre un terminal dans le dossier du dépôt et tape
+`target\release\embryon.exe chat` (ou `chat --reflex` pour le petit modèle).
+
+## Où sont les fichiers
+
+| Quoi | Où |
+|---|---|
+| Modèles | `%LOCALAPPDATA%\Embryon\modeles` |
+| Outils QVAC Fabric | `%LOCALAPPDATA%\Embryon\outils\qvac-fabric\bin` |
+| Experts LoRA et rapports de test | `%LOCALAPPDATA%\Embryon\experts\tests` |
+| Mesures de vitesse | `%LOCALAPPDATA%\Embryon\mesures` |
+| Résumés de `TESTER.cmd` | `%LOCALAPPDATA%\Embryon\resultats` |
+| Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
+
+Pour tout mettre ailleurs (autre disque), définis la variable d'environnement `EMBRYON_HOME`
+(par ex. `D:\Embryon`) avant de lancer les scripts.
+
+## Relancer une seule étape
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows\installer.ps1 -Etapes modeles -Modeles coeur
+powershell -ExecutionPolicy Bypass -File scripts\windows\installer.ps1 -Etapes embryon
+powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes bench
+```
+
+Étapes : `prerequis`, `fabric`, `modeles`, `embryon`, `verif`. Modèles : `lora`, `reflexe`, `coeur`, `tous`.
+
+## Dépannage
+
+| Symptôme | Solution |
+|---|---|
+| `winget` introuvable | Installe « App Installer » depuis le Microsoft Store. |
+| `embryon info` ne montre pas de ligne `[Vulkan]` | Mets à jour le pilote AMD Adrenalin, redémarre, relance `INSTALLER.cmd -Etapes embryon`. |
+| Erreur `libclang` pendant la compilation | Ferme et rouvre la fenêtre (la variable `LIBCLANG_PATH` vient d'être créée), relance. |
+| « VRAM insuffisante » sur le cœur | Dans `embryon.toml`, baisse `[core] n_ctx` (4096) ou mets `moe_on_cpu = true`. |
+| `lora-test` : ÉCHEC | `target\release\embryon.exe lora-test --epochs 6`, puis envoie le rapport `.md` et le `.log`. |
+| `lora-test` : erreur de mémoire | `target\release\embryon.exe lora-test --ctx 256`. |
+
+## Compiler à la main (développeurs)
+
+Prérequis : Rust (MSVC), Visual Studio 2022 Build Tools (C++), CMake, LLVM (`LIBCLANG_PATH`), Vulkan SDK (`VULKAN_SDK`).
+
+```powershell
+cargo build --release              # Vulkan activé par défaut
+cargo build --no-default-features  # sans GPU (processeur seulement)
+cargo test --workspace
+```

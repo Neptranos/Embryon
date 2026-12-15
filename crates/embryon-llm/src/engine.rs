@@ -1,0 +1,295 @@
+//! Chargement des modèles et mesures de vitesse.
+
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::LlamaModel;
+use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::LlamaToken;
+use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType, LogOptions};
+use serde::Serialize;
+
+/// Une carte de calcul vue par llama.cpp.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceInfo {
+    /// Nom interne, par ex. « Vulkan0 ».
+    pub name: String,
+    /// Description, par ex. « AMD Radeon RX 6900 XT ».
+    pub description: String,
+    /// Backend : « Vulkan », « CPU »…
+    pub backend: String,
+    /// Mémoire totale en octets.
+    pub memory_total: usize,
+    /// Mémoire libre en octets.
+    pub memory_free: usize,
+    /// Vrai pour une carte graphique (dédiée ou intégrée).
+    pub is_gpu: bool,
+}
+
+/// Options de chargement d'un modèle.
+#[derive(Debug, Clone)]
+pub struct LoadOptions {
+    /// Couches envoyées au GPU (999 = toutes).
+    pub n_gpu_layers: u32,
+    /// Garder les experts MoE en RAM.
+    pub moe_on_cpu: bool,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self {
+            n_gpu_layers: 999,
+            moe_on_cpu: false,
+        }
+    }
+}
+
+/// Options d'une session (contexte llama.cpp).
+#[derive(Debug, Clone)]
+pub struct SessionOptions {
+    /// Taille du contexte en tokens.
+    pub n_ctx: u32,
+    /// Taille des lots pour lire le prompt.
+    pub n_batch: u32,
+    /// Fils CPU (0 = automatique).
+    pub n_threads: i32,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            n_ctx: 8192,
+            n_batch: 512,
+            n_threads: 0,
+        }
+    }
+}
+
+impl SessionOptions {
+    pub(crate) fn to_params(&self) -> LlamaContextParams {
+        let mut p = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(self.n_ctx))
+            .with_n_batch(self.n_batch)
+            .with_n_ubatch(self.n_batch);
+        if self.n_threads > 0 {
+            p = p
+                .with_n_threads(self.n_threads)
+                .with_n_threads_batch(self.n_threads);
+        }
+        p
+    }
+}
+
+/// Résultat d'une mesure de vitesse.
+#[derive(Debug, Clone, Serialize)]
+pub struct BenchResult {
+    /// Fichier du modèle.
+    pub model: String,
+    /// Taille du modèle en octets.
+    pub model_size: u64,
+    /// Nombre de paramètres.
+    pub n_params: u64,
+    /// Temps de chargement en secondes.
+    pub load_s: f64,
+    /// Tokens de prompt lus.
+    pub prompt_tokens: usize,
+    /// Vitesse de lecture du prompt (tokens/s).
+    pub prompt_tps: f64,
+    /// Tokens générés.
+    pub gen_tokens: usize,
+    /// Vitesse de génération (tokens/s).
+    pub gen_tps: f64,
+    /// Mémoire GPU libre avant le chargement (octets), si connue.
+    pub gpu_free_before: Option<usize>,
+    /// Mémoire GPU libre une fois le contexte créé (octets), si connue.
+    pub gpu_free_after: Option<usize>,
+}
+
+/// Point d'entrée : initialise llama.cpp une seule fois par processus.
+pub struct Engine {
+    backend: LlamaBackend,
+}
+
+impl Engine {
+    /// Initialise llama.cpp. `verbose` envoie ses journaux vers `tracing`.
+    pub fn new(verbose: bool) -> Result<Self> {
+        llama_cpp_2::send_logs_to_tracing(LogOptions::default().with_logs_enabled(verbose));
+        let backend = LlamaBackend::init().context("initialisation de llama.cpp")?;
+        Ok(Self { backend })
+    }
+
+    /// Liste les cartes de calcul disponibles.
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        list_llama_ggml_backend_devices()
+            .into_iter()
+            .map(|d| DeviceInfo {
+                is_gpu: matches!(
+                    d.device_type,
+                    LlamaBackendDeviceType::Gpu | LlamaBackendDeviceType::IntegratedGpu
+                ),
+                name: d.name,
+                description: d.description,
+                backend: d.backend,
+                memory_total: d.memory_total,
+                memory_free: d.memory_free,
+            })
+            .collect()
+    }
+
+    /// Mémoire libre sur la première carte graphique.
+    pub fn gpu_free_memory(&self) -> Option<usize> {
+        self.devices()
+            .into_iter()
+            .find(|d| d.is_gpu)
+            .map(|d| d.memory_free)
+    }
+
+    /// Vrai si llama.cpp a été compilé avec un backend GPU.
+    pub fn supports_gpu(&self) -> bool {
+        self.backend.supports_gpu_offload()
+    }
+
+    /// Charge un modèle GGUF.
+    pub fn load(&self, path: &Path, opts: &LoadOptions) -> Result<Model<'_>> {
+        if !path.is_file() {
+            bail!(
+                "modèle introuvable : {}\n→ lance scripts\\windows\\installer.ps1 pour le télécharger, \
+                 ou corrige le chemin dans embryon.toml",
+                path.display()
+            );
+        }
+        let started = Instant::now();
+        let mut params = pin!(LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers));
+        if opts.moe_on_cpu {
+            params.as_mut().add_cpu_moe_override();
+        }
+        let model = LlamaModel::load_from_file(&self.backend, path, &params)
+            .with_context(|| format!("chargement de {}", path.display()))?;
+        Ok(Model {
+            engine: self,
+            model,
+            path: path.to_path_buf(),
+            load_s: started.elapsed().as_secs_f64(),
+        })
+    }
+}
+
+/// Un modèle chargé en mémoire.
+pub struct Model<'e> {
+    engine: &'e Engine,
+    pub(crate) model: LlamaModel,
+    path: PathBuf,
+    load_s: f64,
+}
+
+impl<'e> Model<'e> {
+    /// Chemin du fichier GGUF.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Temps de chargement en secondes.
+    pub fn load_seconds(&self) -> f64 {
+        self.load_s
+    }
+
+    /// Architecture déclarée dans le GGUF (par ex. « gemma4 »).
+    pub fn architecture(&self) -> String {
+        self.model
+            .meta_val_str("general.architecture")
+            .unwrap_or_else(|_| "inconnue".into())
+    }
+
+    /// Taille en octets et nombre de paramètres.
+    pub fn size_and_params(&self) -> (u64, u64) {
+        (self.model.size(), self.model.n_params())
+    }
+
+    pub(crate) fn new_context(&self, opts: &SessionOptions) -> Result<LlamaContext<'_>> {
+        self.model
+            .new_context(&self.engine.backend, opts.to_params())
+            .context("création du contexte (VRAM insuffisante ? baisse n_ctx)")
+    }
+
+    /// Mesure la vitesse de lecture du prompt et de génération.
+    pub fn bench(
+        &self,
+        opts: &SessionOptions,
+        prompt_tokens: usize,
+        gen_tokens: usize,
+        gpu_free_before: Option<usize>,
+    ) -> Result<BenchResult> {
+        let mut ctx = self.new_context(opts)?;
+        let gpu_free_after = self.engine.gpu_free_memory();
+        let n_batch = opts.n_batch as usize;
+        if prompt_tokens + gen_tokens + 1 > opts.n_ctx as usize {
+            bail!(
+                "prompt + génération dépassent le contexte ({} tokens)",
+                opts.n_ctx
+            );
+        }
+
+        // Prompt de test : un paragraphe français répété jusqu'à la longueur voulue.
+        let text = "Embryon apprend chaque nuit à partir de ce qu'il a vécu dans la journée. \
+                    Il range ses souvenirs, repère ses lacunes et prépare de nouveaux experts. "
+            .repeat(prompt_tokens / 20 + 2);
+        let mut tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
+        tokens.truncate(prompt_tokens.max(1));
+
+        // 1) Lecture du prompt, par lots.
+        let mut batch = LlamaBatch::new(n_batch, 1);
+        let t0 = Instant::now();
+        for (chunk_idx, chunk) in tokens.chunks(n_batch).enumerate() {
+            batch.clear();
+            let last = chunk.len() - 1;
+            for (i, &tok) in chunk.iter().enumerate() {
+                let pos = (chunk_idx * n_batch + i) as i32;
+                batch.add(tok, pos, &[0], i == last)?;
+            }
+            ctx.decode(&mut batch).context("décodage du prompt")?;
+        }
+        let prompt_s = t0.elapsed().as_secs_f64();
+
+        // 2) Génération, token par token (gloutonne, sans arrêt sur fin de texte
+        //    pour toujours mesurer le même nombre de tokens).
+        let mut sampler = LlamaSampler::greedy();
+        let mut last_idx = batch.n_tokens() - 1;
+        let t1 = Instant::now();
+        for pos in (tokens.len() as i32..).take(gen_tokens) {
+            let tok: LlamaToken = sampler.sample(&ctx, last_idx);
+            sampler.accept(tok);
+            batch.clear();
+            batch.add(tok, pos, &[0], true)?;
+            ctx.decode(&mut batch)
+                .context("décodage pendant la génération")?;
+            last_idx = 0;
+        }
+        let gen_s = t1.elapsed().as_secs_f64();
+
+        let (model_size, n_params) = self.size_and_params();
+        Ok(BenchResult {
+            model: self
+                .path
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            model_size,
+            n_params,
+            load_s: self.load_s,
+            prompt_tokens: tokens.len(),
+            prompt_tps: tokens.len() as f64 / prompt_s.max(1e-9),
+            gen_tokens,
+            gen_tps: gen_tokens as f64 / gen_s.max(1e-9),
+            gpu_free_before,
+            gpu_free_after,
+        })
+    }
+}
