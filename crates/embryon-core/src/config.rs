@@ -112,7 +112,9 @@ impl Default for Config {
     fn default() -> Self {
         let home = default_home();
         Self {
-            models_dir: home.join("modeles"),
+            models_dir: std::env::var_os("EMBRYON_MODELES")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("modeles")),
             core: ModelSpec {
                 file: PathBuf::from("gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"),
                 mmproj: Some(PathBuf::from("mmproj-gemma-4-26B-A4B-it-F16.gguf")),

@@ -6,7 +6,9 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 # Mêmes emplacements que dans crates/embryon-core/src/config.rs.
 if ($env:EMBRYON_HOME) { $EmbryonHome = $env:EMBRYON_HOME }
 else { $EmbryonHome = Join-Path $env:LOCALAPPDATA 'Embryon' }
-$ModelsDir = Join-Path $EmbryonHome 'modeles'
+# EMBRYON_MODELES permet de partager les modèles (~27 Go) entre plusieurs dossiers de données (ex. CI).
+if ($env:EMBRYON_MODELES) { $ModelsDir = $env:EMBRYON_MODELES }
+else { $ModelsDir = Join-Path $EmbryonHome 'modeles' }
 $FabricDir = Join-Path $EmbryonHome 'outils\qvac-fabric'
 $EmbryonExe = Join-Path $RepoRoot 'target\release\embryon.exe'
 

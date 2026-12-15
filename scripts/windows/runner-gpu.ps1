@@ -1,0 +1,114 @@
+﻿<#
+.SYNOPSIS
+    Fait de ce PC un « runner » GitHub Actions pour le dépôt Embryon : les tests
+    sur la vraie carte graphique (RX 6900 XT) se lancent alors tout seuls à chaque
+    modification, sans action de ta part.
+
+.DESCRIPTION
+    1. installe GitHub CLI (winget) et te connecte à GitHub (une page s'ouvre : clique « Authorize ») ;
+    2. télécharge le runner officiel GitHub Actions dans C:\actions-runner-embryon ;
+    3. l'enregistre pour CE dépôt uniquement, avec l'étiquette « gpu-6900xt » ;
+    4. le lance tout de suite, puis à chaque ouverture de ta session Windows (tâche planifiée,
+       sous ton compte : il a accès à la carte graphique et aux modèles déjà téléchargés).
+
+    Les tests GPU n'utilisent que le dossier du runner et %LOCALAPPDATA%\Embryon-ci ;
+    ils réutilisent tes modèles (%LOCALAPPDATA%\Embryon\modeles) sans les modifier.
+    Pour tout retirer : RUNNER-GPU.cmd -Desinstaller
+
+.PARAMETER Desinstaller
+    Arrête et supprime le runner (et le désenregistre de GitHub).
+#>
+[CmdletBinding()]
+param(
+    [switch] $Desinstaller,
+    [string] $Depot = 'Neptranos/Embryon'
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'commun.ps1')
+
+$Dossier = 'C:\actions-runner-embryon'
+$Tache = 'Embryon - runner GitHub (GPU)'
+$Nom = "$env:COMPUTERNAME-6900xt"
+
+function Assert-Gh {
+    if (-not (Test-Commande gh)) {
+        Write-Etape 'Installation de GitHub CLI…'
+        winget install --id GitHub.cli --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        Update-Path
+        if (-not (Test-Commande gh)) { throw 'GitHub CLI introuvable après installation : ferme et rouvre la fenêtre, puis relance.' }
+    }
+    gh auth status 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Etape 'Connexion à GitHub : une page va s''ouvrir, valide avec le code affiché.'
+        gh auth login --hostname github.com --git-protocol https --web --scopes repo
+        if ($LASTEXITCODE -ne 0) { throw 'Connexion à GitHub annulée.' }
+    }
+}
+
+function Get-Jeton([string] $sorte) {
+    $j = gh api -X POST "repos/$Depot/actions/runners/$sorte-token" --jq .token
+    if ($LASTEXITCODE -ne 0 -or -not $j) { throw "Impossible d'obtenir le jeton GitHub ($sorte). Es-tu bien propriétaire du dépôt $Depot ?" }
+    return $j
+}
+
+if ($Desinstaller) {
+    Write-Titre 'Retrait du runner GPU'
+    Unregister-ScheduledTask -TaskName $Tache -Confirm:$false -ErrorAction SilentlyContinue
+    Get-Process -Name 'Runner.Listener', 'Runner.Worker' -ErrorAction SilentlyContinue | Stop-Process -Force
+    if (Test-Path (Join-Path $Dossier 'config.cmd')) {
+        Assert-Gh
+        $jeton = Get-Jeton 'remove'
+        & (Join-Path $Dossier 'config.cmd') remove --token $jeton
+    }
+    Remove-Item -Recurse -Force $Dossier -ErrorAction SilentlyContinue
+    gh variable delete GPU_RUNNER --repo $Depot 2>$null | Out-Null
+    Write-Ok 'Runner retiré.'
+    return
+}
+
+Write-Titre 'Runner GitHub Actions pour les tests GPU'
+Assert-Gh
+
+if (-not (Test-Path (Join-Path $Dossier 'config.cmd'))) {
+    Write-Etape 'Téléchargement du runner officiel GitHub Actions…'
+    $rel = gh api repos/actions/runner/releases/latest | ConvertFrom-Json
+    $asset = $rel.assets | Where-Object { $_.name -like 'actions-runner-win-x64-*.zip' } | Select-Object -First 1
+    if (-not $asset) { throw 'Archive du runner introuvable.' }
+    New-Item -ItemType Directory -Force -Path $Dossier | Out-Null
+    $zip = Join-Path $env:TEMP $asset.name
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+    Expand-Archive -Path $zip -DestinationPath $Dossier -Force
+    Remove-Item $zip
+    Write-Ok "Runner $($rel.tag_name) dans $Dossier"
+}
+
+if (-not (Test-Path (Join-Path $Dossier '.runner'))) {
+    Write-Etape "Enregistrement auprès de $Depot (étiquette gpu-6900xt)…"
+    $jeton = Get-Jeton 'registration'
+    & (Join-Path $Dossier 'config.cmd') --unattended --url "https://github.com/$Depot" --token $jeton `
+        --name $Nom --labels 'gpu-6900xt' --work '_work' --replace
+    if ($LASTEXITCODE -ne 0) { throw 'Enregistrement du runner refusé.' }
+    Write-Ok "Runner « $Nom » enregistré"
+} else {
+    Write-Ok 'Runner déjà enregistré'
+}
+
+# Démarrage à l'ouverture de session, sous ton compte (accès au GPU), fenêtre cachée.
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$Dossier\run.cmd`"" -WorkingDirectory $Dossier
+$declencheur = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Hidden
+Register-ScheduledTask -TaskName $Tache -Action $action -Trigger $declencheur -Settings $reglages `
+    -Description 'Exécute les tests GPU d''Embryon envoyés par GitHub Actions.' -Force | Out-Null
+Start-ScheduledTask -TaskName $Tache
+Write-Ok 'Runner démarré ; il redémarrera à chaque ouverture de session.'
+
+# Active le job GPU dans la CI (variable du dépôt lue par .github/workflows/ci.yml).
+gh variable set GPU_RUNNER --repo $Depot --body 1 | Out-Null
+if ($LASTEXITCODE -eq 0) { Write-Ok 'Tests GPU activés dans GitHub Actions' }
+
+Write-Titre 'Terminé'
+Write-Host 'Les tests GPU tourneront automatiquement quand ce PC est allumé et ta session ouverte.'
+Write-Host "Pour le retirer : RUNNER-GPU.cmd -Desinstaller"
