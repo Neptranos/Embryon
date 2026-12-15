@@ -192,7 +192,9 @@ jobs:
   # Actif seulement quand la variable de dépôt GPU_RUNNER vaut 1 (posée par ce script) ;
   # si le PC est éteint, le job attend qu'il revienne en ligne.
   gpu-6900xt:
-    if: vars.GPU_RUNNER == '1'
+    # Dépôt public : seuls les envois du propriétaire peuvent lancer du code sur son PC
+    # (le workflow ne réagit qu'aux « push » et lancements manuels, jamais aux PR de forks).
+    if: vars.GPU_RUNNER == '1' && github.actor == github.repository_owner
     runs-on: [self-hosted, windows, gpu-6900xt]
     timeout-minutes: 240
     concurrency:
