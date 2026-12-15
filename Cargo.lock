@@ -1544,6 +1544,7 @@ dependencies = [
  "embryon-llm",
  "embryon-perception",
  "embryon-runtime",
+ "embryon-voice",
  "serde",
  "serde_json",
  "tauri",

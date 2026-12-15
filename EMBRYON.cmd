@@ -5,6 +5,6 @@ if not exist "%~dp0target\release\embryon-fenetre.exe" (
   pause
   exit /b 1
 )
-rem Rafraichit les listes des Shields si elles ont plus de 3 jours (sans bloquer si hors ligne).
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\windows\filtres.ps1"
+rem DLL de la voix a cote de l'executable, listes des Shields rafraichies (sans bloquer si hors ligne).
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\windows\fenetre.ps1"
 start "" "%~dp0target\release\embryon-fenetre.exe"

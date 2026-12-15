@@ -107,3 +107,8 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 #liste-journal li { padding: 6px 2px; border-bottom: 1px solid var(--bord); word-break: break-all; }
 #liste-journal .date { color: var(--discret); font-size: 11px; display: block; }
 #piece-jointe[hidden] { display: none; }
+
+#etat-voix { font-size: 12px; color: #9aa3c7; padding: 3px 8px; border-radius: 10px; background: #1b2033; white-space: nowrap; }
+#etat-voix[hidden] { display: none; }
+#etat-voix.ecoute { color: #4cd28a; }
+#etat-voix.erreur { color: #ff8a8a; }

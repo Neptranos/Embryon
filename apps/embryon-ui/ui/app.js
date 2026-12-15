@@ -362,7 +362,7 @@ function decrireOutil(nom, args) {
 // ---------------------------------------------------------------- capteurs
 const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires" };
 const AIDE_CAPTEURS = {
-  micro: "Micro : écoute du mot d'éveil (conversation vocale : VOIX.cmd pour l'instant)",
+  micro: "Micro : Embryon écoute « Réveille-toi Embryon », puis te répond à voix haute",
   ecran: "Écran : Embryon peut regarder ton écran quand c'est utile",
   camera: "Caméra : Embryon peut prendre une photo quand c'est utile",
   accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
@@ -384,6 +384,53 @@ function afficherCapteurs(etats) {
 }
 listen("capteurs", ({ payload }) => afficherCapteurs(payload));
 invoke("capteurs_etat").then(afficherCapteurs);
+
+// ---------------------------------------------------------------- voix
+function etatVoix(texte, classe) {
+  const el = $("etat-voix");
+  el.textContent = texte;
+  el.className = classe || "";
+  el.hidden = !texte;
+}
+listen("voix", ({ payload: ev }) => {
+  switch (ev.type) {
+    case "demarrage":
+      etatVoix("🎙 chargement de la voix…");
+      break;
+    case "pret":
+      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      $("etat-voix").title = "Micro : " + ev.micro + " · sortie : " + ev.sortie;
+      if (!ev.empreinte) bulle("info", "Pas encore d'empreinte vocale : Embryon écoute toutes les voix. Lance VOIX.cmd une fois pour enregistrer la tienne.");
+      break;
+    case "eveillee":
+      etatVoix("🎙 je t'écoute", "ecoute");
+      break;
+    case "en_veille":
+      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      break;
+    case "requete":
+      bulle("moi", "🎙 " + ev.texte);
+      if (!enCours) {
+        enCours = bulle("embryon curseur");
+        enCours.dataset.brut = "";
+      }
+      occupe(true);
+      break;
+    case "interrompue":
+      etatVoix("🎙 je t'écoute", "ecoute");
+      break;
+    case "voix_inconnue":
+      etatVoix("🎙 voix inconnue ignorée");
+      break;
+    case "arretee":
+      etatVoix("");
+      break;
+    case "erreur":
+      etatVoix("🎙 voix indisponible", "erreur");
+      bulle("info", "Voix : " + ev.message);
+      break;
+  }
+});
 
 listen("accessoires", ({ payload: c }) => {
   for (const a of c.branches) bulle("info", `Branché : ${a.nom} (${a.detail})`);

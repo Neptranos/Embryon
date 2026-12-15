@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod outils;
+mod voix;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,16 +20,29 @@ use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Manager, WindowEvent};
+use voix::Voix;
 
 /// Relaie une demande de la page vers l'agent.
 #[tauri::command]
-fn agent_send(agent: tauri::State<'_, AgentHandle>, request: Request) {
+fn agent_send(
+    agent: tauri::State<'_, AgentHandle>,
+    voix: tauri::State<'_, Arc<Voix>>,
+    request: Request,
+) {
+    if matches!(request, Request::Send { .. }) {
+        voix.message_tape();
+    }
     agent.send(request);
 }
 
 /// Ferme l'application (appelé par la page une fois la conversation relue).
 #[tauri::command]
-fn quitter(app: tauri::AppHandle, nav: tauri::State<'_, Arc<NavHolder>>) {
+fn quitter(
+    app: tauri::AppHandle,
+    nav: tauri::State<'_, Arc<NavHolder>>,
+    voix: tauri::State<'_, Arc<Voix>>,
+) {
+    voix.arreter();
     nav.fermer();
     app.exit(0);
 }
@@ -44,10 +58,14 @@ fn capteurs_etat(capteurs: tauri::State<'_, Arc<Capteurs>>) -> Vec<EtatCapteur> 
 fn capteur_basculer(
     capteurs: tauri::State<'_, Arc<Capteurs>>,
     agent: tauri::State<'_, AgentHandle>,
+    voix: tauri::State<'_, Arc<Voix>>,
     capteur: Capteur,
     allume: bool,
 ) {
     capteurs.basculer(capteur, allume);
+    if capteur == Capteur::Micro {
+        voix.actualiser();
+    }
     agent.send(Request::Journal {
         genre: "capteur".into(),
         detail: format!(
@@ -207,7 +225,9 @@ fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     tauri::Builder::default()
         .setup(move |app| {
-            let (cfg, _) = Config::load(None).map_err(|e| e.to_string())?;
+            let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
+            let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
+                .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
 
             let capteurs = Capteurs::new();
@@ -236,16 +256,22 @@ fn main() {
                 perception: cfg.perception.clone(),
             };
 
+            let voix = Voix::new(cfg_voix, handle.clone(), capteurs.clone());
             let emit_handle = handle.clone();
+            let voix_agent = voix.clone();
             let agent = agent::spawn_with_tools(
                 cfg.clone(),
                 use_reflex,
                 Some(Box::new(tools)),
                 move |event: Event| {
-                    let _ = emit_handle.emit("embryon", &event);
+                    if voix_agent.evenement_agent(&event) {
+                        let _ = emit_handle.emit("embryon", &event);
+                    }
                 },
             );
             nav.set_agent(agent.clone());
+            voix.set_agent(agent.clone());
+            app.manage(voix);
             app.manage(agent);
             app.manage(capteurs.clone());
             app.manage(approbations);
@@ -260,6 +286,7 @@ fn main() {
                 api.prevent_close();
                 let _ = window.emit("embryon-fermeture", ());
                 window.state::<Arc<Approbations>>().tout_refuser();
+                window.state::<Arc<Voix>>().arreter();
                 window.state::<AgentHandle>().send(Request::Quit);
             }
         })

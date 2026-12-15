@@ -52,6 +52,9 @@ pub enum Request {
         #[serde(default)]
         genre: Option<String>,
     },
+    /// Lire une valeur réservée du coffre (empreinte vocale…). Jamais envoyé par l'interface web.
+    #[serde(skip_deserializing)]
+    Meta { key: String },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -104,6 +107,8 @@ pub enum Event {
     Journal {
         items: Vec<embryon_memory::JournalLine>,
     },
+    /// Valeur réservée du coffre (réponse à `Request::Meta`, à ne pas transmettre à l'interface web).
+    Meta { key: String, value: Option<String> },
     /// Information à afficher.
     Info { message: String },
     /// Erreur (l'agent continue).
@@ -443,6 +448,12 @@ fn run(
                     Request::ListJournal { genre } => {
                         emit(Event::Journal {
                             items: memory.journal(genre.as_deref(), 300)?,
+                        });
+                    }
+                    Request::Meta { key } => {
+                        emit(Event::Meta {
+                            value: memory.meta(&key)?,
+                            key,
                         });
                     }
                     Request::Quit => return Err(anyhow::anyhow!("__quit__")),

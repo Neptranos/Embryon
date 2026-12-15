@@ -119,6 +119,7 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
 | Outils de l'agent : `chercher_web`, `ouvrir_page`, `lire_page`, `cliquer`, `ecrire`, `page_precedente`, `defiler`, `voir_page` | fait |
 | **Perception** `crates/embryon-perception` : interrupteurs + voyants (micro allumé par défaut, écran/caméra/accessoires coupés) ; si Embryon a besoin d'un capteur coupé, il le demande pour cette fois | fait, testé |
 | Écran (`xcap`), caméra (`nokhwa`, Media Foundation, JPEG décodé en Rust), accessoires (USB `nusb`, audio `cpal`, écrans, caméras) avec alerte branché/débranché ; images gardées en mémoire vive seulement | fait, compile pour Windows ; capture d'écran testée en CI Windows |
+| **Voix dans la fenêtre** (`apps/embryon-ui/src/voix.rs`) : interrupteur « micro » = session vocale de la phase 3 (`VoiceSession` : réveil « Réveille-toi Embryon », empreinte vocale lue dans le coffre via `Request::Meta`, réponses lues à voix haute, interruption) ; état affiché dans l'en-tête ; `EMBRYON.cmd` met les DLL sherpa-onnx à côté de l'exécutable | fait, compile ; à essayer avec le vrai micro |
 | Boutons 🖥 / 📷 : Jérémie joint une capture de son écran ou une photo à son message | fait |
 | Contrôle CI « seul le navigateur va sur Internet » : aucun client HTTP dans `embryon`, `embryon-fenetre`, `embryon-voix` | fait (job `rust-linux`) |
 | Listes des Shields : téléchargées par `INSTALLER.cmd`, rafraîchies par `EMBRYON.cmd` si elles ont plus de 3 jours (`scripts/windows/filtres.ps1`) ; l'app elle-même ne fait aucun appel HTTP | fait |
