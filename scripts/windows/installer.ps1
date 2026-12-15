@@ -15,7 +15,7 @@
 
 .PARAMETER Modeles
     Modèles à télécharger : lora (E2B, ~5 Go), reflexe (E4B, ~8 Go), coeur (26B-A4B, ~13 Go),
-    memoire (bge-m3, ~0,6 Go), ou tous.
+    memoire (bge-m3, ~0,6 Go), vision-coeur / vision-reflexe (lecture d'images, ~1,2 Go / ~1 Go), ou tous.
 
 .EXAMPLE
     Double-clic sur INSTALLER.cmd à la racine du dépôt (recommandé).
@@ -37,7 +37,7 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest est 10x plus lent
 # Les virgules passées depuis cmd.exe arrivent parfois en une seule chaîne.
 $Etapes = @($Etapes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 $Modeles = @($Modeles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
-if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire') }
+if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe') }
 
 Write-Titre "Installation d'Embryon"
 Write-Host "Dépôt   : $RepoRoot"
@@ -155,7 +155,7 @@ function Install-Modeles {
     Write-Titre '3/5 Modèles Gemma 4'
     New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
     foreach ($nom in $Modeles) {
-        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : lora, reflexe, coeur, memoire, tous)" }
+        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : lora, reflexe, coeur, memoire, vision-coeur, vision-reflexe, tous)" }
         $m = $ModelesConnus[$nom]
         Get-ModeleHf -Depot $m.Depot -Fichier $m.Fichier -Nom $m.Nom -Destination $ModelsDir | Out-Null
     }

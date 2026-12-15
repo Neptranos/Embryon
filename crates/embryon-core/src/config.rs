@@ -27,6 +27,8 @@ pub struct ModelSpec {
     /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
     /// (utile si le modèle ne tient pas entièrement sur la carte).
     pub moe_on_cpu: bool,
+    /// Projecteur d'images (`mmproj`) : permet au modèle de lire des images.
+    pub mmproj: Option<PathBuf>,
 }
 
 impl Default for ModelSpec {
@@ -36,6 +38,7 @@ impl Default for ModelSpec {
             n_gpu_layers: 999,
             n_ctx: 8192,
             moe_on_cpu: false,
+            mmproj: None,
         }
     }
 }
@@ -112,11 +115,13 @@ impl Default for Config {
             models_dir: home.join("modeles"),
             core: ModelSpec {
                 file: PathBuf::from("gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"),
+                mmproj: Some(PathBuf::from("mmproj-gemma-4-26B-A4B-it-F16.gguf")),
                 n_ctx: 8192,
                 ..ModelSpec::default()
             },
             reflex: ModelSpec {
                 file: PathBuf::from("gemma-4-E4B-it-Q8_0.gguf"),
+                mmproj: Some(PathBuf::from("mmproj-gemma-4-E4B-it-F16.gguf")),
                 n_ctx: 8192,
                 ..ModelSpec::default()
             },

@@ -21,6 +21,9 @@ $ModelesConnus = @{
     'reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = '*E4B-it-Q8_0.gguf';            Nom = 'gemma-4-E4B-it-Q8_0.gguf' }
     'coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = '*26B-A4B-it-UD-Q3_K_XL.gguf'; Nom = 'gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf' }
     'memoire' = @{ Depot = 'gpustack/bge-m3-gguf';            Fichier = '*Q8_0.gguf';                  Nom = 'bge-m3-Q8_0.gguf' }
+    # Projecteurs d'images (lecture de photos et de documents scannés).
+    'vision-coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-26B-A4B-it-F16.gguf' }
+    'vision-reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-E4B-it-F16.gguf' }
 }
 
 # SQLCipher (mémoire chiffrée) embarque OpenSSL, dont la compilation demande Strawberry Perl

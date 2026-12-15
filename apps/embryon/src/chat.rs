@@ -38,8 +38,8 @@ pub struct Args {
     sans_memoire: bool,
 }
 
-const HELP: &str =
-    "Commandes : /souvenirs [mots], /retiens <texte>, /oublie <n°>, /reset, /quitter";
+const HELP: &str = "Commandes : /image <fichier> [question], /souvenirs [mots], /retiens <texte>, \
+/oublie <n°>, /reset, /quitter";
 
 pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     // 1) Coffre et mémoire.
@@ -106,6 +106,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     // 3) Boucle de discussion.
     {
         let mut session = model.chat(&opts, &system, args.temp)?;
+        let mut vision: Option<embryon_llm::Vision> = None;
         if let Some(a) = adapter.as_mut() {
             session.set_lora(a, args.lora_scale)?;
             eprintln!(
@@ -140,7 +141,45 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             if line.is_empty() {
                 continue;
             }
-            if line.starts_with('/') {
+            // Image jointe : « /image chemin [question] ».
+            let mut image: Option<PathBuf> = None;
+            let mut line = line.to_owned();
+            if let Some(rest) = line.strip_prefix("/image") {
+                match split_path(rest.trim()) {
+                    Some((p, q)) => {
+                        if vision.is_none() {
+                            match &spec.mmproj {
+                                Some(mm) => {
+                                    eprintln!("(chargement du lecteur d'images…)");
+                                    match model.vision(&cfg.model_path(mm)) {
+                                        Ok(v) => vision = Some(v),
+                                        Err(e) => {
+                                            eprintln!("  ⚠ {e:#}\n");
+                                            continue;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    eprintln!("  ⚠ aucun « mmproj » configuré pour ce modèle\n");
+                                    continue;
+                                }
+                            }
+                        }
+                        image = Some(p);
+                        line = if q.is_empty() {
+                            "Décris cette image.".to_owned()
+                        } else {
+                            q
+                        };
+                    }
+                    None => {
+                        eprintln!("  usage : /image <fichier> [question]\n");
+                        continue;
+                    }
+                }
+            }
+            let line = line.as_str();
+            if image.is_none() && line.starts_with('/') {
                 match command(line, store.as_ref(), embedder.as_mut(), &mut session) {
                     Ok(true) => continue,
                     Ok(false) => break,
@@ -163,14 +202,28 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             };
             print!("Embryon > ");
             stdout.flush()?;
-            let result = session.ask(&prompt, args.max_tokens, |piece| {
+            let print_piece = |piece: &str| {
                 print!("{piece}");
                 let _ = std::io::stdout().flush();
-            });
+            };
+            let result = match (&image, vision.as_mut()) {
+                (Some(img), Some(v)) => session.ask_with_images(
+                    v,
+                    &[img.as_path()],
+                    &prompt,
+                    args.max_tokens,
+                    print_piece,
+                ),
+                _ => session.ask(&prompt, args.max_tokens, print_piece),
+            };
             match result {
                 Ok((answer, stats)) => {
                     if let (Some(m), Some(c)) = (&store, conversation) {
-                        m.add_message(c, "user", line)?;
+                        let said = match &image {
+                            Some(img) => format!("[image : {}] {line}", img.display()),
+                            None => line.to_owned(),
+                        };
+                        m.add_message(c, "user", &said)?;
                         m.add_message(c, "assistant", &answer)?;
                     }
                     eprintln!(
@@ -289,4 +342,41 @@ pub fn prepare_index(cfg: &Config, mem: &mut Memory, e: &mut Embedder<'_>) -> Re
         }
     }
     Ok(())
+}
+
+/// Sépare « chemin question » ; le chemin peut être entre guillemets (espaces).
+fn split_path(s: &str) -> Option<(PathBuf, String)> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (path, rest) = if let Some(q) = s.strip_prefix('"') {
+        let end = q.find('"')?;
+        (&q[..end], &q[end + 1..])
+    } else {
+        s.split_once(' ').unwrap_or((s, ""))
+    };
+    Some((PathBuf::from(path), rest.trim().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn image_path_with_and_without_quotes() {
+        assert_eq!(
+            split_path(r#""C:\Mes photos\chat.jpg" Qui est-ce ?"#),
+            Some((
+                PathBuf::from(r"C:\Mes photos\chat.jpg"),
+                "Qui est-ce ?".into()
+            ))
+        );
+        assert_eq!(
+            split_path("photo.png"),
+            Some((PathBuf::from("photo.png"), String::new()))
+        );
+        assert_eq!(split_path("  "), None);
+    }
 }

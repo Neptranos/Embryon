@@ -30,7 +30,7 @@ embryon charte               voir ou modifier la charte de personnalité (--modi
 embryon coffre               changer le mot de passe du coffre (--secours si oublié)
 ```
 
-Dans `embryon chat` : `/souvenirs [mots]`, `/retiens <texte>`, `/oublie <n°>`, `/reset`, `/quitter`.
+Dans `embryon chat` : `/image <fichier> [question]`, `/souvenirs [mots]`, `/retiens <texte>`, `/oublie <n°>`, `/reset`, `/quitter`.
 Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code de secours** à noter.
 
 ## Organisation

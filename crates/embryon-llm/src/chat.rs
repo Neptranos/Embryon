@@ -19,6 +19,9 @@ use anyhow::{bail, Context, Result};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaLoraAdapter, LlamaModel};
+use llama_cpp_2::mtmd::{
+    mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
+};
 use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
@@ -172,23 +175,16 @@ impl<'m> ChatSession<'m> {
         self.n_past as usize
     }
 
-    /// Envoie un message et appelle `on_text` à chaque morceau de réponse.
-    /// Renvoie la réponse complète et ses statistiques.
-    pub fn ask(
-        &mut self,
-        user: &str,
-        max_tokens: usize,
-        mut on_text: impl FnMut(&str),
-    ) -> Result<(String, GenStats)> {
-        // 1) Texte à ajouter au cache.
+    /// Construit le texte du tour de l'utilisateur (fermeture du tour précédent,
+    /// invite système au premier tour, ouverture du tour du modèle).
+    fn turn_text(&self, user: &str) -> String {
         let mut text = String::new();
-        let first = self.n_past == 0;
         if self.close_pending {
             text.push_str(TURN_CLOSE);
             text.push('\n');
         }
         let mut turns = Vec::new();
-        if first && !self.system.trim().is_empty() {
+        if self.n_past == 0 && !self.system.trim().is_empty() {
             turns.push(Turn {
                 role: Role::System,
                 content: self.system.clone(),
@@ -199,17 +195,36 @@ impl<'m> ChatSession<'m> {
             content: user.to_owned(),
         });
         text.push_str(&render_gemma4(&turns, true));
+        text
+    }
 
-        let tokens = self.model.vocab().tokenize(text.as_bytes(), first, true);
-        if self.n_past as usize + tokens.len() + max_tokens > self.n_ctx {
+    fn check_room(&self, incoming: usize, max_tokens: usize) -> Result<()> {
+        if self.n_past as usize + incoming + max_tokens > self.n_ctx {
             bail!(
                 "contexte plein ({} / {} tokens) : tape /reset pour recommencer, ou augmente n_ctx",
-                self.n_past as usize + tokens.len(),
+                self.n_past as usize + incoming,
                 self.n_ctx
             );
         }
+        Ok(())
+    }
 
-        // 2) Lecture du message.
+    /// Envoie un message et appelle `on_text` à chaque morceau de réponse.
+    /// Renvoie la réponse complète et ses statistiques.
+    pub fn ask(
+        &mut self,
+        user: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        let text = self.turn_text(user);
+        let tokens = self
+            .model
+            .vocab()
+            .tokenize(text.as_bytes(), self.n_past == 0, true);
+        self.check_room(tokens.len(), max_tokens)?;
+
+        // Lecture du message.
         let t0 = Instant::now();
         let mut batch = LlamaBatch::new(self.n_batch, 1);
         for chunk in tokens.chunks(self.n_batch) {
@@ -222,13 +237,86 @@ impl<'m> ChatSession<'m> {
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         let prompt_s = t0.elapsed().as_secs_f64();
+        self.generate(
+            tokens.len(),
+            prompt_s,
+            batch.n_tokens() - 1,
+            max_tokens,
+            on_text,
+        )
+    }
 
-        // 3) Génération.
+    /// Comme [`ask`](Self::ask), avec des images jointes au message (Gemma 4 lit les images
+    /// grâce à son projecteur `mmproj`).
+    pub fn ask_with_images(
+        &mut self,
+        vision: &mut Vision,
+        images: &[&std::path::Path],
+        user: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        let marker = mtmd_default_marker();
+        let mut content = String::new();
+        let mut bitmaps = Vec::new();
+        for path in images {
+            let p = path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", path.display()))?;
+            bitmaps.push(
+                MtmdBitmap::from_file(&vision.ctx, p, false)
+                    .map_err(|e| anyhow::anyhow!("image illisible {} : {e}", path.display()))?,
+            );
+            content.push_str(marker);
+            content.push('\n');
+        }
+        content.push_str(user);
+        let text = self.turn_text(&content);
+
+        let refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
+        let chunks = vision
+            .ctx
+            .tokenize(
+                MtmdInputText {
+                    text,
+                    add_special: self.n_past == 0,
+                    parse_special: true,
+                },
+                &refs,
+            )
+            .map_err(|e| anyhow::anyhow!("préparation de l'image : {e}"))?;
+        let n_in = chunks.total_tokens();
+        self.check_room(n_in, max_tokens)?;
+
+        let t0 = Instant::now();
+        self.n_past = chunks
+            .eval_chunks(
+                &mut vision.ctx,
+                &mut self.ctx,
+                self.n_past,
+                0,
+                self.n_batch as i32,
+                true,
+            )
+            .map_err(|e| anyhow::anyhow!("lecture de l'image : {e}"))?;
+        let prompt_s = t0.elapsed().as_secs_f64();
+        self.generate(n_in, prompt_s, -1, max_tokens, on_text)
+    }
+
+    fn generate(
+        &mut self,
+        prompt_tokens: usize,
+        prompt_s: f64,
+        first_logits_idx: i32,
+        max_tokens: usize,
+        mut on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
         let vocab = self.model.vocab();
+        let mut batch = LlamaBatch::new(1, 1);
         let mut utf8 = Utf8Buffer::default();
         let mut answer = String::new();
         let mut gen = 0usize;
-        let mut last_idx = batch.n_tokens() - 1;
+        let mut last_idx = first_logits_idx;
         let t1 = Instant::now();
         while gen < max_tokens {
             let tok = self.sampler.sample(&self.ctx, last_idx);
@@ -265,13 +353,36 @@ impl<'m> ChatSession<'m> {
         Ok((
             answer,
             GenStats {
-                prompt_tokens: tokens.len(),
+                prompt_tokens,
                 gen_tokens: gen,
-                prompt_tps: tokens.len() as f64 / prompt_s.max(1e-9),
+                prompt_tps: prompt_tokens as f64 / prompt_s.max(1e-9),
                 gen_tps: gen as f64 / gen_s.max(1e-9),
                 ctx_used: self.n_past as usize,
             },
         ))
+    }
+}
+
+/// Projecteur d'images (`mmproj`) associé à un modèle Gemma 4.
+pub struct Vision {
+    ctx: MtmdContext,
+}
+
+impl<'e> Model<'e> {
+    /// Charge le projecteur d'images du modèle (fichier `mmproj-*.gguf`).
+    pub fn vision(&self, mmproj: &std::path::Path) -> Result<Vision> {
+        if !mmproj.is_file() {
+            bail!("projecteur d'images introuvable : {}", mmproj.display());
+        }
+        let p = mmproj
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", mmproj.display()))?;
+        let ctx = MtmdContext::init_from_file(p, &self.model, &MtmdContextParams::default())
+            .map_err(|e| anyhow::anyhow!("chargement de {} : {e}", mmproj.display()))?;
+        if !ctx.support_vision() {
+            bail!("{} ne gère pas les images", mmproj.display());
+        }
+        Ok(Vision { ctx })
     }
 }
 

@@ -19,7 +19,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-llama-cpp-2 = { version = "0.1.161", default-features = false }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
 embryon-core = { path = "crates/embryon-core" }
 embryon-llm = { path = "crates/embryon-llm" }
 embryon-memory = { path = "crates/embryon-memory" }

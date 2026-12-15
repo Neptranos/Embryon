@@ -39,16 +39,16 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Rappel des souvenirs à chaque message + extraction en fin de discussion (`apps/embryon/src/souvenirs.rs`) | fait |
 | Charte modifiable (`config/charte.md`, `embryon charte`) | fait |
 | Commandes `embryon memoire`, `embryon coffre` | fait |
-| Lecture d'images (mtmd + mmproj Gemma 4) | à faire |
+| Lecture d'images (`/image` dans le chat ; mtmd + `mmproj-F16.gguf` de Gemma 4, chargé à la demande) | fait, non testé avec le vrai modèle |
 | Lecture de documents (PDF, texte) → base RAG | à faire |
 | Interface Tauri | à faire |
 
 ## Prochaine étape exacte
 
 1. Vérifier la CI (`rust-linux`, `windows` : SQLCipher + OpenSSL embarqué compilés avec MSVC, `lora-gemma4`).
-2. Phase 2 : lecture d'images avec `llama-cpp-2` feature `mtmd` et le `mmproj-F16.gguf` de Gemma 4
-   (ajouter le téléchargement dans `commun.ps1`), commande `/image <chemin>` dans le chat.
-3. Puis documents (PDF/texte → morceaux + vecteurs dans le coffre), puis interface Tauri.
+2. Phase 2 : documents (PDF/texte → morceaux + vecteurs dans le coffre, `embryon docs ajouter`,
+   rappel dans le chat comme les souvenirs).
+3. Puis interface Tauri (fenêtre de discussion), puis TESTER.cmd étendu (mémoire, image).
 
 ## Choix techniques à retenir
 
