@@ -20,6 +20,15 @@ if (-not (Test-Path $VoixExe)) {
     if (-not (Test-Path $VoixExe)) { throw 'embryon-voix.exe introuvable après compilation.' }
 }
 
+# Les DLL de sherpa-onnx doivent être à côté de l'exécutable : sinon Windows prend
+# l'onnxruntime.dll de System32, plus ancienne et incompatible.
+$Dll = Join-Path (Split-Path $VoixExe) 'sherpa-onnx-c-api.dll'
+if (-not (Test-Path $Dll)) {
+    $src = Get-ChildItem (Join-Path $RepoRoot 'target\sherpa-onnx-prebuilt') -Recurse -Filter 'sherpa-onnx-c-api.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $src) { throw 'DLL de sherpa-onnx introuvables : relance INSTALLER.cmd.' }
+    Copy-Item (Join-Path $src.DirectoryName '*.dll') (Split-Path $VoixExe) -Force
+}
+
 Write-Titre 'Modèles vocaux'
 & $VoixExe installer
 if ($LASTEXITCODE -ne 0) { throw 'Téléchargement des modèles vocaux impossible.' }

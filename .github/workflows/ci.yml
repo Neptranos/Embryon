@@ -152,6 +152,9 @@ jobs:
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           $env:OPENSSL_SRC_PERL = 'C:\Strawberry\perl\bin\perl.exe'
           cargo build --release -p embryon-voix --no-default-features
+          # DLL de sherpa-onnx à côté de l'exécutable : sinon Windows prend l'onnxruntime.dll
+          # de System32 (plus ancien), cherché avant le PATH. Le cache Rust peut les avoir retirées.
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" target\release\ -Force
       - name: Tests unitaires de la voix
         shell: pwsh
         run: |
