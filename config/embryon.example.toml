@@ -37,3 +37,19 @@ base_model = "gemma-4-E2B-it-Q8_0.gguf"
 embedding_model = "bge-m3-Q8_0.gguf"
 recall = 6           # souvenirs rappelés à chaque message
 max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
+
+# Navigateur d'Embryon : le Brave officiel, sur un profil à part (Shields actifs).
+# C'est le seul composant d'Embryon qui va sur Internet.
+[navigateur]
+# executable = 'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe'   # vide = trouvé tout seul
+# profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur'
+fenetre_visible = false      # true = la vraie fenêtre Brave s'affiche aussi à côté
+sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
+recherche = "https://search.brave.com/search?q={q}"
+max_caracteres = 6000        # taille d'un morceau de page lu par le modèle
+
+# Perception : les captures restent en mémoire vive, jamais sur le disque.
+[perception]
+taille_max_image = 1280      # plus grand côté envoyé au modèle
+qualite_jpeg = 80
+camera = 0                   # numéro de la caméra

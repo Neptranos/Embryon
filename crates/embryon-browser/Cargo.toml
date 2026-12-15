@@ -1,0 +1,21 @@
+[package]
+name = "embryon-browser"
+description = "Navigateur d'Embryon : le Brave officiel sur un profil dédié, piloté par le protocole DevTools."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+base64.workspace = true
+embryon-core.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+dom_smoothie = "0.20"
+html2text = "0.17"
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

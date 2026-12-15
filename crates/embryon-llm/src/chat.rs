@@ -26,6 +26,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
 use crate::engine::{Model, SessionOptions};
+use crate::tools::{self, ToolCall, ToolSpec, CALL_CLOSE, CALL_OPEN};
 use crate::utf8::Utf8Buffer;
 
 const TURN_OPEN: &str = "<|turn>";
@@ -104,6 +105,10 @@ pub struct ChatSession<'m> {
     n_past: i32,
     /// Le dernier tour du modèle n'a pas encore été refermé dans le cache.
     close_pending: bool,
+    /// Déclarations d'outils (format Gemma 4), ajoutées à l'invite système.
+    tool_decls: String,
+    /// Appel d'outil écrit par le modèle et pas encore traité.
+    pending_call: Option<ToolCall>,
 }
 
 impl<'e> Model<'e> {
@@ -143,6 +148,8 @@ impl<'e> Model<'e> {
             n_batch: opts.n_batch as usize,
             n_past: 0,
             close_pending: false,
+            tool_decls: String::new(),
+            pending_call: None,
         })
     }
 }
@@ -167,7 +174,57 @@ impl<'m> ChatSession<'m> {
         self.ctx.clear_kv_cache();
         self.n_past = 0;
         self.close_pending = false;
+        self.pending_call = None;
         self.sampler.reset();
+    }
+
+    /// Propose des outils au modèle (format natif de Gemma 4). À appeler avant le
+    /// premier message : les déclarations font partie de l'invite système.
+    pub fn set_tools(&mut self, tools: &[ToolSpec]) -> Result<()> {
+        if self.n_past > 0 {
+            bail!("les outils se déclarent avant le premier message");
+        }
+        self.tool_decls = tools::render_declarations(tools);
+        Ok(())
+    }
+
+    /// Un nouveau message arrive alors qu'un appel d'outil attendait sa réponse :
+    /// on referme le tour du modèle.
+    fn abandon_tool_call(&mut self) {
+        if self.pending_call.take().is_some() || (self.n_past > 0 && !self.close_pending) {
+            self.close_pending = true;
+        }
+    }
+
+    /// Appel d'outil demandé par le modèle à la fin de la dernière réponse : la
+    /// réponse est alors incomplète et doit être poursuivie par
+    /// [`tool_response`](Self::tool_response).
+    pub fn take_tool_call(&mut self) -> Option<ToolCall> {
+        self.pending_call.take()
+    }
+
+    /// Donne au modèle le résultat d'un outil (et éventuellement des images, par
+    /// exemple une capture d'écran) ; il poursuit sa réponse dans le même tour.
+    pub fn tool_response(
+        &mut self,
+        name: &str,
+        response: &serde_json::Value,
+        images: Option<(&mut Vision, &[ImageInput<'_>])>,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        let mut text = tools::render_response(name, response);
+        match images {
+            Some((vision, imgs)) if !imgs.is_empty() => {
+                let bitmaps = load_bitmaps(vision, imgs)?;
+                for _ in imgs {
+                    text.push_str(mtmd_default_marker());
+                    text.push('\n');
+                }
+                self.eval_multimodal(vision, text, &bitmaps, max_tokens, on_text)
+            }
+            _ => self.eval_text(text, max_tokens, on_text),
+        }
     }
 
     /// Tokens occupés dans le contexte.
@@ -184,10 +241,10 @@ impl<'m> ChatSession<'m> {
             text.push('\n');
         }
         let mut turns = Vec::new();
-        if self.n_past == 0 && !self.system.trim().is_empty() {
+        if self.n_past == 0 && !(self.system.trim().is_empty() && self.tool_decls.is_empty()) {
             turns.push(Turn {
                 role: Role::System,
-                content: self.system.clone(),
+                content: format!("{}{}", self.system.trim(), self.tool_decls),
             });
         }
         turns.push(Turn {
@@ -217,7 +274,18 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
+        self.abandon_tool_call();
         let text = self.turn_text(user);
+        self.eval_text(text, max_tokens, on_text)
+    }
+
+    /// Lit un texte brut (au format Gemma 4) puis génère la suite.
+    fn eval_text(
+        &mut self,
+        text: String,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
         let tokens = self
             .model
             .vocab()
@@ -256,28 +324,27 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
-        let marker = mtmd_default_marker();
+        self.abandon_tool_call();
+        let bitmaps = load_bitmaps(vision, images)?;
         let mut content = String::new();
-        let mut bitmaps = Vec::new();
-        for img in images {
-            let bitmap = match img {
-                ImageInput::Path(path) => {
-                    let p = path
-                        .to_str()
-                        .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", path.display()))?;
-                    MtmdBitmap::from_file(&vision.ctx, p, false)
-                        .map_err(|e| anyhow::anyhow!("image illisible {} : {e}", path.display()))?
-                }
-                ImageInput::Bytes(bytes) => MtmdBitmap::from_buffer(&vision.ctx, bytes, false)
-                    .map_err(|e| anyhow::anyhow!("image illisible : {e}"))?,
-            };
-            bitmaps.push(bitmap);
-            content.push_str(marker);
+        for _ in images {
+            content.push_str(mtmd_default_marker());
             content.push('\n');
         }
         content.push_str(user);
         let text = self.turn_text(&content);
+        self.eval_multimodal(vision, text, &bitmaps, max_tokens, on_text)
+    }
 
+    /// Lit un texte contenant des marqueurs d'images, puis génère la suite.
+    fn eval_multimodal(
+        &mut self,
+        vision: &mut Vision,
+        text: String,
+        bitmaps: &[MtmdBitmap],
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
         let refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
         let chunks = vision
             .ctx
@@ -322,6 +389,9 @@ impl<'m> ChatSession<'m> {
         let mut answer = String::new();
         let mut gen = 0usize;
         let mut last_idx = first_logits_idx;
+        // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
+        let mut call: Option<(Utf8Buffer, String)> = None;
+        let mut called = false;
         let t1 = Instant::now();
         while gen < max_tokens {
             let tok = self.sampler.sample(&self.ctx, last_idx);
@@ -329,11 +399,35 @@ impl<'m> ChatSession<'m> {
             gen += 1;
 
             let special = vocab.token_to_piece(tok, true, None);
-            if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
+            if let Some((buf, raw)) = call.as_mut() {
+                if special == CALL_CLOSE.as_bytes() {
+                    raw.push_str(&buf.flush());
+                    match tools::parse_call(raw) {
+                        Ok(c) => {
+                            self.pending_call = Some(c);
+                            called = true;
+                        }
+                        Err(e) => tracing::warn!("appel d'outil ignoré : {e:#}"),
+                    }
+                    // Le jeton de fermeture entre dans le cache ; la réponse de
+                    // l'outil suivra dans le même tour.
+                    batch.clear();
+                    batch.add(tok, self.n_past, &[0], true)?;
+                    self.n_past += 1;
+                    self.ctx.decode(&mut batch).context("génération")?;
+                    break;
+                }
+                if vocab.is_eog(tok) {
+                    break;
+                }
+                let piece = buf.push(&special);
+                raw.push_str(&piece);
+            } else if special == CALL_OPEN.as_bytes() {
+                call = Some((Utf8Buffer::default(), String::new()));
+            } else if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
                 // Fin du tour : le jeton de fermeture sera ajouté au prochain message.
                 break;
-            }
-            if !vocab.is_control(tok) {
+            } else if !vocab.is_control(tok) {
                 let piece = utf8.push(&vocab.token_to_piece(tok, false, None));
                 if !piece.is_empty() {
                     on_text(&piece);
@@ -352,7 +446,8 @@ impl<'m> ChatSession<'m> {
             on_text(&rest);
             answer.push_str(&rest);
         }
-        self.close_pending = true;
+        // Après un appel d'outil, le tour du modèle reste ouvert.
+        self.close_pending = !called;
         let gen_s = t1.elapsed().as_secs_f64();
 
         Ok((
@@ -366,6 +461,25 @@ impl<'m> ChatSession<'m> {
             },
         ))
     }
+}
+
+fn load_bitmaps(vision: &Vision, images: &[ImageInput<'_>]) -> Result<Vec<MtmdBitmap>> {
+    let mut bitmaps = Vec::new();
+    for img in images {
+        let bitmap = match img {
+            ImageInput::Path(path) => {
+                let p = path
+                    .to_str()
+                    .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", path.display()))?;
+                MtmdBitmap::from_file(&vision.ctx, p, false)
+                    .map_err(|e| anyhow::anyhow!("image illisible {} : {e}", path.display()))?
+            }
+            ImageInput::Bytes(bytes) => MtmdBitmap::from_buffer(&vision.ctx, bytes, false)
+                .map_err(|e| anyhow::anyhow!("image illisible : {e}"))?,
+        };
+        bitmaps.push(bitmap);
+    }
+    Ok(bitmaps)
 }
 
 /// Une image jointe à un message : fichier, ou contenu déjà en mémoire (PNG, JPEG…).

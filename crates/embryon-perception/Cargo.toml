@@ -1,0 +1,24 @@
+[package]
+name = "embryon-perception"
+description = "Perception d'Embryon : écran, caméra, micro et accessoires, chacun avec son interrupteur et son voyant."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+embryon-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Accessoires USB : 100 % Rust, sans libusb.
+nusb = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+xcap = "0.10"
+# Sans le décodeur MJPEG en C (mozjpeg) : le JPEG est décodé par `image` (Rust pur).
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }
+cpal = "0.18"
