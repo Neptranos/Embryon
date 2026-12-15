@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Étapes, toutes relançables sans risque (ce qui est déjà fait est sauté) :
-      prerequis : Git, CMake, Ninja, LLVM, Rust, Visual Studio Build Tools (C++), Vulkan SDK (via winget)
+      prerequis : Git, CMake, Ninja, LLVM, Rust, Visual Studio Build Tools (C++), Vulkan SDK, Brave (via winget)
       fabric    : télécharge et compile QVAC Fabric (llama.cpp + entraînement LoRA) en Vulkan
       modeles   : télécharge les modèles Gemma 4 (GGUF) depuis Hugging Face
       embryon   : compile Embryon en Vulkan
@@ -47,6 +47,14 @@ Write-Host "Étapes  : $($Etapes -join ', ')"
 # ---------------------------------------------------------------------------
 # 1. Prérequis
 # ---------------------------------------------------------------------------
+function Get-Brave {
+    $rel = 'BraveSoftware\Brave-Browser\Application\brave.exe'
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if ($base -and (Test-Path (Join-Path $base $rel))) { return (Join-Path $base $rel) }
+    }
+    return $null
+}
+
 function Install-Prerequis {
     Write-Titre '1/5 Prérequis'
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
@@ -60,7 +68,9 @@ function Install-Prerequis {
         @{ Id = 'LLVM.LLVM';                Test = { Test-Path (Join-Path $env:ProgramFiles 'LLVM\bin\libclang.dll') } },
         @{ Id = 'Rustlang.Rustup';          Test = { Test-Commande cargo } },
         @{ Id = 'StrawberryPerl.StrawberryPerl'; Test = { Use-StrawberryPerl } },
-        @{ Id = 'KhronosGroup.VulkanSDK';   Test = { [bool](Get-VulkanSdk) } }
+        @{ Id = 'KhronosGroup.VulkanSDK';   Test = { [bool](Get-VulkanSdk) } },
+        # Navigateur d'Embryon (Brave officiel ; Embryon l'utilise sur un profil à part).
+        @{ Id = 'Brave.Brave';              Test = { [bool](Get-Brave) } }
     )
     foreach ($p in $paquets) {
         if (& $p.Test) {

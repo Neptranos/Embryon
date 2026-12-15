@@ -148,16 +148,7 @@ async fn navigateur_aller(
 async fn navigateur_retour(nav: tauri::State<'_, Arc<NavHolder>>) -> Result<(), String> {
     let nav = nav.inner().clone();
     tauri::async_runtime::spawn_blocking(move || match nav.current() {
-        Some(n) => n
-            .entree(UserInput::Touche {
-                kind: "rawKeyDown".into(),
-                key: "BrowserBack".into(),
-                code: "BrowserBack".into(),
-                texte: None,
-                modifiers: None,
-            })
-            .and_then(|_| n.retour().map(|_| ()))
-            .map_err(err),
+        Some(n) => n.retour_par_jeremie().map(|_| ()).map_err(err),
         None => Ok(()),
     })
     .await

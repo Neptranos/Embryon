@@ -156,33 +156,35 @@ fn io_loop(
             match out_rx.try_recv() {
                 Ok(text) => {
                     if ws.send(Message::text(text)).is_err() {
-                        return finish(&pending, &closed);
+                        return finish(&pending, &subscribers, &closed);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let _ = ws.close(None);
-                    return finish(&pending, &closed);
+                    return finish(&pending, &subscribers, &closed);
                 }
             }
         }
         // 2. Lire (délai court).
         match ws.read() {
             Ok(Message::Text(text)) => dispatch(text.as_str(), &pending, &subscribers),
-            Ok(Message::Close(_)) => return finish(&pending, &closed),
+            Ok(Message::Close(_)) => return finish(&pending, &subscribers, &closed),
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
-            Err(_) => return finish(&pending, &closed),
+            Err(_) => return finish(&pending, &subscribers, &closed),
         }
     }
 }
 
-fn finish(pending: &Pending, closed: &std::sync::atomic::AtomicBool) {
+fn finish(pending: &Pending, subscribers: &Subscribers, closed: &std::sync::atomic::AtomicBool) {
     closed.store(true, Ordering::SeqCst);
+    // Les abonnés voient la fin du flux d'événements.
+    subscribers.lock().expect("abonnés").clear();
     for (_, tx) in pending.lock().expect("attente").drain() {
         let _ = tx.send(Err(anyhow!("le navigateur est fermé")));
     }

@@ -391,6 +391,18 @@ impl Navigateur {
     /// Page précédente.
     pub fn retour(&self) -> Result<String> {
         self.take_control();
+        self.retour_sans_controle()
+    }
+
+    /// Page précédente, demandée par Jérémie depuis le panneau.
+    pub fn retour_par_jeremie(&self) -> Result<String> {
+        if self.shared.agent.swap(false, Ordering::SeqCst) {
+            self.shared.emit(BrowserEvent::Controle { embryon: false });
+        }
+        self.retour_sans_controle()
+    }
+
+    fn retour_sans_controle(&self) -> Result<String> {
         self.eval("history.back()")?;
         self.wait_loaded(Duration::from_secs(10));
         self.url()

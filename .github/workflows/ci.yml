@@ -71,7 +71,18 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libasound2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-      - run: cargo test --workspace --no-default-features
+      - name: Tests (dont l'essai du navigateur sur Chrome, même moteur que Brave)
+        env:
+          EMBRYON_NAVIGATEUR: /usr/bin/google-chrome
+          EMBRYON_NAVIGATEUR_NO_SANDBOX: "1"
+        run: cargo test --workspace --no-default-features
+      - name: Seul le navigateur va sur Internet (aucun client HTTP dans les programmes d'Embryon)
+        run: |
+          for p in embryon embryon-ui embryon-voix; do
+            if cargo tree -q -p "$p" -e normal --prefix none | grep -iE '^(reqwest|hyper|ureq|isahc|curl|attohttpc|surf|minreq|hf-hub) '; then
+              echo "::error::$p contient un client HTTP : seul le navigateur doit aller sur Internet"; exit 1
+            fi
+          done
 
   windows:
     runs-on: windows-latest
@@ -123,6 +134,38 @@ jobs:
         with:
           name: embryon-windows
           path: target/release/embryon.exe
+
+  # Phase 4 : navigateur (Brave officiel installé) et perception (capture d'écran réelle).
+  perception-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    concurrency:
+      group: perception-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perception
+      - name: Brave (comme INSTALLER.cmd)
+        shell: pwsh
+        run: |
+          winget install --id Brave.Brave --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --scope machine
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) { choco install brave -y --no-progress }
+          $rel = 'BraveSoftware\Brave-Browser\Application\brave.exe'
+          $exe = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | ForEach-Object { Join-Path $_ $rel } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw 'Brave introuvable après installation.' }
+          & $exe --version
+          "EMBRYON_NAVIGATEUR=$exe" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Tests du navigateur (Brave piloté) et de la perception (capture d'écran, caméras, accessoires)
+        shell: pwsh
+        env:
+          EMBRYON_TEST_ECRAN: "1"
+        run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -- --nocapture
+      - name: La fenêtre compile (sans Vulkan)
+        shell: pwsh
+        run: cargo build --release -p embryon-ui --no-default-features
 
   voix-windows:
     runs-on: windows-latest

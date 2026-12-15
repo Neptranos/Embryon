@@ -14,6 +14,7 @@ let modeSecours = false;
 let enCours = null;          // bulle de la réponse en cours
 let imageJointe = null;      // { octets: number[], url: string }
 let pret = false;
+let outilEnCours = null;     // ligne « outil » en cours dans le fil
 
 function montrer(id) {
   document.querySelectorAll(".ecran").forEach((e) => e.classList.toggle("actif", e.id === id));
@@ -293,6 +294,28 @@ listen("embryon", ({ payload: ev }) => {
     case "memories":
       afficherSouvenirs(ev.items);
       break;
+    case "tool_call": {
+      const b = document.createElement("div");
+      b.className = "bulle outil";
+      b.textContent = decrireOutil(ev.name, ev.args) + "…";
+      if (enCours) $("fil").insertBefore(b, enCours); else $("fil").appendChild(b);
+      outilEnCours = b;
+      if (["chercher_web", "ouvrir_page", "cliquer", "ecrire", "page_precedente", "voir_page", "lire_page", "defiler"].includes(ev.name)) {
+        $("panneau-nav").hidden = false;
+      }
+      $("fil").scrollTop = $("fil").scrollHeight;
+      break;
+    }
+    case "tool_done":
+      if (outilEnCours) {
+        outilEnCours.textContent = outilEnCours.textContent.replace(/…$/, "") + (ev.ok ? "" : " : " + ev.resume);
+        outilEnCours.classList.add(ev.ok ? "ok" : "echec");
+        outilEnCours = null;
+      }
+      break;
+    case "journal":
+      afficherJournal(ev.items);
+      break;
     case "info":
       bulle("info", ev.message);
       break;
@@ -313,4 +336,226 @@ listen("embryon", ({ payload: ev }) => {
       invoke("quitter");
       break;
   }
+});
+
+
+// ================================================================ phase 4
+// ---------------------------------------------------------------- outils
+const NOMS_OUTILS = {
+  regarder_ecran: () => "Je regarde ton écran",
+  regarder_camera: () => "Je regarde par la caméra",
+  lister_accessoires: () => "Je regarde les appareils branchés",
+  chercher_web: (a) => `Je cherche « ${a.requete || ""} »`,
+  ouvrir_page: (a) => `J'ouvre ${a.adresse || "une page"}`,
+  lire_page: (a) => `Je lis la page${a.partie > 1 ? " (partie " + a.partie + ")" : ""}`,
+  cliquer: (a) => `Je clique sur l'élément ${a.element}`,
+  ecrire: (a) => `J'écris « ${a.texte || ""} » dans l'élément ${a.element}`,
+  page_precedente: () => "Je reviens à la page précédente",
+  defiler: () => "Je fais défiler la page",
+  voir_page: () => "Je regarde la page",
+};
+function decrireOutil(nom, args) {
+  const f = NOMS_OUTILS[nom];
+  return f ? f(args || {}) : nom;
+}
+
+// ---------------------------------------------------------------- capteurs
+const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires" };
+const AIDE_CAPTEURS = {
+  micro: "Micro : écoute du mot d'éveil (conversation vocale : VOIX.cmd pour l'instant)",
+  ecran: "Écran : Embryon peut regarder ton écran quand c'est utile",
+  camera: "Caméra : Embryon peut prendre une photo quand c'est utile",
+  accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
+};
+function afficherCapteurs(etats) {
+  const zone = $("capteurs");
+  zone.textContent = "";
+  for (const e of etats) {
+    const b = document.createElement("button");
+    b.className = "capteur" + (e.allume ? " allume" : "") + (e.en_cours ? " en-cours" : "");
+    b.title = AIDE_CAPTEURS[e.capteur] + (e.allume ? " — allumé (clic pour couper)" : " — coupé (clic pour allumer)")
+      + (e.dernier_usage ? " · dernière utilisation " + e.dernier_usage : "");
+    const v = document.createElement("span");
+    v.className = "voyant";
+    b.append(v, document.createTextNode(NOMS_CAPTEURS[e.capteur]));
+    b.addEventListener("click", () => invoke("capteur_basculer", { capteur: e.capteur, allume: !e.allume }));
+    zone.appendChild(b);
+  }
+}
+listen("capteurs", ({ payload }) => afficherCapteurs(payload));
+invoke("capteurs_etat").then(afficherCapteurs);
+
+listen("accessoires", ({ payload: c }) => {
+  for (const a of c.branches) bulle("info", `Branché : ${a.nom} (${a.detail})`);
+  for (const a of c.debranches) bulle("info", `Débranché : ${a.nom}`);
+});
+
+async function joindreCapture(capteur) {
+  try {
+    const octets = await invoke("capturer", { capteur });
+    const blob = new Blob([new Uint8Array(octets)], { type: "image/jpeg" });
+    imageJointe = { octets, url: URL.createObjectURL(blob) };
+    $("apercu").src = imageJointe.url;
+    $("piece-jointe").hidden = false;
+    $("message").focus();
+  } catch (e) {
+    bulle("erreur", String(e));
+  }
+}
+$("btn-capture-ecran").addEventListener("click", () => joindreCapture("ecran"));
+$("btn-capture-camera").addEventListener("click", () => joindreCapture("camera"));
+
+// ---------------------------------------------------------------- validations
+const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁" };
+listen("validation", ({ payload: d }) => {
+  const c = document.createElement("div");
+  c.className = "validation";
+  c.id = "validation-" + d.id;
+  const h = document.createElement("h3");
+  h.textContent = (ICONES[d.categorie] || "❓") + " " + d.titre;
+  const p = document.createElement("div");
+  p.className = "detail";
+  p.textContent = d.detail;
+  const boutons = document.createElement("div");
+  boutons.className = "boutons";
+  const non = document.createElement("button");
+  non.className = "refuser";
+  non.textContent = "Refuser";
+  const oui = document.createElement("button");
+  oui.textContent = "Accepter";
+  const repondre = (ok) => {
+    invoke("validation_repondre", { id: d.id, ok, titre: d.titre });
+    c.remove();
+  };
+  non.addEventListener("click", () => repondre(false));
+  oui.addEventListener("click", () => repondre(true));
+  boutons.append(non, oui);
+  c.append(h, p, boutons);
+  $("validations").appendChild(c);
+});
+listen("validation_close", ({ payload: d }) => {
+  const c = $("validation-" + d.id);
+  if (c) c.remove();
+});
+
+// ---------------------------------------------------------------- journal
+$("btn-journal").addEventListener("click", () => {
+  $("panneau-journal").hidden = false;
+  envoyer({ type: "list_journal", genre: $("filtre-journal").value || null });
+});
+$("btn-fermer-journal").addEventListener("click", () => ($("panneau-journal").hidden = true));
+$("filtre-journal").addEventListener("change", (e) => envoyer({ type: "list_journal", genre: e.target.value || null }));
+function afficherJournal(items) {
+  const ul = $("liste-journal");
+  ul.textContent = "";
+  for (const l of items) {
+    const li = document.createElement("li");
+    const d = document.createElement("span");
+    d.className = "date";
+    d.textContent = l.date + " · " + l.genre;
+    li.append(d, document.createTextNode(l.detail));
+    ul.appendChild(li);
+  }
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.className = "discret";
+    li.textContent = "Rien pour l'instant.";
+    ul.appendChild(li);
+  }
+}
+
+// ---------------------------------------------------------------- navigateur
+let navTaille = { largeur: 1280, hauteur: 900 };
+let fenetreVisible = false;
+$("btn-navigateur").addEventListener("click", () => {
+  const p = $("panneau-nav");
+  p.hidden = !p.hidden;
+});
+$("nav-fermer").addEventListener("click", () => ($("panneau-nav").hidden = true));
+$("form-adresse").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  let v = $("nav-adresse").value.trim();
+  if (!v) return;
+  if (!/^[a-z]+:\/\//i.test(v) && (/\s/.test(v) || !/\./.test(v))) {
+    v = "https://search.brave.com/search?q=" + encodeURIComponent(v);
+  }
+  try { await invoke("navigateur_aller", { url: v }); } catch (err) { bulle("erreur", String(err)); }
+  $("nav-vue").focus();
+});
+$("nav-retour").addEventListener("click", () => invoke("navigateur_retour").catch((e) => bulle("erreur", String(e))));
+$("nav-fenetre").addEventListener("click", async () => {
+  try {
+    await invoke("navigateur_fenetre", { visible: !fenetreVisible });
+    fenetreVisible = !fenetreVisible;
+    $("nav-fenetre").textContent = fenetreVisible ? "Cacher la fenêtre" : "Fenêtre";
+  } catch (e) { bulle("erreur", String(e)); }
+});
+
+listen("navigateur", ({ payload: ev }) => {
+  switch (ev.type) {
+    case "demarrage":
+      $("panneau-nav").hidden = false;
+      $("nav-vide").textContent = "Démarrage de Brave…";
+      $("nav-vide").hidden = false;
+      break;
+    case "image":
+      navTaille = { largeur: ev.largeur || 1280, hauteur: ev.hauteur || 900 };
+      $("nav-image").src = "data:image/jpeg;base64," + ev.jpeg_base64;
+      $("nav-vide").hidden = true;
+      break;
+    case "page":
+      if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
+      break;
+    case "controle":
+      $("nav-controle").textContent = ev.embryon ? "Embryon a la main" : "Tu as la main";
+      $("nav-controle").classList.toggle("toi", !ev.embryon);
+      break;
+    case "ferme":
+      $("nav-image").removeAttribute("src");
+      $("nav-vide").textContent = "Navigateur fermé. Il se rouvrira à la prochaine recherche.";
+      $("nav-vide").hidden = false;
+      break;
+  }
+});
+
+// Jérémie reprend la main : souris et clavier relayés à la page.
+function coord(e) {
+  const r = $("nav-image").getBoundingClientRect();
+  return {
+    x: ((e.clientX - r.left) / r.width) * navTaille.largeur,
+    y: ((e.clientY - r.top) / r.height) * navTaille.hauteur,
+  };
+}
+const BOUTONS = ["left", "middle", "right"];
+function souris(kind, e, extra = {}) {
+  const { x, y } = coord(e);
+  invoke("navigateur_entree", { input: { type: "souris", kind, x, y, ...extra } }).catch(() => {});
+}
+const img = $("nav-image");
+img.addEventListener("mousedown", (e) => { e.preventDefault(); $("nav-vue").focus(); souris("mousePressed", e, { bouton: BOUTONS[e.button], clics: e.detail || 1 }); });
+img.addEventListener("mouseup", (e) => souris("mouseReleased", e, { bouton: BOUTONS[e.button], clics: e.detail || 1 }));
+let dernierMouvement = 0;
+img.addEventListener("mousemove", (e) => {
+  const t = performance.now();
+  if (t - dernierMouvement < 50) return;
+  dernierMouvement = t;
+  souris("mouseMoved", e);
+});
+img.addEventListener("wheel", (e) => { e.preventDefault(); souris("mouseWheel", e, { dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+img.addEventListener("contextmenu", (e) => e.preventDefault());
+function modificateurs(e) {
+  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+}
+$("nav-vue").addEventListener("keydown", (e) => {
+  e.preventDefault();
+  const texte = e.key.length === 1 && !e.ctrlKey && !e.altKey ? e.key : (e.key === "Enter" ? "\r" : null);
+  invoke("navigateur_entree", { input: { type: "touche", kind: texte ? "keyDown" : "rawKeyDown", key: e.key, code: e.code, texte, modifiers: modificateurs(e) } }).catch(() => {});
+});
+$("nav-vue").addEventListener("keyup", (e) => {
+  e.preventDefault();
+  invoke("navigateur_entree", { input: { type: "touche", kind: "keyUp", key: e.key, code: e.code, modifiers: modificateurs(e) } }).catch(() => {});
+});
+$("nav-vue").addEventListener("paste", (e) => {
+  const t = e.clipboardData.getData("text");
+  if (t) invoke("navigateur_entree", { input: { type: "texte", texte: t } });
 });
