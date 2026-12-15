@@ -1,0 +1,7 @@
+/target
+*.gguf
+/embryon.toml
+*.log
+.vscode/
+.idea/
+__pycache__/
