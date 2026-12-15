@@ -213,6 +213,10 @@ impl<'e> Model<'e> {
         (self.model.size(), self.model.n_params())
     }
 
+    pub(crate) fn backend(&self) -> &LlamaBackend {
+        &self.engine.backend
+    }
+
     pub(crate) fn new_context(&self, opts: &SessionOptions) -> Result<LlamaContext<'_>> {
         self.model
             .new_context(&self.engine.backend, opts.to_params())

@@ -6,7 +6,7 @@ Tout passe par **Vulkan** : pas besoin de ROCm.
 ## En bref (2 doubles-clics)
 
 1. **`INSTALLER.cmd`**
-   - installe avec `winget` : Git, CMake, Ninja, LLVM, Rust, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
+   - installe avec `winget` : Git, CMake, Ninja, LLVM, Rust, Strawberry Perl, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
    - compile **QVAC Fabric** (llama.cpp + entraînement LoRA) en Vulkan dans `%LOCALAPPDATA%\Embryon\outils` ;
    - télécharge les modèles dans `%LOCALAPPDATA%\Embryon\modeles` :
      | Rôle | Fichier | Taille |
@@ -14,6 +14,7 @@ Tout passe par **Vulkan** : pas besoin de ROCm.
      | cœur | `gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf` | 12,9 Go |
      | réflexe | `gemma-4-E4B-it-Q8_0.gguf` | 8,2 Go |
      | test LoRA | `gemma-4-E2B-it-Q8_0.gguf` | ~5 Go |
+     | mémoire (embeddings) | `bge-m3-Q8_0.gguf` | 0,6 Go |
    - compile Embryon (`target\release\embryon.exe`) et lance `embryon info`.
 
    Windows peut demander d'autoriser des installations (fenêtres administrateur) : accepte-les.
@@ -29,6 +30,11 @@ Tout passe par **Vulkan** : pas besoin de ROCm.
 Ensuite, pour discuter : ouvre un terminal dans le dossier du dépôt et tape
 `target\release\embryon.exe chat` (ou `chat --reflex` pour le petit modèle).
 
+**Premier lancement de `chat`** : Embryon crée son coffre chiffré. Tu choisis un mot de passe, puis
+elle affiche un **code de secours** (25 caractères) : note-le sur papier, il ne sera plus affiché.
+Ensuite, à chaque lancement, elle demande le mot de passe. En quittant (`/quitter`), elle relit la
+conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souvenirs` ou `embryon memoire`.
+
 ## Où sont les fichiers
 
 | Quoi | Où |
@@ -38,6 +44,7 @@ Ensuite, pour discuter : ouvre un terminal dans le dossier du dépôt et tape
 | Experts LoRA et rapports de test | `%LOCALAPPDATA%\Embryon\experts\tests` |
 | Mesures de vitesse | `%LOCALAPPDATA%\Embryon\mesures` |
 | Résumés de `TESTER.cmd` | `%LOCALAPPDATA%\Embryon\resultats` |
+| Coffre chiffré (mémoire, charte) | `%LOCALAPPDATA%\Embryon\coffre` |
 | Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
 
 Pour tout mettre ailleurs (autre disque), définis la variable d'environnement `EMBRYON_HOME`
@@ -51,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\installer.ps1 -Etapes e
 powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes bench
 ```
 
-Étapes : `prerequis`, `fabric`, `modeles`, `embryon`, `verif`. Modèles : `lora`, `reflexe`, `coeur`, `tous`.
+Étapes : `prerequis`, `fabric`, `modeles`, `embryon`, `verif`. Modèles : `lora`, `reflexe`, `coeur`, `memoire`, `tous`.
 
 ## Dépannage
 
@@ -63,10 +70,13 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes benc
 | « VRAM insuffisante » sur le cœur | Dans `embryon.toml`, baisse `[core] n_ctx` (4096) ou mets `moe_on_cpu = true`. |
 | `lora-test` : ÉCHEC | `target\release\embryon.exe lora-test --epochs 6`, puis envoie le rapport `.md` et le `.log`. |
 | `lora-test` : erreur de mémoire | `target\release\embryon.exe lora-test --ctx 256`. |
+| Erreur `openssl-src` / `perl` à la compilation | Relance `INSTALLER.cmd` (étape prérequis : Strawberry Perl). |
+| Mot de passe du coffre oublié | `target\release\embryon.exe coffre --secours` avec le code de secours. |
 
 ## Compiler à la main (développeurs)
 
-Prérequis : Rust (MSVC), Visual Studio 2022 Build Tools (C++), CMake, LLVM (`LIBCLANG_PATH`), Vulkan SDK (`VULKAN_SDK`).
+Prérequis : Rust (MSVC), Visual Studio 2022 Build Tools (C++), CMake, LLVM (`LIBCLANG_PATH`), Vulkan SDK (`VULKAN_SDK`),
+Strawberry Perl (`OPENSSL_SRC_PERL`).
 
 ```powershell
 cargo build --release              # Vulkan activé par défaut

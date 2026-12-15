@@ -1,11 +1,13 @@
 //! Noyau commun d'Embryon.
 //!
-//! Phase 1 : configuration et emplacements des données. Le coffre chiffré,
-//! la mémoire et la charte arrivent en phase 2.
+//! Configuration, emplacements des données et charte par défaut.
 
 pub mod config;
 
-pub use config::{Config, ModelSpec};
+pub use config::{Config, MemoryConfig, ModelSpec};
+
+/// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).
+pub const DEFAULT_CHARTER: &str = include_str!("../../../config/charte.md");
 
 /// Nom affiché de l'IA.
 pub const NAME: &str = "Embryon";

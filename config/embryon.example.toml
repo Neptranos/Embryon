@@ -29,3 +29,9 @@ n_ctx = 8192
 base_model = "gemma-4-E2B-it-Q8_0.gguf"
 # fabric_bin_dir = 'C:\Users\toi\AppData\Local\Embryon\outils\qvac-fabric\bin'
 # adapters_dir = 'C:\Users\toi\AppData\Local\Embryon\experts'
+
+# Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
+[memory]
+embedding_model = "bge-m3-Q8_0.gguf"
+recall = 6           # souvenirs rappelés à chaque message
+max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet

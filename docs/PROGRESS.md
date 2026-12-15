@@ -5,7 +5,7 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 
 ## État actuel
 
-- **Phase en cours** : 1 — Fondations.
+- **Phase en cours** : 1 (fondations, validation CI) et 2 (MVP texte + image + mémoire) en parallèle.
 - **Branche de travail** : `claude/project-thread-8vxk9i` (PR vers `main`).
 - **Jérémie n'a pas accès à son PC pour l'instant** : tout ce qui peut l'être est validé en CI
   (GitHub Actions Windows + Vulkan logiciel Lavapipe). Les mesures réelles sur la RX 6900 XT
@@ -29,11 +29,26 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust, avec une vitesse mesurée
 (sur la carte de Jérémie).
 
+## Phase 2 — MVP texte + image + mémoire
+
+| Élément | État |
+|---|---|
+| Coffre chiffré : clé maîtresse enveloppée par mot de passe (Argon2id + XChaCha20-Poly1305) et code de secours (`crates/embryon-memory/src/vault.rs`) | fait, testé |
+| Mémoire SQLCipher : conversations, souvenirs, FTS5 sans accents, index vectoriel sqlite-vec (`store.rs`) | fait, testé (Linux) |
+| Embeddings bge-m3 via llama.cpp (`crates/embryon-llm/src/embed.rs`) | fait, non testé avec le vrai modèle |
+| Rappel des souvenirs à chaque message + extraction en fin de discussion (`apps/embryon/src/souvenirs.rs`) | fait |
+| Charte modifiable (`config/charte.md`, `embryon charte`) | fait |
+| Commandes `embryon memoire`, `embryon coffre` | fait |
+| Lecture d'images (mtmd + mmproj Gemma 4) | à faire |
+| Lecture de documents (PDF, texte) → base RAG | à faire |
+| Interface Tauri | à faire |
+
 ## Prochaine étape exacte
 
-1. Faire passer la CI de la PR (jobs `rust-linux`, `windows`), puis le job `lora-gemma4`.
-2. Commencer la phase 2 sans attendre le GPU : mémoire persistante (SQLCipher + index vectoriel),
-   coffre chiffré déverrouillé par mot de passe, charte de personnalité, interface Tauri.
+1. Vérifier la CI (`rust-linux`, `windows` : SQLCipher + OpenSSL embarqué compilés avec MSVC, `lora-gemma4`).
+2. Phase 2 : lecture d'images avec `llama-cpp-2` feature `mtmd` et le `mmproj-F16.gguf` de Gemma 4
+   (ajouter le téléchargement dans `commun.ps1`), commande `/image <chemin>` dans le chat.
+3. Puis documents (PDF/texte → morceaux + vecteurs dans le coffre), puis interface Tauri.
 
 ## Choix techniques à retenir
 
@@ -44,7 +59,13 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 - Gemma 4 E2B/E4B sont des modèles denses (pas MoE) ; le LoRA local se fait sur eux, le cœur
   26B-A4B ne tient pas en entraînement sur 16 Go.
 - Lavapipe est ignoré par défaut par llama.cpp : en CI, `GGML_VK_VISIBLE_DEVICES=0`.
+- SQLCipher compilé avec OpenSSL embarqué (`rusqlite` feature `bundled-sqlcipher-vendored-openssl`) :
+  sous Windows il faut Strawberry Perl (`OPENSSL_SRC_PERL`), installé par `INSTALLER.cmd`.
+- Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
+  garde le cache KV valide d'un tour à l'autre.
 
 ## Journal
 
 - 2026-12-15 : squelette phase 1, scripts Windows, CI.
+- 2026-12-15 : 1er essai CI LoRA : cible `llama-cli` inexistante dans QVAC Fabric → retirée.
+- 2026-12-15 : phase 2 commencée : coffre chiffré, mémoire, embeddings, charte.

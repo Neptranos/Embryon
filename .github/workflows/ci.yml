@@ -25,10 +25,6 @@ on:
         type: boolean
         default: true
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   # Dossier des données d'Embryon sur les machines Windows de CI.
@@ -40,6 +36,10 @@ env:
 jobs:
   rust-linux:
     runs-on: ubuntu-latest
+    # Un nouveau commit annule la vérification précédente (mais jamais le long test LoRA).
+    concurrency:
+      group: linux-${{ github.ref }}
+      cancel-in-progress: true
     env:
       EMBRYON_HOME: /tmp/embryon-home
     steps:
@@ -55,6 +55,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    concurrency:
+      group: windows-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -71,9 +74,11 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes embryon
-      - name: Tests (build Vulkan)
+      - name: Tests (build Vulkan ; mémoire chiffrée SQLCipher + sqlite-vec compilée avec MSVC)
         shell: pwsh
-        run: cargo test --workspace --release
+        run: |
+          foreach ($p in 'C:\Strawberry\perl\bin\perl.exe') { if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p } }
+          cargo test --workspace --release
       - name: embryon info (doit voir un périphérique Vulkan)
         shell: pwsh
         run: |

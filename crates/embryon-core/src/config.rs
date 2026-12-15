@@ -63,6 +63,28 @@ impl Default for TrainingConfig {
     }
 }
 
+/// Réglages de la mémoire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MemoryConfig {
+    /// Modèle d'embeddings (recherche par le sens).
+    pub embedding_model: PathBuf,
+    /// Nombre de souvenirs rappelés à chaque message.
+    pub recall: usize,
+    /// Distance cosinus maximale pour qu'un souvenir soit jugé pertinent (0 = identique, 2 = opposé).
+    pub max_distance: f64,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            embedding_model: PathBuf::from("bge-m3-Q8_0.gguf"),
+            recall: 6,
+            max_distance: 0.6,
+        }
+    }
+}
+
 /// Configuration complète.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -77,7 +99,9 @@ pub struct Config {
     pub reflex: ModelSpec,
     /// Entraînement des experts.
     pub training: TrainingConfig,
-    /// Invite système (remplacée par la charte en phase 2).
+    /// Mémoire.
+    pub memory: MemoryConfig,
+    /// Invite système utilisée sans coffre (`--sans-memoire`) ; avec le coffre, c'est la charte.
     pub system_prompt: String,
 }
 
@@ -97,6 +121,7 @@ impl Default for Config {
                 ..ModelSpec::default()
             },
             training: TrainingConfig::default(),
+            memory: MemoryConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
             home,
         }
@@ -170,6 +195,11 @@ impl Config {
         } else {
             self.models_dir.join(file)
         }
+    }
+
+    /// Dossier du coffre chiffré (mémoire, charte, experts personnels).
+    pub fn vault_dir(&self) -> PathBuf {
+        self.home.join("coffre")
     }
 
     /// Chemin complet de l'exécutable d'entraînement LoRA.

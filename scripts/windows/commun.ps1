@@ -20,6 +20,16 @@ $ModelesConnus = @{
     'lora'    = @{ Depot = 'unsloth/gemma-4-E2B-it-GGUF';     Fichier = '*E2B-it-Q8_0.gguf';            Nom = 'gemma-4-E2B-it-Q8_0.gguf' }
     'reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = '*E4B-it-Q8_0.gguf';            Nom = 'gemma-4-E4B-it-Q8_0.gguf' }
     'coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = '*26B-A4B-it-UD-Q3_K_XL.gguf'; Nom = 'gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf' }
+    'memoire' = @{ Depot = 'gpustack/bge-m3-gguf';            Fichier = '*Q8_0.gguf';                  Nom = 'bge-m3-Q8_0.gguf' }
+}
+
+# SQLCipher (mémoire chiffrée) embarque OpenSSL, dont la compilation demande Strawberry Perl
+# (le Perl fourni avec Git ne suffit pas).
+function Use-StrawberryPerl {
+    foreach ($p in @('C:\Strawberry\perl\bin\perl.exe', (Join-Path $env:ProgramFiles 'Strawberry\perl\bin\perl.exe'))) {
+        if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p; return $true }
+    }
+    return $false
 }
 
 function Write-Titre([string] $t) { Write-Host ''; Write-Host "=== $t ===" -ForegroundColor Cyan }

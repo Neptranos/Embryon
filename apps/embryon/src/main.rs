@@ -2,16 +2,22 @@
 //!
 //! ```text
 //! embryon info                 état de l'installation (GPU, modèles, outils)
-//! embryon chat                 discuter avec le cœur Gemma 4 26B-A4B
+//! embryon chat                 discuter avec le cœur Gemma 4 26B-A4B (avec mémoire)
 //! embryon chat --reflex        discuter avec le modèle réflexe Gemma 4 E4B
+//! embryon memoire              voir, chercher, oublier des souvenirs ; relire les conversations
+//! embryon charte               voir ou modifier la charte de personnalité
+//! embryon coffre               changer le mot de passe (ou --secours)
 //! embryon bench                mesurer la vitesse des modèles
 //! embryon lora-test            test prioritaire : entraînement LoRA en Vulkan
 //! ```
 
 mod bench;
 mod chat;
+mod coffre;
 mod info;
 mod lora_test;
+mod memoire;
+mod souvenirs;
 
 use std::path::PathBuf;
 
@@ -44,6 +50,12 @@ enum Command {
     Bench(bench::Args),
     /// Entraîne un petit expert LoRA en Vulkan et vérifie qu'il change les réponses.
     LoraTest(lora_test::Args),
+    /// Consulte et gère la mémoire (souvenirs).
+    Memoire(memoire::Args),
+    /// Affiche ou modifie la charte de personnalité.
+    Charte(memoire::CharteArgs),
+    /// Change le mot de passe du coffre (ou le réinitialise avec le code de secours).
+    Coffre(coffre::Args),
 }
 
 fn main() -> Result<()> {
@@ -65,6 +77,9 @@ fn main() -> Result<()> {
         Command::Chat(args) => chat::run(&config, args, cli.verbose),
         Command::Bench(args) => bench::run(&config, args, cli.verbose),
         Command::LoraTest(args) => lora_test::run(&config, args, cli.verbose),
+        Command::Memoire(args) => memoire::run(&config, args, cli.verbose),
+        Command::Charte(args) => memoire::charte(&config, args),
+        Command::Coffre(args) => coffre::run(&config, args),
     }
 }
 

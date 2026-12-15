@@ -11,7 +11,7 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
 ## Démarrer (Windows 11)
 
 1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le, par exemple dans `C:\Embryon`.
-2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~26 Go). Compte 1 h environ.
+2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~27 Go). Compte 1 h environ.
 3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
 
 Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
@@ -20,19 +20,26 @@ Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLA
 
 ```text
 embryon info                 état de l'installation (GPU, modèles, outils)
-embryon chat                 discuter avec le cœur Gemma 4 26B-A4B
+embryon chat                 discuter avec le cœur Gemma 4 26B-A4B, avec mémoire persistante
 embryon chat --reflex        discuter avec le modèle réflexe Gemma 4 E4B
 embryon chat --lora X.gguf   discuter avec un expert LoRA activé
 embryon bench                mesurer la vitesse des modèles sur la carte
 embryon lora-test            entraîner un petit expert LoRA en Vulkan et vérifier qu'il marche
+embryon memoire              voir / chercher / oublier des souvenirs ; --relire extrait ceux des conversations
+embryon charte               voir ou modifier la charte de personnalité (--modifier fichier.md)
+embryon coffre               changer le mot de passe du coffre (--secours si oublié)
 ```
+
+Dans `embryon chat` : `/souvenirs [mots]`, `/retiens <texte>`, `/oublie <n°>`, `/reset`, `/quitter`.
+Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code de secours** à noter.
 
 ## Organisation
 
 | Dossier | Langage | Rôle |
 |---|---|---|
-| `crates/embryon-core` | Rust | configuration, chemins (plus tard : mémoire, coffre chiffré, charte) |
-| `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4, mesures, LoRA |
+| `crates/embryon-core` | Rust | configuration, chemins, charte par défaut (`config/charte.md`) |
+| `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4, mesures, LoRA, embeddings |
+| `crates/embryon-memory` | Rust → C | coffre chiffré (Argon2id + XChaCha20-Poly1305), mémoire SQLCipher, recherche plein texte et vectorielle (sqlite-vec) |
 | `apps/embryon` | Rust | l'exécutable `embryon` (ligne de commande en phase 1, interface Tauri en phase 2) |
 | `scripts/windows` | PowerShell | installation en un clic, tests |
 | `data/lora-test` | JSONL | jeu de données du test LoRA (généré par `tools/generer_lora_test.py`) |

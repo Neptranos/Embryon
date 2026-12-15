@@ -5,8 +5,10 @@
 //! vitesse et application d'un adaptateur LoRA (« expert »).
 
 mod chat;
+mod embed;
 mod engine;
 mod utf8;
 
 pub use chat::{ChatSession, GenStats, Role, Turn};
+pub use embed::Embedder;
 pub use engine::{BenchResult, DeviceInfo, Engine, LoadOptions, Model, SessionOptions};

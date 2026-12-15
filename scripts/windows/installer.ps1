@@ -14,7 +14,8 @@
     Étapes à exécuter, séparées par des virgules. Par défaut : toutes.
 
 .PARAMETER Modeles
-    Modèles à télécharger : lora (E2B, ~5 Go), reflexe (E4B, ~8 Go), coeur (26B-A4B, ~13 Go), ou tous.
+    Modèles à télécharger : lora (E2B, ~5 Go), reflexe (E4B, ~8 Go), coeur (26B-A4B, ~13 Go),
+    memoire (bge-m3, ~0,6 Go), ou tous.
 
 .EXAMPLE
     Double-clic sur INSTALLER.cmd à la racine du dépôt (recommandé).
@@ -36,7 +37,7 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest est 10x plus lent
 # Les virgules passées depuis cmd.exe arrivent parfois en une seule chaîne.
 $Etapes = @($Etapes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 $Modeles = @($Modeles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
-if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur') }
+if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire') }
 
 Write-Titre "Installation d'Embryon"
 Write-Host "Dépôt   : $RepoRoot"
@@ -58,6 +59,7 @@ function Install-Prerequis {
         @{ Id = 'Ninja-build.Ninja';        Test = { Test-Commande ninja } },
         @{ Id = 'LLVM.LLVM';                Test = { Test-Path (Join-Path $env:ProgramFiles 'LLVM\bin\libclang.dll') } },
         @{ Id = 'Rustlang.Rustup';          Test = { Test-Commande cargo } },
+        @{ Id = 'StrawberryPerl.StrawberryPerl'; Test = { Use-StrawberryPerl } },
         @{ Id = 'KhronosGroup.VulkanSDK';   Test = { [bool](Get-VulkanSdk) } }
     )
     foreach ($p in $paquets) {
@@ -153,7 +155,7 @@ function Install-Modeles {
     Write-Titre '3/5 Modèles Gemma 4'
     New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
     foreach ($nom in $Modeles) {
-        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : lora, reflexe, coeur, tous)" }
+        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : lora, reflexe, coeur, memoire, tous)" }
         $m = $ModelesConnus[$nom]
         Get-ModeleHf -Depot $m.Depot -Fichier $m.Fichier -Nom $m.Nom -Destination $ModelsDir | Out-Null
     }
@@ -166,6 +168,7 @@ function Install-Embryon {
     Write-Titre '4/5 Compilation d''Embryon (Vulkan)'
     Assert-VulkanSdk
     Enter-VsDevShell
+    if (-not (Use-StrawberryPerl)) { throw 'Strawberry Perl introuvable (nécessaire à la mémoire chiffrée) : lance d''abord l''étape « prerequis ».' }
     Push-Location $RepoRoot
     try {
         cargo build --release

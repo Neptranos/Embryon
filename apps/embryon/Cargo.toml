@@ -22,3 +22,5 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
+embryon-memory.workspace = true
+rpassword.workspace = true
