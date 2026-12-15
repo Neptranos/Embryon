@@ -44,6 +44,27 @@ vitesse tournent sur ta RX 6900 XT, et les résultats arrivent dans GitHub. Rien
 - Pendant un test, la carte graphique est occupée (quelques minutes à ~1 h).
 - Pour le retirer : `RUNNER-GPU.cmd -Desinstaller`.
 
+### Sécurité (le dépôt est public)
+
+Personne d'autre que toi ne peut faire exécuter du code sur ton PC. Il y a trois verrous :
+
+1. **Garde locale** (installée par `RUNNER-GPU.cmd`, `C:\actions-runner-embryon\garde-embryon.ps1`) :
+   avant chaque job, le runner vérifie qu'il s'agit d'un envoi (`push`) ou d'un lancement manuel,
+   fait par toi, sur `Neptranos/Embryon`. Tout le reste (PR d'un fork, autre auteur) est refusé
+   avant la première commande, même si quelqu'un modifie les workflows dans sa PR.
+2. **Workflows** : ils ne réagissent qu'aux `push` et lancements manuels (aucun `pull_request` ni
+   `pull_request_target`), le job GPU exige `github.actor == propriétaire`, et le jeton des jobs
+   est en lecture seule (`permissions: contents: read`).
+3. **Réglages GitHub**, posés par `RUNNER-GPU.cmd` via GitHub CLI. Si le script affiche « ! Règle à
+   cocher à la main », va dans **Settings → Actions → General** du dépôt et :
+   - « Approval for running fork pull request workflows from contributors » :
+     coche **Require approval for all external contributors** ;
+   - « Workflow permissions » : coche **Read repository contents and packages permissions**
+     et décoche **Allow GitHub Actions to create and approve pull requests**.
+
+Un compte GitHub personnel n'a pas de « runner groups » (réservés aux organisations) : le runner
+est enregistré sur ce seul dépôt, ce qui revient au même.
+
 **Premier lancement de `chat`** : Embryon crée son coffre chiffré. Tu choisis un mot de passe, puis
 elle affiche un **code de secours** (25 caractères) : note-le sur papier, il ne sera plus affiché.
 Ensuite, à chaque lancement, elle demande le mot de passe. En quittant (`/quitter`), elle relit la

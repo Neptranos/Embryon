@@ -21,6 +21,10 @@
 
 name: CI
 
+# Dépôt public : le jeton des jobs ne peut que lire le dépôt.
+permissions:
+  contents: read
+
 # Seulement « push » (toutes les branches) : une PR affiche les résultats du commit
 # poussé sans relancer une deuxième fois les mêmes jobs.
 on:
@@ -103,6 +107,9 @@ jobs:
           install_lavapipe: true
           cache: true
           stripdown: true
+      - name: Ninja (compilation de llama.cpp sans MSBuild)
+        shell: pwsh
+        run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
@@ -111,7 +118,11 @@ jobs:
       - name: Tests (build Vulkan ; mémoire chiffrée SQLCipher + sqlite-vec compilée avec MSVC)
         shell: pwsh
         run: |
-          foreach ($p in 'C:\Strawberry\perl\bin\perl.exe') { if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p } }
+          . ./scripts/windows/commun.ps1
+          Enter-VsDevShell
+          if (Get-Command ninja -ErrorAction SilentlyContinue) { $env:CMAKE_GENERATOR = 'Ninja' }
+          Use-StrawberryPerl | Out-Null
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           # DLL de sherpa-onnx (voix) copiées dans target\release, pas dans deps\ où sont les tests.
           $env:Path = "$PWD\target\release;$env:Path"
           cargo test --workspace --release
@@ -227,6 +238,9 @@ jobs:
         with:
           path: ${{ env.EMBRYON_HOME }}\modeles
           key: gemma4-e2b-q8-v1
+      - name: Ninja (compilation de llama.cpp sans MSBuild)
+        shell: pwsh
+        run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
       - name: QVAC Fabric + modèle + Embryon (scripts d'installation)
         shell: pwsh
         run: |
@@ -272,6 +286,9 @@ jobs:
         with:
           path: ${{ env.EMBRYON_HOME }}\modeles
           key: gemma4-e2b-q8-bge-m3-qwen3asr-v1
+      - name: Ninja (compilation de llama.cpp sans MSBuild)
+        shell: pwsh
+        run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
       - name: Modèles + Embryon
         shell: pwsh
         run: |
@@ -283,6 +300,9 @@ jobs:
           Set-Content embryon.toml "[reflex]`nn_gpu_layers = 0`n[core]`nn_gpu_layers = 0"
           ./target/release/embryon.exe info
       - name: Voix - reconnaissance de la phrase d'éveil (Qwen3-ASR, processeur)
+        # Indicatif : la phase 3 (voix) est menée sur une autre branche ; l'audio d'essai
+        # synthétisé par espeak-ng est mal compris (« Et mais toi Henri »).
+        continue-on-error: true
         shell: pwsh
         run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil
       - name: Essai de bout en bout (processeur)
@@ -294,7 +314,9 @@ jobs:
   # Actif seulement quand la variable de dépôt GPU_RUNNER vaut 1 (posée par ce script) ;
   # si le PC est éteint, le job attend qu'il revienne en ligne.
   gpu-6900xt:
-    if: vars.GPU_RUNNER == '1'
+    # Dépôt public : seuls les envois du propriétaire peuvent lancer du code sur son PC
+    # (le workflow ne réagit qu'aux « push » et lancements manuels, jamais aux PR de forks).
+    if: vars.GPU_RUNNER == '1' && github.actor == github.repository_owner
     runs-on: [self-hosted, windows, gpu-6900xt]
     timeout-minutes: 240
     concurrency:

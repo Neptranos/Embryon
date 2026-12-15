@@ -268,7 +268,8 @@ listen("embryon", ({ payload: ev }) => {
       break;
     case "token":
       if (enCours) {
-        enCours.dataset.brut += ev.text;
+        // Morceau vide : ce qui a été affiché n'était qu'une réflexion du modèle, on l'efface.
+        enCours.dataset.brut = ev.text === "" ? "" : enCours.dataset.brut + ev.text;
         formater(enCours, enCours.dataset.brut);
         $("fil").scrollTop = $("fil").scrollHeight;
       }

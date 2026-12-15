@@ -162,6 +162,16 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
             }
             Msg::Agent(Event::Token { text }) => {
                 if answers.front() == Some(&true) {
+                    if text.is_empty() {
+                        // Morceau vide : ce qui précède était une réflexion du modèle,
+                        // pas la réponse. On se tait et on reprend à zéro.
+                        if begun {
+                            session.stop_speaking();
+                            session.begin_answer();
+                            print!("\n[réflexion écartée]\nEmbryon : ");
+                        }
+                        continue;
+                    }
                     if !begun {
                         session.begin_answer();
                         print!("Embryon : ");

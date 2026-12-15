@@ -156,6 +156,9 @@ impl Agent {
                 Event::Progress { message } | Event::Info { message } => {
                     println!("  … {message}")
                 }
+                Event::Token { text } if text.is_empty() => {
+                    println!("\n  (réflexion du modèle effacée, la réponse suit)");
+                }
                 Event::Token { text } => {
                     // Réponse affichée au fil de l'eau : utile pour diagnostiquer une lenteur.
                     print!("{text}");
