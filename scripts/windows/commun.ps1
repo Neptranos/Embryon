@@ -26,6 +26,12 @@ $ModelesConnus = @{
     # Projecteurs d'images (lecture de photos et de documents scannés).
     'vision-coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-26B-A4B-it-F16.gguf' }
     'vision-reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-E4B-it-F16.gguf' }
+    # Voix : reconnaissance vocale Qwen3-ASR (0,6 Md, ~1 Go en tout).
+    'voix'        = @{ Depot = 'ggml-org/Qwen3-ASR-0.6B-GGUF'; Fichier = 'Qwen3-ASR-0.6B-Q8_0.gguf';        Nom = 'Qwen3-ASR-0.6B-Q8_0.gguf' }
+    'voix-mmproj' = @{ Depot = 'ggml-org/Qwen3-ASR-0.6B-GGUF'; Fichier = 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf'; Nom = 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf' }
+    # Variante plus précise (1,7 Md, ~2,5 Go) : à activer dans embryon.toml, section [voice].
+    'voix-precise'        = @{ Depot = 'ggml-org/Qwen3-ASR-1.7B-GGUF'; Fichier = 'Qwen3-ASR-1.7B-Q8_0.gguf';        Nom = 'Qwen3-ASR-1.7B-Q8_0.gguf' }
+    'voix-precise-mmproj' = @{ Depot = 'ggml-org/Qwen3-ASR-1.7B-GGUF'; Fichier = 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf'; Nom = 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf' }
 }
 
 # SQLCipher (mémoire chiffrée) embarque OpenSSL, dont la compilation demande Strawberry Perl

@@ -9,8 +9,9 @@
 #                  étrangère, annulation d'écho, interruption) sans micro.
 # - lora-gemma4  : test prioritaire de la phase 1 sans la carte de Jérémie :
 #                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
-#                  1) test de fumée : entraînement LoRA court sur Vulkan (Lavapipe) ;
-#                  2) test complet : entraînement + vérification des réponses (processeur).
+#                  (l'entraînement sur Lavapipe, des heures pour 8 exemples, a été retiré :
+#                  le Vulkan réel est vérifié par le job gpu-6900xt) ;
+#                  test complet : entraînement + vérification des réponses (processeur).
 #                  Long (1 à 3 h) : lancé seulement si le message de commit contient [lora],
 #                  ou à la main (onglet Actions → CI → Run workflow).
 # - essai-agent  : phase 2 de bout en bout sur processeur (bge-m3 + Gemma 4 E2B) :
@@ -204,13 +205,16 @@ jobs:
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           $env:OPENSSL_SRC_PERL = 'C:\Strawberry\perl\bin\perl.exe'
           cargo build --release -p embryon-voix --no-default-features
+          # DLL de sherpa-onnx à côté de l'exécutable : sinon Windows prend l'onnxruntime.dll
+          # de System32 (plus ancien), cherché avant le PATH. Le cache Rust peut les avoir retirées.
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" target\release\ -Force
       - name: Tests unitaires de la voix
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           $env:OPENSSL_SRC_PERL = 'C:\Strawberry\perl\bin\perl.exe'
           $env:Path = "$PWD\target\release;$env:Path"
-          cargo test --release -p embryon-voice -p embryon-voix --no-default-features
+          cargo test --release -p embryon-voice -p embryon-voix --no-default-features --features embryon-voice/moteurs,embryon-voice/audio
       - name: Modèles vocaux
         shell: pwsh
         run: ./target/release/embryon-voix.exe installer
@@ -252,11 +256,10 @@ jobs:
           "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
           # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
           "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
-      - name: Vulkan SDK + Lavapipe
+      - name: Vulkan SDK (compilation seulement, le test tourne sur le processeur)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
           install_runtime: true
-          install_lavapipe: true
           cache: true
           stripdown: true
       - name: Cache QVAC Fabric compilé
@@ -274,11 +277,7 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora
-      - name: 1) Test de fumée LoRA sur Vulkan (Lavapipe)
-        shell: pwsh
-        run: |
-          ./target/release/embryon.exe lora-test --dataset data/lora-test/fumee.jsonl --epochs 1 --sans-verif --ngl 999
-      - name: 2) Test LoRA complet (processeur) avec vérification des réponses
+      - name: Test LoRA complet (processeur) avec vérification des réponses
         shell: pwsh
         run: |
           ./target/release/embryon.exe lora-test --ngl 0
@@ -317,13 +316,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.EMBRYON_HOME }}\modeles
-          key: gemma4-e2b-q8-bge-m3-v1
+          key: gemma4-e2b-q8-bge-m3-qwen3asr-v1
       - name: Modèles + Embryon
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
-          ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire
+          ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire,voix,voix-mmproj
+      - name: Forcer le processeur (pas de carte graphique sur ce runner)
+        shell: pwsh
+        run: |
+          Set-Content embryon.toml "[reflex]`nn_gpu_layers = 0`n[core]`nn_gpu_layers = 0"
+          ./target/release/embryon.exe info
+      - name: Voix - reconnaissance de la phrase d'éveil (Qwen3-ASR, processeur)
+        shell: pwsh
+        run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil
       - name: Essai de bout en bout (processeur)
+        if: always()
         shell: pwsh
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
 
@@ -348,13 +356,17 @@ jobs:
         shell: powershell
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
-          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur
+          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur,voix,voix-mmproj
       - name: Matériel vu par Embryon
         shell: powershell
         run: ./target/release/embryon.exe info
       - name: Test LoRA Gemma 4 sur le GPU (Vulkan)
         shell: powershell
         run: ./target/release/embryon.exe lora-test --ngl 999
+      - name: Voix - phrase d'éveil (Qwen3-ASR)
+        if: always()
+        shell: powershell
+        run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil
       - name: Essai de bout en bout (mémoire, image, agent) sur le réflexe
         if: always()
         shell: powershell

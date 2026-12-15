@@ -138,6 +138,37 @@ impl Default for PerceptionConfig {
     }
 }
 
+/// Réglages de la voix (phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Modèle de reconnaissance vocale (Qwen3-ASR, via llama.cpp).
+    pub asr_model: PathBuf,
+    /// Son projecteur audio.
+    pub asr_mmproj: PathBuf,
+    /// Langue imposée à la transcription (nom anglais : « French »), vide = détection automatique.
+    pub language: String,
+    /// Phrase d'éveil.
+    pub wake_phrase: String,
+    /// Seuil de ressemblance (0 à 1) entre ce qui est entendu et la phrase d'éveil.
+    pub wake_threshold: f32,
+    /// Silence (ms) qui termine une phrase.
+    pub end_silence_ms: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            asr_model: PathBuf::from("Qwen3-ASR-0.6B-Q8_0.gguf"),
+            asr_mmproj: PathBuf::from("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"),
+            language: "French".into(),
+            wake_phrase: "Réveille-toi Embryon".into(),
+            wake_threshold: 0.75,
+            end_silence_ms: 800,
+        }
+    }
+}
+
 /// Configuration complète.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -154,6 +185,8 @@ pub struct Config {
     pub training: TrainingConfig,
     /// Mémoire.
     pub memory: MemoryConfig,
+    /// Voix.
+    pub voice: VoiceConfig,
     /// Invite système utilisée sans coffre (`--sans-memoire`) ; avec le coffre, c'est la charte.
     pub system_prompt: String,
     /// Navigateur.
@@ -183,6 +216,7 @@ impl Default for Config {
             },
             training: TrainingConfig::default(),
             memory: MemoryConfig::default(),
+            voice: VoiceConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
             navigateur: BrowserConfig {
                 profile_dir: home.join("navigateur").join("profil"),

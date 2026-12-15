@@ -7,24 +7,29 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["audio"]
-# Micro et haut-parleurs (cpal : WASAPI sous Windows, ALSA sous Linux).
+default = ["moteurs", "audio"]
+# Moteurs vocaux hors ligne : sherpa-onnx (écoute, synthèse, empreinte) et annulation d'écho.
+moteurs = ["dep:sherpa-onnx", "dep:sonora", "dep:serde", "dep:serde_json", "dep:toml", "dep:embryon-core"]
+# Micro et haut-parleurs (cpal : WASAPI sous Windows, ALSA sous Linux, qui demande libasound2-dev).
 audio = ["dep:cpal"]
+# Capture du micro seule (utilisée par « embryon ecoute »).
+micro = ["dep:cpal"]
 
 [dependencies]
 anyhow.workspace = true
 tracing.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-toml.workspace = true
-embryon-core.workspace = true
+unicode-normalization = "0.1"
 cpal = { version = "0.18", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+embryon-core = { workspace = true, optional = true }
 # Annulation d'écho (port Rust pur de WebRTC AEC3) : le micro n'entend plus Embryon.
-sonora = "0.3"
+sonora = { version = "0.3", optional = true }
 
 # sherpa-onnx (ONNX Runtime) : bibliothèques précompilées téléchargées à la compilation,
 # prises en bibliothèques partagées (DLL copiées à côté de l'exécutable) :
 # - sous Windows elles sont compilées en /MT, llama.cpp et Rust en /MD ;
 # - liées en statique avec llama.cpp, leurs copies de la bibliothèque C++
 #   standard (std::regex…) se mélangent et font planter le programme.
-sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"], optional = true }

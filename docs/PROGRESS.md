@@ -52,8 +52,7 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
    Lavapipe très lent) ; puis pousser un commit avec `[essai]` pour lancer `essai-agent` ; corriger si rouge.
 2. Phase 2 terminée côté code dès que `essai-agent` est vert ; mesures réelles via le job `gpu-6900xt`
    quand Jérémie aura lancé `RUNNER-GPU.cmd`.
-3. Phase 3 (voix) : mot d'éveil « Réveille-toi Embryon », reconnaissance vocale (whisper.cpp Vulkan),
-   synthèse vocale locale en français, empreinte vocale.
+3. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
 
 ## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
 
@@ -74,6 +73,25 @@ le GPU reste au cœur Gemma 4.
 | Conversation duplex avec l'agent (`embryon-voix converser`, mémoire et charte comprises) | fait, non testé avec micro réel |
 | `embryon-voix auto-test` : scénario complet sans micro (voix de synthèse) | fait ; job CI `voix-windows` |
 | Déverrouillage : **décidé par Jérémie (2026-12-15) : mot de passe au démarrage, puis la voix** (déjà le fonctionnement de `converser`) | fait |
+
+### Variante par llama.cpp (Qwen3-ASR, `embryon ecoute`), apportée par le fil des phases 1-2
+
+Constat clé (2026-12-15) : le llama.cpp embarqué par `llama-cpp-2` 0.1.161 sait **entendre** (Qwen3-ASR,
+Gemma 4 E2B/E4B audio) et **parler** (Qwen3-TTS, Pocket TTS : API expérimentale `mtmd_gen_audio_*` /
+`mtmd_helper_gen_audio_*`, déjà présente dans les liaisons). Toute la voix passe donc par le même moteur,
+une seule copie de ggml, en Vulkan. Whisper (whisper-rs) est écarté : deux copies de ggml dans le même
+exécutable entrent en conflit.
+
+| Élément | État |
+|---|---|
+| Reconnaissance vocale Qwen3-ASR 0.6B (`crates/embryon-llm/src/asr.rs`, ggml-org/Qwen3-ASR-0.6B-GGUF) | fait, à tester en CI |
+| Micro (cpal/WASAPI), rééchantillonnage, détection de parole par l'énergie (`crates/embryon-voice`) | fait, testé (signaux synthétiques) |
+| Phrase d'éveil « Réveille-toi Embryon » : transcription + ressemblance sans accents (`wake.rs`) | fait, testé |
+| `embryon ecoute [fichier] [--toujours] [--attendre-eveil]` ; `data/essai/eveil.wav` (espeak-ng) | fait |
+
+Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix complète ; Qwen3-ASR
+(GPU, même ggml que le cœur) reste une alternative à comparer sur le PC de Jérémie. Les modules légers
+`vad`, `wake`, `resample`, `micro` de cette variante vivent dans `crates/embryon-voice` (sans moteurs).
 
 **Prochaine étape exacte (voix)** :
 1. Vérifier le job CI `voix-windows` (compilation MSVC, DLL sherpa-onnx, auto-test).

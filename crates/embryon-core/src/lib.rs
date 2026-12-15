@@ -6,7 +6,7 @@ pub mod approbation;
 pub mod config;
 
 pub use approbation::{Approbations, Demande};
-pub use config::{BrowserConfig, Config, MemoryConfig, ModelSpec, PerceptionConfig};
+pub use config::{BrowserConfig, Config, MemoryConfig, ModelSpec, PerceptionConfig, VoiceConfig};
 
 /// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).
 pub const DEFAULT_CHARTER: &str = include_str!("../../../config/charte.md");

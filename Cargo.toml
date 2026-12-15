@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime", "crates/embryon-voice", "crates/embryon-browser", "crates/embryon-perception", "apps/embryon", "apps/embryon-ui", "apps/embryon-voix"]
+members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
+    "crates/embryon-voice", "crates/embryon-browser", "crates/embryon-perception",
+    "apps/embryon", "apps/embryon-ui",
+    "apps/embryon-voix"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,7 +27,9 @@ embryon-core = { path = "crates/embryon-core" }
 embryon-llm = { path = "crates/embryon-llm" }
 embryon-memory = { path = "crates/embryon-memory" }
 embryon-runtime = { path = "crates/embryon-runtime" }
-embryon-voice = { path = "crates/embryon-voice" }
+# Sans moteurs par défaut : « embryon » n'en prend que la détection de parole et la phrase d'éveil ;
+# « embryon-voix » active les moteurs (sherpa-onnx) et l'audio.
+embryon-voice = { path = "crates/embryon-voice", default-features = false }
 embryon-browser = { path = "crates/embryon-browser" }
 embryon-perception = { path = "crates/embryon-perception" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).

@@ -12,7 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 
-use crate::resample::Resampler;
+use crate::filtered::FilteredResampler as Resampler;
 use crate::tts::Speech;
 
 /// Noms des micros et sorties audio disponibles.
