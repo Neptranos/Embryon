@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime", "apps/embryon"]
+members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime", "apps/embryon", "apps/embryon-ui"]
 
 [workspace.package]
 version = "0.1.0"

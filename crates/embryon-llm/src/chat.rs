@@ -251,7 +251,7 @@ impl<'m> ChatSession<'m> {
     pub fn ask_with_images(
         &mut self,
         vision: &mut Vision,
-        images: &[&std::path::Path],
+        images: &[ImageInput<'_>],
         user: &str,
         max_tokens: usize,
         on_text: impl FnMut(&str),
@@ -259,14 +259,19 @@ impl<'m> ChatSession<'m> {
         let marker = mtmd_default_marker();
         let mut content = String::new();
         let mut bitmaps = Vec::new();
-        for path in images {
-            let p = path
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", path.display()))?;
-            bitmaps.push(
-                MtmdBitmap::from_file(&vision.ctx, p, false)
-                    .map_err(|e| anyhow::anyhow!("image illisible {} : {e}", path.display()))?,
-            );
+        for img in images {
+            let bitmap = match img {
+                ImageInput::Path(path) => {
+                    let p = path
+                        .to_str()
+                        .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", path.display()))?;
+                    MtmdBitmap::from_file(&vision.ctx, p, false)
+                        .map_err(|e| anyhow::anyhow!("image illisible {} : {e}", path.display()))?
+                }
+                ImageInput::Bytes(bytes) => MtmdBitmap::from_buffer(&vision.ctx, bytes, false)
+                    .map_err(|e| anyhow::anyhow!("image illisible : {e}"))?,
+            };
+            bitmaps.push(bitmap);
             content.push_str(marker);
             content.push('\n');
         }
@@ -361,6 +366,15 @@ impl<'m> ChatSession<'m> {
             },
         ))
     }
+}
+
+/// Une image jointe à un message : fichier, ou contenu déjà en mémoire (PNG, JPEG…).
+#[derive(Debug, Clone, Copy)]
+pub enum ImageInput<'a> {
+    /// Fichier image.
+    Path(&'a std::path::Path),
+    /// Octets d'un fichier image.
+    Bytes(&'a [u8]),
 }
 
 /// Projecteur d'images (`mmproj`) associé à un modèle Gemma 4.

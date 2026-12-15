@@ -218,7 +218,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             let result = match (&image, vision.as_mut()) {
                 (Some(img), Some(v)) => session.ask_with_images(
                     v,
-                    &[img.as_path()],
+                    &[embryon_llm::ImageInput::Path(img.as_path())],
                     &prompt,
                     args.max_tokens,
                     print_piece,
