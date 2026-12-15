@@ -66,3 +66,5 @@ footer { border-top: 1px solid var(--bord); padding: 12px max(18px, calc(50% - 4
 #liste-souvenirs .genre { font-size: 11px; color: var(--accent2); text-transform: uppercase; min-width: 74px; padding-top: 2px; }
 #liste-souvenirs .contenu { flex: 1; }
 #liste-souvenirs button { padding: 0 6px; background: none; color: var(--discret); font-weight: 400; }
+
+body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8px; }

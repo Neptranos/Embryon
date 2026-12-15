@@ -39,35 +39,82 @@ pub fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn is_supported(path: &Path) -> bool {
-    let ext = path
-        .extension()
+fn extension(path: &Path) -> String {
+    path.extension()
         .and_then(|e| e.to_str())
         .map(str::to_lowercase)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Le fichier est-il lisible par la base documentaire (texte, code, PDF) ?
+pub fn is_supported(path: &Path) -> bool {
+    let ext = extension(path);
     ext == "pdf" || TEXT_EXT.contains(&ext.as_str())
 }
 
 /// Lit le texte d'un fichier (PDF compris).
 pub fn read_text(path: &Path) -> Result<String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_lowercase)
-        .unwrap_or_default();
-    if ext == "pdf" {
-        let bytes = std::fs::read(path)?;
-        return pdf_extract::extract_text_from_mem(&bytes)
+    text_from_bytes(path, &std::fs::read(path)?)
+}
+
+/// Texte d'un contenu dont le nom donne le type (PDF ou texte).
+pub fn text_from_bytes(name: &Path, bytes: &[u8]) -> Result<String> {
+    if extension(name) == "pdf" {
+        return pdf_extract::extract_text_from_mem(bytes)
             .map_err(|e| anyhow::anyhow!("PDF illisible (scanné ? essaie /image) : {e}"));
     }
-    let bytes = std::fs::read(path)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Ajoute un document reçu en mémoire (glisser-déposer dans la fenêtre) ;
+/// `Ok(None)` s'il est déjà présent à l'identique.
+pub fn add_bytes(
+    memory: &mut Memory,
+    embedder: Option<&mut Embedder<'_>>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Option<usize>> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    let key = format!("fenetre:{name}");
+    let fingerprint = format!("{}-{:016x}", bytes.len(), h.finish());
+    if memory.document_fingerprint(&key)?.as_deref() == Some(fingerprint.as_str()) {
+        return Ok(None);
+    }
+    let text = text_from_bytes(Path::new(name), bytes)?;
+    store(memory, embedder, &key, name, &fingerprint, &text).map(Some)
+}
+
+fn store(
+    memory: &mut Memory,
+    mut embedder: Option<&mut Embedder<'_>>,
+    key: &str,
+    title: &str,
+    fingerprint: &str,
+    text: &str,
+) -> Result<usize> {
+    let pieces = chunk(text, CHUNK_CHARS, OVERLAP_CHARS);
+    if pieces.is_empty() {
+        bail!("aucun texte");
+    }
+    let mut chunks = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let emb = match embedder.as_deref_mut() {
+            Some(e) => Some(e.embed(&format!("{title}\n{p}"))?),
+            None => None,
+        };
+        chunks.push((p, emb));
+    }
+    let n = chunks.len();
+    memory.add_document(key, title, fingerprint, &chunks)?;
+    Ok(n)
 }
 
 /// Ajoute un fichier ; `Ok(None)` s'il est inchangé depuis le dernier ajout.
 pub fn add_file(
     memory: &mut Memory,
-    mut embedder: Option<&mut Embedder<'_>>,
+    embedder: Option<&mut Embedder<'_>>,
     path: &Path,
 ) -> Result<Option<usize>> {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -84,25 +131,11 @@ pub fn add_file(
         return Ok(None);
     }
     let text = read_text(path)?;
-    let pieces = chunk(&text, CHUNK_CHARS, OVERLAP_CHARS);
-    if pieces.is_empty() {
-        bail!("aucun texte");
-    }
     let title = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| key.clone());
-    let mut chunks = Vec::with_capacity(pieces.len());
-    for p in pieces {
-        let emb = match embedder.as_deref_mut() {
-            Some(e) => Some(e.embed(&format!("{title}\n{p}"))?),
-            None => None,
-        };
-        chunks.push((p, emb));
-    }
-    let n = chunks.len();
-    memory.add_document(&key, &title, &fingerprint, &chunks)?;
-    Ok(Some(n))
+    store(memory, embedder, &key, &title, &fingerprint, &text).map(Some)
 }
 
 /// Découpe un texte en morceaux d'environ `size` caractères, en coupant de préférence

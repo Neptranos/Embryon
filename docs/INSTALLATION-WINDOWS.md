@@ -27,8 +27,22 @@ Tout passe par **Vulkan** : pas besoin de ROCm.
      puis le cœur avec un contexte de 32K.
    - le résumé est copié dans le presse-papiers : colle-le dans la discussion avec Claude.
 
-Ensuite, pour discuter : ouvre un terminal dans le dossier du dépôt et tape
+Ensuite, pour discuter : double-clic sur **`EMBRYON.cmd`** (fenêtre), ou dans un terminal
 `target\release\embryon.exe chat` (ou `chat --reflex` pour le petit modèle).
+
+## Tests GPU automatiques (`RUNNER-GPU.cmd`, facultatif)
+
+Double-clic sur **`RUNNER-GPU.cmd`** après `INSTALLER.cmd`. Une page GitHub s'ouvre une fois : valide avec
+le code affiché. Ton PC devient alors un « runner » GitHub Actions **pour ce dépôt seulement**
+(étiquette `gpu-6900xt`) : à chaque modification poussée par Claude, le test LoRA et les mesures de
+vitesse tournent sur ta RX 6900 XT, et les résultats arrivent dans GitHub. Rien à copier-coller.
+
+- Il démarre à l'ouverture de ta session Windows (tâche planifiée « Embryon - runner GitHub (GPU) »),
+  sous ton compte, fenêtre cachée. PC éteint : les tests attendent qu'il revienne.
+- Il utilise `%LOCALAPPDATA%\Embryon-ci` pour ses essais et réutilise tes modèles sans les modifier
+  (ton coffre et tes souvenirs ne sont jamais touchés).
+- Pendant un test, la carte graphique est occupée (quelques minutes à ~1 h).
+- Pour le retirer : `RUNNER-GPU.cmd -Desinstaller`.
 
 **Premier lancement de `chat`** : Embryon crée son coffre chiffré. Tu choisis un mot de passe, puis
 elle affiche un **code de secours** (25 caractères) : note-le sur papier, il ne sera plus affiché.
