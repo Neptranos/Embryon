@@ -4,7 +4,7 @@
 
 pub mod config;
 
-pub use config::{Config, MemoryConfig, ModelSpec};
+pub use config::{Config, MemoryConfig, ModelSpec, VoiceConfig};
 
 /// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).
 pub const DEFAULT_CHARTER: &str = include_str!("../../../config/charte.md");

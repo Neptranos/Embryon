@@ -46,6 +46,24 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, à lancer |
 | Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
 
+## Phase 3 — Voix
+
+Constat clé (2026-12-15) : le llama.cpp embarqué par `llama-cpp-2` 0.1.161 sait **entendre** (Qwen3-ASR,
+Gemma 4 E2B/E4B audio) et **parler** (Qwen3-TTS, Pocket TTS : API expérimentale `mtmd_gen_audio_*` /
+`mtmd_helper_gen_audio_*`, déjà présente dans les liaisons). Toute la voix passe donc par le même moteur,
+une seule copie de ggml, en Vulkan. Whisper (whisper-rs) est écarté : deux copies de ggml dans le même
+exécutable entrent en conflit.
+
+| Élément | État |
+|---|---|
+| Reconnaissance vocale Qwen3-ASR 0.6B (`crates/embryon-llm/src/asr.rs`, ggml-org/Qwen3-ASR-0.6B-GGUF) | fait, à tester en CI |
+| Micro (cpal/WASAPI), rééchantillonnage, détection de parole par l'énergie (`crates/embryon-voice`) | fait, testé (signaux synthétiques) |
+| Phrase d'éveil « Réveille-toi Embryon » : transcription + ressemblance sans accents (`wake.rs`) | fait, testé |
+| `embryon ecoute [fichier] [--toujours] [--attendre-eveil]` ; `data/essai/eveil.wav` (espeak-ng) | fait |
+| Voix de synthèse (Qwen3-TTS 0.6B/1.7B en français, ou Pocket TTS français) | à faire |
+| Voix dans l'agent et la fenêtre (micro ↔ réponse parlée) | à faire |
+| Verrou par empreinte vocale | à faire |
+
 ## Prochaine étape exacte
 
 1. Vérifier la CI (`windows` : SQLCipher + Tauri en MSVC ; `lora-gemma4` du commit a2942aa, test de fumée

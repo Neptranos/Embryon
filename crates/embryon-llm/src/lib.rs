@@ -4,11 +4,13 @@
 //! modèle GGUF sur la carte graphique, discussion au format Gemma 4, mesure de
 //! vitesse et application d'un adaptateur LoRA (« expert »).
 
+mod asr;
 mod chat;
 mod embed;
 mod engine;
 mod utf8;
 
+pub use asr::{clean_transcript, Transcriber, ASR_SAMPLE_RATE};
 pub use chat::{render_gemma4, ChatSession, GenStats, ImageInput, Role, Turn, Vision};
 pub use embed::Embedder;
 pub use engine::{BenchResult, DeviceInfo, Engine, LoadOptions, Model, SessionOptions};
