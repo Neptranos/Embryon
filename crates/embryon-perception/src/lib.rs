@@ -9,6 +9,7 @@
 pub mod accessoires;
 pub mod camera;
 pub mod capteurs;
+pub mod courtier;
 pub mod decouverte;
 pub mod ecran;
 pub mod image_util;

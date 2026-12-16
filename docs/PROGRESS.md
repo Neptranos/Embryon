@@ -126,6 +126,7 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
 | **Empreinte digitale Windows Hello** (`apps/embryon-ui/src/hello.rs`, choix de Jérémie) : seulement si un lecteur d'empreinte est branché et configuré dans Hello (WinBio + `UserConsentVerifier`). Alors mot de passe puis empreinte au démarrage (3 essais, sinon la fenêtre se ferme ; rien n'est montré ni écouté avant), et « Accepter » une validation demande le doigt. Sans lecteur : mot de passe puis empreinte vocale. Contrôle d'accès en plus : la clé du coffre reste dérivée du mot de passe ; Windows propose aussi le code PIN en secours | fait, compile pour Windows (module seul) ; à essayer sur le PC avec un lecteur |
 | **Bac à sable de code** `crates/embryon-sandbox` : Python (CPython compilé en WebAssembly/WASI, builds de B. Cannon, développeur de CPython) exécuté par wasmtime (Bytecode Alliance) : pas de réseau, seuls la bibliothèque Python (lecture seule) et un dossier de travail effacé après coup, 20 s et 512 Mo maximum, sortie capturée. Outil `executer_python`. Installé par `scripts/windows/bac-a-sable.ps1` (INSTALLER) | fait ; isolation testée (modules de test) ; essai Python réel dans le job `perception-windows` |
 | **Création et retouche d'images et de vidéos** `crates/embryon-images` + `apps/embryon-ui/src/creation.rs` : stable-diffusion.cpp (MIT, Vulkan) lancé à part (`sd-cli`, sa copie de ggml ne doit pas cohabiter avec celle de llama.cpp). Modèles Apache 2.0 : Z-Image-Turbo (images), FLUX.2 klein 4B (retouche d'une photo jointe ou de la dernière image créée), Wan 2.2 TI2V 5B (vidéo 1-5 s, 480p, depuis un texte ou une image), Wan 2.1 VACE 1.3B (vidéo jointe transformée). Outils `creer_image`, `retoucher_image`, `creer_video`, `retoucher_video` ; résultats montrés dans la discussion (WebM pour les vidéos) avec « Enregistrer ». **Décidé par Jérémie (2026-12-16) : Gemma quitte la carte graphique pendant la création** : les outils mettent le travail en file (`ToolBox::travaux_gpu`), l'agent répond, sauve l'état de la conversation (cache KV, en mémoire vive), décharge le modèle, crée, recharge et restaure. Installé par `scripts/windows/images.ps1` (~20 Go, FFmpeg pour lire les MP4) | fait, compile ; pause testée par `embryon essai` (étape 4) ; noms des modèles vérifiés en CI ; création réelle à essayer sur le PC |
+| **Accessoires autonomes** (demandé par Jérémie le 2026-12-16 : pas de code par appareil ; Embryon *voit* tout dès le départ mais n'agit qu'à sa demande, sans jamais rien casser) : découverte en lecture seule (`decouverte.rs` : Bluetooth LE via btleplug, réseau local mDNS + SSDP/UPnP, ports série, USB ; outil `decouvrir_appareils`) ; courtier matériel (`courtier.rs`) = seules portes vers un appareil : HTTP vers des adresses privées uniquement (ni Internet ni la machine elle-même), port série, clé USB (lister, lire, ranger par plan de déplacements vérifié, journalisé et annulable ; rien n'est supprimé ni écrasé) | découverte et courtier faits, testés (Linux) ; outils + validations par appareil en cours ; sons ambiants et Home Assistant à faire |
 | Boutons 🖥 / 📷 : Jérémie joint une capture de son écran ou une photo à son message | fait |
 | Contrôle CI « seul le navigateur va sur Internet » : aucun client HTTP dans `embryon`, `embryon-fenetre`, `embryon-voix` | fait (job `rust-linux`) |
 | Listes des Shields : téléchargées par `INSTALLER.cmd`, rafraîchies par `EMBRYON.cmd` si elles ont plus de 3 jours (`scripts/windows/filtres.ps1`) ; l'app elle-même ne fait aucun appel HTTP | fait |
@@ -148,9 +149,19 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
 2. Sur le PC de Jérémie : `EMBRYON.cmd`, demander « cherche … sur le web », « regarde mon écran » ;
    vérifier la caméra et la liste des accessoires.
 3. Fait depuis : voix dans la fenêtre, vision en direct, Windows Hello, bac à sable Python, images.
-   En attente de Jérémie : pause du cœur pendant la création d'une image (carte posée le 2026-12-16).
-   Reste : pilotage d'accessoires (Bluetooth, domotique) avec validation ; commentaires spontanés
-   de la vision en direct (option, GPU occupé en continu).
+   Puis : retouche photo, vidéo, pause de Gemma pendant la création (décidée par Jérémie).
+   En cours : accessoires autonomes (voir « Accessoires » ci-dessus) : découverte, courtier matériel,
+   clé USB, sons ambiants, Home Assistant. Option : commentaires spontanés de la vision en direct.
+
+**Prochaine étape exacte (fondations, phases 1-2)** :
+1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
+   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
+2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
+3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
+   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
+   vérifie seulement que les outils se compilent et démarrent.
+4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
+   `asr.rs`, `ecoute.rs` ici.
 
 ## Points de vigilance CI
 
@@ -158,7 +169,7 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
   (garde locale + `github.actor` + aucun déclencheur `pull_request`).
 - ggml doit être compilé avec AVX2 (`.cargo/config.toml`), sinon le processeur est ~100x plus lent.
 - Windows : compiler llama.cpp avec **Ninja** (MSBuild lance l'install de vulkan-shaders-gen trop tôt).
-- Pas d'entraînement LoRA sur Lavapipe : des heures pour 8 exemples.
+- Pas d'entraînement LoRA sur Lavapipe (des heures) ni sur processeur (non pris en charge par QVAC Fabric).
 
 ## Feuille de route (mise à jour du 2026-12-15)
 

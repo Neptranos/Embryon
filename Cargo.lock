@@ -1836,6 +1836,7 @@ dependencies = [
  "serialport",
  "tokio",
  "tracing",
+ "windows",
  "xcap",
 ]
 
@@ -1870,6 +1871,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "embryon-browser",
  "embryon-core",
  "embryon-images",

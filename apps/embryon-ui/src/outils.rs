@@ -248,7 +248,7 @@ pub struct Outils {
 /// Taille maximale de la sortie d'un programme rendue au modèle.
 const MAX_SORTIE: usize = 6000;
 
-fn tronquer(s: &str) -> String {
+pub(crate) fn tronquer(s: &str) -> String {
     if s.len() <= MAX_SORTIE {
         return s.to_string();
     }
@@ -273,7 +273,7 @@ fn p_int(name: &str, desc: &str) -> ToolParam {
 
 impl Outils {
     /// Capteur allumé, ou validé par Jérémie pour cette fois.
-    fn capteur(&self, c: Capteur, quoi: &str) -> Result<Usage> {
+    pub(crate) fn capteur(&self, c: Capteur, quoi: &str) -> Result<Usage> {
         if self.capteurs.est_allume(c) {
             return self.capteurs.utiliser(c);
         }
@@ -315,6 +315,9 @@ impl Outils {
     }
 
     fn run(&mut self, call: &ToolCall) -> Result<ToolOutput> {
+        if let Some(r) = self.appareil(call) {
+            return r;
+        }
         let p = &self.perception;
         Ok(match call.name.as_str() {
             "regarder_ecran" => {
@@ -562,7 +565,7 @@ impl Outils {
 
 impl ToolBox for Outils {
     fn specs(&self) -> Vec<ToolSpec> {
-        vec![
+        let mut v = vec![
             ToolSpec::new(
                 "regarder_ecran",
                 "Prend une capture de l'écran de Jérémie et te la montre.",
@@ -687,7 +690,9 @@ impl ToolBox for Outils {
                 "Te montre une capture de la page ouverte, quand la mise en page compte.",
                 vec![],
             ),
-        ]
+        ];
+        v.extend(crate::appareils::specs());
+        v
     }
 
     fn consignes(&self) -> String {
@@ -703,8 +708,9 @@ impl ToolBox for Outils {
          demandé.\n\
          3. Connexion, achat, envoi de formulaire et téléchargement de programme attendent sa \
          validation : l'outil te dit s'il a accepté.\n\
-         4. Donne les adresses des pages d'où viennent tes informations."
-            .into()
+         4. Donne les adresses des pages d'où viennent tes informations.\n"
+            .to_string()
+            + crate::appareils::CONSIGNES
     }
 
     fn travaux_gpu(&mut self) -> Vec<TravailGpu> {

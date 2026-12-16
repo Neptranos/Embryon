@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appareils;
 mod creation;
 mod hello;
 mod outils;

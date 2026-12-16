@@ -61,7 +61,8 @@ function Install-Prerequis {
         @{ Id = 'LLVM.LLVM';                Test = { Test-Path (Join-Path $env:ProgramFiles 'LLVM\bin\libclang.dll') } },
         @{ Id = 'Rustlang.Rustup';          Test = { Test-Commande cargo } },
         @{ Id = 'StrawberryPerl.StrawberryPerl'; Test = { Use-StrawberryPerl } },
-        @{ Id = 'KhronosGroup.VulkanSDK';   Test = { [bool](Get-VulkanSdk) } }
+        # Version figée : le SDK 1.4.370.0 casse l'édition de liens de llama.cpp (LNK1181 vulkan-1.lib).
+        @{ Id = 'KhronosGroup.VulkanSDK';   Test = { [bool](Get-VulkanSdk) }; Version = '1.4.363.1' }
     )
     foreach ($p in $paquets) {
         if (& $p.Test) {
@@ -69,7 +70,13 @@ function Install-Prerequis {
             continue
         }
         Write-Etape "Installation de $($p.Id)…"
-        winget install --id $p.Id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        $version = @()
+        if ($p.Version) { $version = @('--version', $p.Version) }
+        winget install --id $p.Id --exact @version --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE -ne 0 -and $p.Version -and $LASTEXITCODE -ne -1978335189) {
+            Write-Host "  ! Version $($p.Version) indisponible, installation de la dernière version." -ForegroundColor Yellow
+            winget install --id $p.Id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        }
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {  # -1978335189 = déjà installé
             throw "winget n'a pas pu installer $($p.Id) (code $LASTEXITCODE)."
         }
