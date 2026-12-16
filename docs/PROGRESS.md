@@ -69,7 +69,9 @@ exécutable entrent en conflit.
 1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
    envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
 2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
-3. Relancer le test LoRA processeur (`[lora]` dans un message de commit) maintenant que ggml a AVX2.
+3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
+   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
+   vérifie seulement que les outils se compilent et démarrent.
 4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
    `asr.rs`, `ecoute.rs` ici.
 
@@ -79,7 +81,7 @@ exécutable entrent en conflit.
   (garde locale + `github.actor` + aucun déclencheur `pull_request`).
 - ggml doit être compilé avec AVX2 (`.cargo/config.toml`), sinon le processeur est ~100x plus lent.
 - Windows : compiler llama.cpp avec **Ninja** (MSBuild lance l'install de vulkan-shaders-gen trop tôt).
-- Pas d'entraînement LoRA sur Lavapipe : des heures pour 8 exemples.
+- Pas d'entraînement LoRA sur Lavapipe (des heures) ni sur processeur (non pris en charge par QVAC Fabric).
 
 ## Feuille de route (mise à jour du 2026-12-15)
 
