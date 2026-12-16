@@ -188,6 +188,8 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 | Plan de la nuit (`nuit.rs`) : exercices de code → tri → reconstruire → affiner (code d'abord) → créer → fusionner (vecteurs moyens proches) → retirer (en sommeil et inutilisé 60 j) ; 3 entraînements max | fait, testé |
 | Aiguilleur (`aiguilleur.rs`) : par message, choisit l'expert actif fait pour le modèle chargé (mots-clés, signes de code, sens) ; affiché sous la réponse | fait, testé ; branché dans l'agent |
 | Nouveau modèle de base (`modele_base.rs`) : proposé à Jérémie seulement s'il gagne au code sans perdre ailleurs, tient en VRAM et reste rapide ; jamais d'office | fait (décision) ; mesure à brancher |
+| **Expérience de chaque échange** (`experience.rs`, demandé par Jérémie) : les réponses non notées sont jugées d'après la suite (ce qu'il dit ensuite) ; **compactage au fil de la journée** (idée de Jérémie) : à chaque message, l'échange précédent est rangé avec le signal lu dans ses mots (table `experiences`, aucun calcul du modèle) ; la nuit, seuls les échanges avec un signal sont relus. Exemple seulement si ses mots confirment (ou contiennent la correction), sinon leçon en mémoire ; la note explicite prime | fait, testé |
+| **Rust** (`rust.rs`) : `rustc --target wasm32-wasip1` puis exécution dans le bac à sable wasmtime ; exercices MultiPL-E (HumanEval et MBPP traduits, avec tests) ; expert `code-rust` ; exercices de la séance partagés entre langages | fait ; isolation testée (disque refusé, boucle arrêtée) ; vrais exercices en CI |
 | Commandes : `embryon evoluer [--coffre] [--exercices N] [--banc N] [--sans-entrainement] [--essai]`, `embryon experts [--retirer X] [--revenir X] [--journal]` ; rapports dans `experts/rapports/` | fait |
 | Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
 | Exercices installés par `scripts/windows/evolution.ps1` (INSTALLER) | fait |
@@ -203,8 +205,10 @@ force un autre choix. À faire si E4B : déléguer à E4B + expert les messages 
    `essai-agent` (séance réelle sur processeur, commit avec `[essai]`).
 2. Sur le PC de Jérémie (job `gpu-6900xt`) : cycle complet `evoluer --essai` (entraînement Vulkan de
    code-python, banc avant/après) et essai LoRA du cœur → choisir la base des experts.
-3. Ensuite : vecteur moyen des questions par expert (bge-m3) pour l'aiguilleur et la fusion ;
-   exercices Rust (bac à sable sans compilateur Rust pour l'instant) ; mesure des modèles candidats.
+3. Ensuite (demandé par Jérémie le 2026-12-16) : **compréhension de code long** : « prédire la sortie »
+   (CRUXEval, MIT) et « retrouver un bug injecté » (mutations dans un long fichier qui passe ses tests,
+   validé par les tests) ; puis C/C++, Go, JS/TS (MultiPL-E, compilés en WebAssembly) ; vecteur moyen
+   des questions par expert (bge-m3) ; mesure des modèles candidats.
 
 ## Points de vigilance CI
 

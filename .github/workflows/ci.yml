@@ -81,6 +81,15 @@ jobs:
           d=/tmp/exercices; mkdir -p $d
           curl -sSL --retry 4 -o $d/mbpp.jsonl https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl
           curl -sSL --retry 4 -o $d/HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
+          for cfg in humaneval-rs mbpp-rs; do
+            off=0; : > $d/multipl-e-$cfg.jsonl
+            while :; do
+              curl -sSL --retry 4 "https://datasets-server.huggingface.co/rows?dataset=nuprl/MultiPL-E&config=$cfg&split=test&offset=$off&length=100" -o /tmp/page.json
+              python3 -c "import json,sys;d=json.load(open('/tmp/page.json'));[print(json.dumps({k:r['row'][k] for k in ('name','prompt','tests')})) for r in d['rows']];sys.exit(0 if $off+100<d['num_rows_total'] else 3)" >> $d/multipl-e-$cfg.jsonl && off=$((off+100)) || break
+            done
+            wc -l $d/multipl-e-$cfg.jsonl
+          done
+          rustup target add wasm32-wasip1
           echo "EMBRYON_EXERCICES=$d" >> "$GITHUB_ENV"
           echo "EMBRYON_EXERCICES_N=5000" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings

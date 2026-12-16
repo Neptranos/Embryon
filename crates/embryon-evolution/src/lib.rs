@@ -9,6 +9,7 @@
 //! - [`registre`] : experts, versions, scores, journal des décisions ;
 //! - [`aiguilleur`] : quel expert activer pour un message ;
 //! - [`code`] : exercices de programmation (MBPP, HumanEval) jugés par exécution ;
+//! - [`rust`] : Rust compilé en WebAssembly et exécuté dans le bac à sable ;
 //! - [`pratique`] : s'exercer et garder ses solutions qui passent les tests ;
 //! - [`experience`] : juger les réponses non notées d'après la suite de l'échange ;
 //! - [`tri`] : la mémoire du jour → faits (mémoire) ou savoir-faire (exemples) ;
@@ -30,6 +31,7 @@ pub mod modele_base;
 pub mod nuit;
 pub mod pratique;
 pub mod registre;
+pub mod rust;
 pub mod tri;
 
 use anyhow::Result;

@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::code::{extraire_code, juger, Exercice, Verificateur, SYSTEME_CODE};
+use crate::code::{extraire_code, juger, Exercice, Verificateur};
 use crate::exemple::{Exemple, Message};
 use crate::Generateur;
 
@@ -77,7 +77,7 @@ pub fn s_exercer(
         progres(i, a_faire.len(), &b);
         b.tentes += 1;
         let consigne = [Message::user(ex.consigne())];
-        let rep = gen.repondre(SYSTEME_CODE, &consigne, 0.0, s.max_tokens)?;
+        let rep = gen.repondre(ex.systeme(), &consigne, 0.0, s.max_tokens)?;
         let issue = juger(verif, ex, &rep)?;
         if issue.reussi {
             b.premier_coup += 1;
@@ -87,7 +87,7 @@ pub fn s_exercer(
         let mut derniere = (rep, issue.erreur);
         let mut trouve = false;
         for _ in 0..s.essais {
-            let rep = gen.repondre(SYSTEME_CODE, &consigne, s.temperature, s.max_tokens)?;
+            let rep = gen.repondre(ex.systeme(), &consigne, s.temperature, s.max_tokens)?;
             let issue = juger(verif, ex, &rep)?;
             if issue.reussi {
                 b.apres_essais += 1;
@@ -104,13 +104,13 @@ pub fn s_exercer(
             let (rep, erreur) = derniere;
             let dialogue = [
                 Message::user(ex.consigne()),
-                Message::assistant(format!("```python\n{}\n```", extraire_code(&rep))),
+                Message::assistant(format!("```{}\n{}\n```", ex.langage.bloc(), extraire_code(&rep))),
                 Message::user(format!(
                     "Ce code échoue aux tests. Erreur :\n```\n{}\n```\nCorrige-le et renvoie le code complet.",
                     erreur.trim()
                 )),
             ];
-            let rep = gen.repondre(SYSTEME_CODE, &dialogue, 0.0, s.max_tokens)?;
+            let rep = gen.repondre(ex.systeme(), &dialogue, 0.0, s.max_tokens)?;
             if juger(verif, ex, &rep)?.reussi {
                 b.apres_correction += 1;
                 exemples.push(ex.exemple(&rep, date));

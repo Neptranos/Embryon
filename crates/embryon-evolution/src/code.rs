@@ -28,6 +28,50 @@ use crate::exemple::{Exemple, Message, Verification};
 
 /// Domaine (et identifiant d'expert) du savoir-faire « programmer en Python ».
 pub const DOMAINE_PYTHON: &str = "code-python";
+/// Domaine du savoir-faire « programmer en Rust ».
+pub const DOMAINE_RUST: &str = "code-rust";
+
+/// Langage d'un exercice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Langage {
+    #[default]
+    Python,
+    Rust,
+}
+
+impl Langage {
+    pub const TOUS: [Langage; 2] = [Langage::Python, Langage::Rust];
+
+    /// Domaine (et expert) correspondant.
+    pub fn domaine(self) -> &'static str {
+        match self {
+            Langage::Python => DOMAINE_PYTHON,
+            Langage::Rust => DOMAINE_RUST,
+        }
+    }
+
+    /// Langage d'un domaine de code.
+    pub fn du_domaine(d: &str) -> Option<Self> {
+        Self::TOUS.into_iter().find(|l| l.domaine() == d)
+    }
+
+    /// Étiquette des blocs de code Markdown.
+    pub fn bloc(self) -> &'static str {
+        match self {
+            Langage::Python => "python",
+            Langage::Rust => "rust",
+        }
+    }
+
+    /// Invite système des exercices de ce langage.
+    pub fn systeme(self) -> &'static str {
+        match self {
+            Langage::Python => SYSTEME_CODE,
+            Langage::Rust => SYSTEME_RUST,
+        }
+    }
+}
 
 /// Invite système des exercices (aussi utilisée à l'entraînement, pour que l'expert
 /// garde ce format de réponse seulement quand on le lui demande).
@@ -35,12 +79,20 @@ pub const SYSTEME_CODE: &str = "Tu es Embryon, un excellent programmeur. Répond
 de code Python complet (```python … ```), sans explication autour. N'utilise que la bibliothèque \
 standard et n'appelle pas input().";
 
+/// Invite système des exercices Rust.
+pub const SYSTEME_RUST: &str = "Tu es Embryon, un excellent programmeur. Réponds par un seul bloc \
+de code Rust complet (```rust … ```) contenant la fonction demandée (et ses `use`), sans `main` et \
+sans explication autour. N'utilise que la bibliothèque standard.";
+
 /// D'où vient un exercice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Mbpp,
     HumanEval,
+    /// MultiPL-E (Northeastern University, licences de MBPP et HumanEval) : les mêmes
+    /// problèmes traduits dans d'autres langages, avec leurs tests.
+    MultiplE,
     /// Exercice ajouté à la main (ou par Jérémie) dans `exercices/perso.jsonl`.
     Perso,
 }
@@ -60,9 +112,11 @@ pub enum Partie {
 /// Un exercice de programmation avec ses tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exercice {
-    /// « mbpp-612 », « humaneval-3 »…
+    /// « mbpp-612 », « humaneval-3 », « rust-humaneval-3 »…
     pub id: String,
     pub source: Source,
+    #[serde(default)]
+    pub langage: Langage,
     pub partie: Partie,
     /// Énoncé montré au modèle.
     pub enonce: String,
@@ -82,6 +136,12 @@ pub struct Exercice {
 impl Exercice {
     /// Message envoyé au modèle.
     pub fn consigne(&self) -> String {
+        if self.langage == Langage::Rust {
+            return format!(
+                "Complète cette fonction Rust (renvoie la fonction entière, avec ses `use`) :\n\n```rust\n{}```",
+                self.entete
+            );
+        }
         match self.source {
             Source::HumanEval => format!(
                 "Complète cette fonction Python (renvoie la fonction entière, avec ses imports) :\n\n```python\n{}```",
@@ -102,6 +162,9 @@ impl Exercice {
 
     /// Programme complet à exécuter pour juger une réponse du modèle.
     pub fn programme(&self, reponse: &str) -> String {
+        if self.langage == Langage::Rust {
+            return self.programme_rust(reponse);
+        }
         let mut code = extraire_code(reponse);
         if self.source == Source::HumanEval {
             // Le modèle a pu ne renvoyer que le corps, ou oublier les imports de l'entête.
@@ -127,15 +190,67 @@ impl Exercice {
         p
     }
 
+    /// MultiPL-E Rust : l'entête ouvre la fonction, les tests commencent par la `}`
+    /// qui la ferme, puis `fn main() { … assert_eq!(…) }`.
+    fn programme_rust(&self, reponse: &str) -> String {
+        let code = extraire_code(reponse);
+        let nom = self
+            .entete
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("fn "))
+            .next_back()
+            .and_then(|l| l.split(['(', '<']).next())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let complet = !nom.is_empty() && code.contains(&format!("fn {nom}"));
+        let mut p = String::new();
+        if complet {
+            // Les `use` de l'entête absents de la réponse.
+            for l in self
+                .entete
+                .lines()
+                .filter(|l| l.trim_start().starts_with("use "))
+            {
+                if !code.contains(l.trim()) {
+                    p.push_str(l.trim());
+                    p.push('\n');
+                }
+            }
+            p.push_str(&code);
+            p.push('\n');
+            // Les tests sans la `}` qui fermait l'entête.
+            let t = self.tests.trim_start();
+            p.push_str(t.strip_prefix('}').unwrap_or(t));
+        } else {
+            p.push_str(&self.entete);
+            p.push_str(&code);
+            p.push('\n');
+            p.push_str(&self.tests);
+        }
+        p.push('\n');
+        // Les tests appellent souvent la fonction sous un autre nom : avertissements tus.
+        format!("#![allow(unused, dead_code)]\n{p}")
+    }
+
+    /// Invite système de l'exercice.
+    pub fn systeme(&self) -> &'static str {
+        self.langage.systeme()
+    }
+
     /// Exemple d'entraînement tiré d'une réponse qui a passé les tests.
     pub fn exemple(&self, reponse: &str, date: &str) -> Exemple {
         let code = extraire_code(reponse);
         Exemple {
-            domaine: DOMAINE_PYTHON.into(),
+            domaine: self.langage.domaine().into(),
             messages: vec![
-                Message::system(SYSTEME_CODE),
+                Message::system(self.systeme()),
                 Message::user(self.consigne()),
-                Message::assistant(format!("```python\n{}\n```", code.trim_end())),
+                Message::assistant(format!(
+                    "```{}\n{}\n```",
+                    self.langage.bloc(),
+                    code.trim_end()
+                )),
             ],
             verification: Verification::Tests,
             origine: self.id.clone(),
@@ -175,7 +290,10 @@ pub fn extraire_code(reponse: &str) -> String {
         let langage = apres[..fin_ligne].trim().to_lowercase();
         let corps = &apres[(fin_ligne + 1).min(apres.len())..];
         let fin = corps.find("```").unwrap_or(corps.len());
-        if langage.is_empty() || langage == "python" || langage == "py" || langage == "python3" {
+        if matches!(
+            langage.as_str(),
+            "" | "python" | "py" | "python3" | "rust" | "rs"
+        ) {
             code = Some(corps[..fin].to_owned());
             break;
         }
@@ -217,14 +335,24 @@ pub struct Issue {
     pub erreur: String,
 }
 
-/// Ce qui exécute un programme Python de test.
+/// Ce qui exécute un programme de test.
 pub trait Verificateur {
-    fn executer(&self, programme: &str, limite: Duration) -> Result<Issue>;
+    fn executer(&self, langage: Langage, programme: &str, limite: Duration) -> Result<Issue>;
+
+    /// Langages que ce vérificateur sait exécuter.
+    fn langages(&self) -> Vec<Langage>;
 }
 
 /// Le bac à sable d'Embryon (CPython WASI dans wasmtime).
 impl Verificateur for embryon_sandbox::Python {
-    fn executer(&self, programme: &str, limite: Duration) -> Result<Issue> {
+    fn langages(&self) -> Vec<Langage> {
+        vec![Langage::Python]
+    }
+
+    fn executer(&self, langage: Langage, programme: &str, limite: Duration) -> Result<Issue> {
+        if langage != Langage::Python {
+            anyhow::bail!("ce bac à sable n'exécute que Python");
+        }
         let l = embryon_sandbox::Limites {
             temps: limite,
             memoire: 256 << 20,
@@ -244,7 +372,7 @@ impl Verificateur for embryon_sandbox::Python {
 }
 
 /// Garde la fin d'un texte (la ligne d'erreur utile est à la fin d'une trace Python).
-fn fin(s: &str, max: usize) -> String {
+pub(crate) fn fin(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
@@ -257,7 +385,7 @@ fn fin(s: &str, max: usize) -> String {
 
 /// Juge une réponse.
 pub fn juger(v: &dyn Verificateur, ex: &Exercice, reponse: &str) -> Result<Issue> {
-    v.executer(&ex.programme(reponse), Duration::from_secs(10))
+    v.executer(ex.langage, &ex.programme(reponse), Duration::from_secs(10))
 }
 
 // ---------------------------------------------------------------- chargement
@@ -290,6 +418,7 @@ pub fn charger_mbpp(texte: &str) -> Result<Vec<Exercice>> {
         v.push(Exercice {
             id: format!("mbpp-{}", m.task_id),
             source: Source::Mbpp,
+            langage: Langage::Python,
             partie,
             enonce: m.text,
             entete: String::new(),
@@ -326,11 +455,55 @@ pub fn charger_humaneval(octets: &[u8]) -> Result<Vec<Exercice>> {
         v.push(Exercice {
             id: format!("humaneval-{n}"),
             source: Source::HumanEval,
+            langage: Langage::Python,
             partie: Partie::Banc,
             enonce: String::new(),
             entete: h.prompt,
             preparation: String::new(),
             tests: h.test,
+            exemple_test: String::new(),
+        });
+    }
+    Ok(v)
+}
+
+#[derive(Deserialize)]
+struct LigneMultiplE {
+    name: String,
+    prompt: String,
+    tests: String,
+}
+
+/// Lit un fichier MultiPL-E (une ligne JSON par problème, champs `name`, `prompt`,
+/// `tests` ; éventuellement enveloppée dans `{"row": …}` comme le renvoie l'API de
+/// Hugging Face). Noms : `HumanEval_0_has_close_elements`, `mbpp_3_is_not_prime`.
+pub fn charger_multiple(texte: &str, langage: Langage) -> Result<Vec<Exercice>> {
+    let mut v = Vec::new();
+    for l in texte.lines().filter(|l| !l.trim().is_empty()) {
+        let mut j: serde_json::Value =
+            serde_json::from_str(l).context("ligne MultiPL-E invalide")?;
+        if let Some(r) = j.get_mut("row") {
+            j = r.take();
+        }
+        let m: LigneMultiplE = serde_json::from_value(j).context("ligne MultiPL-E incomplète")?;
+        let mut morceaux = m.name.split('_');
+        let jeu = morceaux.next().unwrap_or("").to_lowercase();
+        let n: u32 = morceaux.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let partie = match (jeu.as_str(), n) {
+            ("humaneval", _) => Partie::Banc,
+            ("mbpp", 11..=510) => Partie::Banc,
+            ("mbpp", 601..) => Partie::Entrainement,
+            _ => Partie::Reserve,
+        };
+        v.push(Exercice {
+            id: format!("{}-{jeu}-{n}", langage.bloc()),
+            source: Source::MultiplE,
+            langage,
+            partie,
+            enonce: String::new(),
+            entete: m.prompt,
+            preparation: String::new(),
+            tests: m.tests,
             exemple_test: String::new(),
         });
     }
@@ -348,6 +521,15 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
     let he = dossier.join("HumanEval.jsonl.gz");
     if he.is_file() {
         v.extend(charger_humaneval(&std::fs::read(&he)?)?);
+    }
+    for f in ["multipl-e-humaneval-rs.jsonl", "multipl-e-mbpp-rs.jsonl"] {
+        let f = dossier.join(f);
+        if f.is_file() {
+            v.extend(charger_multiple(
+                &std::fs::read_to_string(&f)?,
+                Langage::Rust,
+            )?);
+        }
     }
     let perso = dossier.join("perso.jsonl");
     if perso.is_file() {
@@ -393,6 +575,7 @@ mod tests {
         let ex = Exercice {
             id: "humaneval-0".into(),
             source: Source::HumanEval,
+            langage: Langage::Python,
             partie: Partie::Banc,
             enonce: String::new(),
             entete: "from typing import List\n\ndef f(x: List[int]) -> int:\n    \"\"\"doc\"\"\"\n"
@@ -408,6 +591,28 @@ mod tests {
         // Fonction entière sans import : les imports de l'entête sont ajoutés.
         let p = ex.programme("```python\ndef f(x: List[int]) -> int:\n    return sum(x)\n```");
         assert!(p.starts_with("from typing import List\ndef f("));
+    }
+
+    #[test]
+    fn programme_rust() {
+        let v = charger_multiple(
+            r#"{"row": {"name": "HumanEval_0_has_close_elements", "prompt": "use std::collections::HashMap;\n/// doc\nfn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n", "tests": "}\n\nfn main() {\n    let candidate = has_close_elements;\n    assert_eq!(candidate(vec![1.0, 2.0], 0.5), false);\n}\n"}}
+{"name": "mbpp_700_add", "prompt": "fn add(a: isize) -> isize {\n", "tests": "}\nfn main() {}\n"}"#,
+            Langage::Rust,
+        )
+        .unwrap();
+        assert_eq!(v[0].id, "rust-humaneval-0");
+        assert_eq!(v[0].partie, Partie::Banc);
+        assert_eq!(v[1].partie, Partie::Entrainement);
+        // Fonction entière : le `use` est ajouté, la `}` des tests retirée.
+        let p = v[0].programme("```rust\nfn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n    false\n}\n```");
+        assert!(p.contains("use std::collections::HashMap;\nfn has_close_elements"));
+        assert!(p.contains("}\n\n\nfn main()") || p.contains("}\n\nfn main()"));
+        assert_eq!(p.matches('{').count(), p.matches('}').count());
+        // Corps seul : entête + corps + tests.
+        let p = v[1].programme("```rust\n    a + 1\n```");
+        assert!(p.contains("fn add(a: isize) -> isize {\n    a + 1\n}"));
+        assert_eq!(p.matches('{').count(), p.matches('}').count());
     }
 
     #[test]

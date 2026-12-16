@@ -13,7 +13,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::code::{juger, Exercice, Verificateur, SYSTEME_CODE};
+use crate::code::{juger, Exercice, Verificateur};
 use crate::exemple::{Exemple, Message};
 use crate::Generateur;
 
@@ -44,7 +44,7 @@ pub fn mesurer_code(
     for (i, ex) in exercices.iter().enumerate() {
         progres(i, exercices.len());
         let rep = gen.repondre(
-            SYSTEME_CODE,
+            ex.systeme(),
             &[Message::user(ex.consigne())],
             0.0,
             max_tokens,

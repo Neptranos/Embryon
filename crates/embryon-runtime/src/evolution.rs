@@ -25,12 +25,13 @@ use anyhow::{bail, Context, Result};
 use embryon_core::Config;
 use embryon_evolution::aiguilleur::mots_cles_python;
 use embryon_evolution::banc::{self, decider, Mesure, Regles, Verdict};
-use embryon_evolution::code::{self, Exercice, Partie, DOMAINE_PYTHON};
+use embryon_evolution::code::{self, Exercice, Langage, Partie, Verificateur};
 use embryon_evolution::entrainement::{self, composer, Reglages};
 use embryon_evolution::exemple::{ajouter_exemples, dedupliquer, lire_exemples};
 use embryon_evolution::nuit::{planifier, Action, Seuils, Stock};
 use embryon_evolution::pratique::{s_exercer, BilanSeance, Seance as Pratique};
 use embryon_evolution::registre::{aujourdhui, horodatage, Expert, Registre, Statut, Version};
+use embryon_evolution::rust::{Executeurs, RustWasi};
 use embryon_evolution::tri::{self, Avis};
 use embryon_evolution::{Exemple, Generateur, Message, Verification};
 use embryon_llm::{Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn};
@@ -194,15 +195,35 @@ fn au_banc(e: &Exemple) -> bool {
     h % 8 == 0
 }
 
+/// Solutions vérifiées d'un langage (données publiques : exercices ouverts).
+fn fichier_exemples(dossier: &Path, l: Langage) -> PathBuf {
+    dossier
+        .join("exemples")
+        .join(format!("{}.jsonl", l.domaine()))
+}
+
+/// Bac à sable de chaque langage disponible (Python toujours, Rust si installé).
+fn executeurs(cfg: &Config, rapport: &mut Rapport) -> Result<Executeurs> {
+    let mut x = Executeurs::default();
+    x.liste.push(Box::new(charger_python(cfg)?));
+    match RustWasi::trouver(&cfg.home.join("bac-a-sable").join("rust")) {
+        Ok(r) => x.liste.push(Box::new(r)),
+        Err(e) => rapport.noter(format!("Exercices Rust désactivés : {e:#}")),
+    }
+    Ok(x)
+}
+
 /// Tous les exemples vérifiés, par domaine (code : fichier ; personnels : coffre).
 fn exemples_par_domaine(
     dossier: &Path,
     memoire: Option<&Memory>,
 ) -> Result<BTreeMap<String, Vec<Exemple>>> {
     let mut m: BTreeMap<String, Vec<Exemple>> = BTreeMap::new();
-    let code = lire_exemples(&dossier.join("exemples").join("code-python.jsonl"))?;
-    if !code.is_empty() {
-        m.insert(DOMAINE_PYTHON.into(), dedupliquer(code));
+    for l in Langage::TOUS {
+        let code = lire_exemples(&fichier_exemples(dossier, l))?;
+        if !code.is_empty() {
+            m.insert(l.domaine().into(), dedupliquer(code));
+        }
     }
     if let Some(mem) = memoire {
         for (domaine, json) in mem.exemples(None)? {
@@ -229,7 +250,7 @@ fn stocks(registre: &Registre, ex: &BTreeMap<String, Vec<Exemple>>) -> BTreeMap<
                 .map(|v| v.date.get(..10).unwrap_or("").to_owned());
             let utiles: Vec<&Exemple> = v
                 .iter()
-                .filter(|e| !au_banc(e) || d == DOMAINE_PYTHON)
+                .filter(|e| !au_banc(e) || Langage::du_domaine(d).is_some())
                 .collect();
             let nouveaux = match &depuis {
                 Some(j) => utiles
@@ -285,6 +306,7 @@ fn rappels(
 /// Ce dont un entraînement a besoin pour être jugé.
 struct Juge<'x> {
     domaine: &'x str,
+    /// Exercices du banc (tous langages) : seuls ceux du langage du domaine servent.
     banc_code: &'x [Exercice],
     banc_perso: &'x [Exemple],
     rappels_banc: &'x [Exemple],
@@ -297,8 +319,14 @@ fn mesurer(
     progres: &dyn Fn(&str),
     quoi: &str,
 ) -> Result<Mesure> {
-    let mut m = if j.domaine == DOMAINE_PYTHON {
-        banc::mesurer_code(gen, verif, j.banc_code, 768, |i, n| {
+    let mut m = if let Some(l) = Langage::du_domaine(j.domaine) {
+        let banc: Vec<Exercice> = j
+            .banc_code
+            .iter()
+            .filter(|e| e.langage == l)
+            .cloned()
+            .collect();
+        banc::mesurer_code(gen, verif, &banc, 768, |i, n| {
             if i % 10 == 0 {
                 progres(&format!("Banc de code ({quoi}) : {i}/{n}"));
             }
@@ -331,7 +359,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     rapport.noter(format!("Séance du {} sur `{nom_base}`", horodatage()));
     let mut registre = Registre::charger(&dossier)?;
 
-    let python = charger_python(cfg)?;
+    let python = executeurs(cfg, &mut rapport)?;
     let exercices = code::charger_dossier(&ev.exercices_dir)?;
     if exercices.is_empty() {
         rapport.noter(format!(
@@ -344,7 +372,16 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         .filter(|e| e.partie == Partie::Banc)
         .cloned()
         .collect();
-    let banc_code = code::echantillon(&banc_tous, s.banc_code.unwrap_or(ev.banc_code));
+    // Même nombre d'exercices de banc pour chaque langage, toujours les mêmes.
+    let mut banc_code = Vec::new();
+    for l in Langage::TOUS {
+        let du: Vec<Exercice> = banc_tous
+            .iter()
+            .filter(|e| e.langage == l)
+            .cloned()
+            .collect();
+        banc_code.extend(code::echantillon(&du, s.banc_code.unwrap_or(ev.banc_code)));
+    }
     let a_apprendre: Vec<Exercice> = exercices
         .iter()
         .filter(|e| e.partie == Partie::Entrainement)
@@ -374,18 +411,25 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     };
 
     // 1. S'exercer au code, trier la journée, noter les rappels : modèle chargé une fois.
-    let fichier_code = dossier.join("exemples").join("code-python.jsonl");
+    let langages: Vec<Langage> = python
+        .langages()
+        .into_iter()
+        .filter(|l| a_apprendre.iter().any(|e| e.langage == *l))
+        .collect();
     let rappels_tous;
     {
         (s.progres)(&format!("Chargement de {nom_base}…"));
         let mut model = charger(&base)?;
-        let mut adaptateur = match registre.expert(DOMAINE_PYTHON) {
-            Some(e) if e.statut == Statut::Actif && e.base == nom_base => {
-                let v = e.courante().expect("expert actif sans version");
-                Some(model.load_lora(&v.adaptateur)?)
+        // Expert de code en service pour chaque langage (il s'exerce avec, et progresse).
+        let mut adaptateurs: HashMap<Langage, LlamaLoraAdapter> = HashMap::new();
+        for l in Langage::TOUS {
+            if let Some(e) = registre.expert(l.domaine()) {
+                if e.statut == Statut::Actif && e.base == nom_base {
+                    let v = e.courante().expect("expert actif sans version");
+                    adaptateurs.insert(l, model.load_lora(&v.adaptateur)?);
+                }
             }
-            _ => None,
-        };
+        }
         {
             let mut gen = Gen {
                 model: &model,
@@ -395,21 +439,27 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             rappels_tous = rappels(&dossier, &base, &mut gen, s.progres)?;
         }
 
-        let deja: HashSet<String> = lire_exemples(&fichier_code)?
-            .into_iter()
-            .map(|e| e.origine)
-            .collect();
-        let restants: Vec<Exercice> = a_apprendre
-            .iter()
-            .filter(|e| !deja.contains(&e.id))
-            .cloned()
-            .collect();
-        let n = s.exercices.unwrap_or(ev.exercices).min(restants.len());
-        if n > 0 && !s.arret.load(Ordering::Relaxed) {
+        // Les exercices de la séance sont partagés entre les langages.
+        let par_langage = s.exercices.unwrap_or(ev.exercices) / langages.len().max(1);
+        for &l in &langages {
+            let fichier_code = fichier_exemples(&dossier, l);
+            let deja: HashSet<String> = lire_exemples(&fichier_code)?
+                .into_iter()
+                .map(|e| e.origine)
+                .collect();
+            let restants: Vec<Exercice> = a_apprendre
+                .iter()
+                .filter(|e| e.langage == l && !deja.contains(&e.id))
+                .cloned()
+                .collect();
+            let n = par_langage.min(restants.len());
+            if n == 0 || s.arret.load(Ordering::Relaxed) {
+                continue;
+            }
             let lot = code::echantillon(&restants, n);
             let mut gen = Gen {
                 model: &model,
-                expert: adaptateur.as_mut(),
+                expert: adaptateurs.get_mut(&l),
                 n_ctx,
             };
             let mut nouveaux = Vec::new();
@@ -435,14 +485,16 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 total.apres_correction += b.apres_correction;
                 total.echecs += b.echecs;
                 (s.progres)(&format!(
-                    "Exercices de code : {} réussis sur {} tentés",
+                    "Exercices de code {:?} : {} réussis sur {} tentés",
+                    l,
                     total.reussis(),
                     total.tentes
                 ));
             }
             rapport.noter(format!(
-                "Exercices de code : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
+                "Exercices de code {:?} : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
                  {} après correction de l'erreur, {} échecs → {} nouvelles solutions vérifiées.",
+                l,
                 total.tentes,
                 total.premier_coup,
                 total.apres_essais,
@@ -551,32 +603,31 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             }
         }
         // Sans entraînement : mesure du jour (suivre les progrès d'une nuit à l'autre).
-        if s.sans_entrainement && !banc_code.is_empty() {
+        if s.sans_entrainement {
             let rb: Vec<Exemple> = rappels_tous.iter().step_by(2).cloned().collect();
-            let juge = Juge {
-                domaine: DOMAINE_PYTHON,
-                banc_code: &banc_code,
-                banc_perso: &[],
-                rappels_banc: &rb,
-            };
-            let avec = adaptateur.is_some();
-            let mut g = Gen {
-                model: &model,
-                expert: adaptateur.as_mut(),
-                n_ctx,
-            };
-            let m = mesurer(&mut g, &juge, &python, s.progres, "mesure du jour")?;
-            rapport.noter(format!(
-                "Mesure du jour{} : code {:.1} % ({} exercices), perte générale {:.3}.",
-                if avec {
-                    " (avec l'expert code-python)"
-                } else {
-                    ""
-                },
-                m.score * 100.0,
-                m.n,
-                m.perte_generale.unwrap_or(0.0)
-            ));
+            for &l in &langages {
+                let juge = Juge {
+                    domaine: l.domaine(),
+                    banc_code: &banc_code,
+                    banc_perso: &[],
+                    rappels_banc: &rb,
+                };
+                let avec = adaptateurs.contains_key(&l);
+                let mut g = Gen {
+                    model: &model,
+                    expert: adaptateurs.get_mut(&l),
+                    n_ctx,
+                };
+                let m = mesurer(&mut g, &juge, &python, s.progres, "mesure du jour")?;
+                rapport.noter(format!(
+                    "Mesure du jour {:?}{} : code {:.1} % ({} exercices), perte générale {:.3}.",
+                    l,
+                    if avec { " (avec son expert)" } else { "" },
+                    m.score * 100.0,
+                    m.n,
+                    m.perte_generale.unwrap_or(0.0)
+                ));
+            }
         }
         drop(model);
     }
@@ -685,11 +736,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 du_domaine.extend(tous.get(&d).cloned().unwrap_or_default());
             }
         }
-        let (banc_perso, appr): (Vec<Exemple>, Vec<Exemple>) = if domaine == DOMAINE_PYTHON {
-            (Vec::new(), du_domaine)
-        } else {
-            du_domaine.into_iter().partition(au_banc)
-        };
+        let (banc_perso, appr): (Vec<Exemple>, Vec<Exemple>) =
+            if Langage::du_domaine(&domaine).is_some() {
+                (Vec::new(), du_domaine)
+            } else {
+                du_domaine.into_iter().partition(au_banc)
+            };
         let appr: Vec<Exemple> = appr
             .into_iter()
             .filter(|e| e.verification.enseigne())
@@ -828,8 +880,15 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     }
                     registre.nouvelle_version(&garde, v)?;
                 } else {
-                    let mots = if domaine == DOMAINE_PYTHON {
+                    let mots = if domaine == Langage::Python.domaine() {
                         mots_cles_python()
+                    } else if domaine == Langage::Rust.domaine() {
+                        [
+                            "rust", "cargo", "fn ", "impl ", "trait", "borrow", "lifetime",
+                        ]
+                        .iter()
+                        .map(|m| m.to_string())
+                        .collect()
                     } else {
                         domaine.split('-').map(String::from).collect()
                     };
