@@ -217,7 +217,16 @@ jobs:
         run: cargo build --release -p embryon-ui --no-default-features
       - name: Reconnaissance des sons ambiants (extraits fournis avec le modèle)
         shell: pwsh
-        run: cargo test --release -p embryon-ui --no-default-features sons -- --nocapture
+        # Les DLL sherpa-onnx doivent être à côté de l'exécutable de test, sinon Windows charge
+        # l'onnxruntime 1.17 de System32 (comme fenetre.ps1 le fait pour la vraie fenêtre).
+        run: |
+          $exe = cargo test --release -p embryon-ui --no-default-features --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'embryon-fenetre' } |
+            Select-Object -ExpandProperty executable -First 1
+          if (-not $exe) { throw "exécutable de test introuvable" }
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" (Split-Path $exe) -Force
+          & $exe sons --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "reconnaissance des sons : échec ($LASTEXITCODE)" }
 
   voix-windows:
     runs-on: windows-latest
