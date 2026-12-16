@@ -186,6 +186,8 @@ jobs:
         shell: pwsh
         run: |
           & scripts\windows\images.ps1 -SansModeles
+          # Les modèles (~20 Go) ne sont pas téléchargés : on vérifie seulement qu'ils sont trouvés.
+          & scripts\windows\images.ps1 -VerifierSeulement
           & "$env:EMBRYON_HOME\outils\stable-diffusion\sd-cli.exe" --help | Select-Object -First 5
       - name: Python du bac à sable (comme INSTALLER.cmd)
         shell: pwsh

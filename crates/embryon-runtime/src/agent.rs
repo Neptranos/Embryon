@@ -252,238 +252,278 @@ fn run(
             spec.file.display()
         ),
     });
-    let model = engine.load(
-        &path,
-        &LoadOptions {
-            n_gpu_layers: spec.n_gpu_layers,
-            moe_on_cpu: spec.moe_on_cpu,
-        },
-    )?;
     let opts = SessionOptions {
         n_ctx: spec.n_ctx,
         ..SessionOptions::default()
     };
     let conversation = memory.new_conversation()?;
-    emit(Event::Ready {
-        model: spec.file.display().to_string(),
-        vision: spec
-            .mmproj
-            .as_ref()
-            .is_some_and(|m| cfg.model_path(m).is_file()),
-        embeddings: embedder.is_some(),
-    });
+    let mut etat: Option<embryon_llm::EtatSession> = None;
+    let mut premier = true;
+    loop {
+        let model = engine.load(
+            &path,
+            &LoadOptions {
+                n_gpu_layers: spec.n_gpu_layers,
+                moe_on_cpu: spec.moe_on_cpu,
+            },
+        )?;
 
-    {
-        let mut session = model.chat(&opts, &system, 1.0)?;
-        if let Some(t) = tools.as_ref() {
-            session.set_tools(&t.specs())?;
-        }
-        let mut vision: Option<Vision> = None;
-        let load_vision = |vision: &mut Option<Vision>| -> Result<()> {
-            if vision.is_none() {
-                let mm = spec
+        if premier {
+            emit(Event::Ready {
+                model: spec.file.display().to_string(),
+                vision: spec
                     .mmproj
                     .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("aucun lecteur d'images configuré"))?;
-                emit(Event::Progress {
-                    message: "Chargement du lecteur d'images…".into(),
-                });
-                *vision = Some(model.vision(&cfg.model_path(mm))?);
+                    .is_some_and(|m| cfg.model_path(m).is_file()),
+                embeddings: embedder.is_some(),
+            });
+
+            premier = false;
+        }
+        let mut travaux: Vec<crate::outils::TravailGpu> = Vec::new();
+        {
+            let mut session = model.chat(&opts, &system, 1.0)?;
+            if let Some(t) = tools.as_ref() {
+                session.set_tools(&t.specs())?;
             }
-            Ok(())
-        };
-        while let Ok(req) = rx.recv() {
-            let outcome: Result<()> = (|| {
-                match req {
-                    Request::Send { text, image } => {
-                        let found = souvenirs::recall(cfg, &memory, embedder.as_mut(), &text)?;
-                        let extracts = docs::recall(
-                            &memory,
-                            embedder.as_mut(),
-                            &text,
-                            3,
-                            cfg.memory.max_distance,
-                        )?;
-                        let prompt = souvenirs::with_context(&text, &found, &extracts);
-                        let on_token = |piece: &str| {
-                            emit(Event::Token {
-                                text: piece.to_owned(),
-                            })
-                        };
-                        let (mut answer, mut stats) = match &image {
-                            Some(bytes) => {
-                                load_vision(&mut vision)?;
-                                session.ask_with_images(
-                                    vision.as_mut().expect("chargé juste avant"),
-                                    &[ImageInput::Bytes(bytes)],
-                                    &prompt,
-                                    1024,
-                                    on_token,
-                                )?
-                            }
-                            None => session.ask(&prompt, 1024, on_token)?,
-                        };
-                        // Appels d'outils : exécuter, rendre le résultat, laisser le modèle continuer.
-                        let mut etapes = 0;
-                        while let Some(call) = session.take_tool_call() {
-                            etapes += 1;
-                            emit(Event::ToolCall {
-                                name: call.name.clone(),
-                                args: serde_json::Value::Object(call.args.clone()),
-                            });
-                            let out = match tools.as_mut() {
-                                _ if etapes > MAX_ETAPES => ToolOutput::erreur(
-                                    "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
-                                ),
-                                Some(t) => t.call(&call),
-                                None => ToolOutput::erreur("aucun outil disponible"),
-                            };
-                            let _ = memory.journal_add(
-                                "outil",
-                                &format!(
-                                    "{} {} → {}",
-                                    call.name,
-                                    serde_json::Value::Object(call.args.clone()),
-                                    out.resume
-                                ),
-                            );
-                            emit(Event::ToolDone {
-                                name: call.name.clone(),
-                                ok: out.ok,
-                                resume: out.resume.clone(),
-                            });
-                            let mut response = out.response.clone();
-                            let images_ok = !out.images.is_empty()
-                                && match load_vision(&mut vision) {
-                                    Ok(()) => true,
-                                    Err(e) => {
-                                        response = serde_json::json!({
-                                            "erreur": format!("image reçue mais illisible : {e:#}")
-                                        });
-                                        false
-                                    }
-                                };
-                            let inputs: Vec<ImageInput<'_>> = if images_ok {
-                                out.images.iter().map(|b| ImageInput::Bytes(b)).collect()
-                            } else {
-                                Vec::new()
-                            };
-                            let imgs = if images_ok {
-                                Some((vision.as_mut().expect("chargé juste avant"), &inputs[..]))
-                            } else {
-                                None
-                            };
+            if let Some(e) = etat.take() {
+                session.restaurer(&e)?;
+            }
+            let mut vision: Option<Vision> = None;
+            let load_vision = |vision: &mut Option<Vision>| -> Result<()> {
+                if vision.is_none() {
+                    let mm = spec
+                        .mmproj
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("aucun lecteur d'images configuré"))?;
+                    emit(Event::Progress {
+                        message: "Chargement du lecteur d'images…".into(),
+                    });
+                    *vision = Some(model.vision(&cfg.model_path(mm))?);
+                }
+                Ok(())
+            };
+            while let Ok(req) = rx.recv() {
+                let outcome: Result<()> = (|| {
+                    match req {
+                        Request::Send { text, image } => {
+                            let found = souvenirs::recall(cfg, &memory, embedder.as_mut(), &text)?;
+                            let extracts = docs::recall(
+                                &memory,
+                                embedder.as_mut(),
+                                &text,
+                                3,
+                                cfg.memory.max_distance,
+                            )?;
+                            let prompt = souvenirs::with_context(&text, &found, &extracts);
                             let on_token = |piece: &str| {
                                 emit(Event::Token {
                                     text: piece.to_owned(),
                                 })
                             };
-                            let (suite, s2) = session
-                                .tool_response(&call.name, &response, imgs, 1024, on_token)?;
-                            if !answer.is_empty() && !suite.is_empty() {
-                                answer.push('\n');
+                            let (mut answer, mut stats) = match &image {
+                                Some(bytes) => {
+                                    load_vision(&mut vision)?;
+                                    session.ask_with_images(
+                                        vision.as_mut().expect("chargé juste avant"),
+                                        &[ImageInput::Bytes(bytes)],
+                                        &prompt,
+                                        1024,
+                                        on_token,
+                                    )?
+                                }
+                                None => session.ask(&prompt, 1024, on_token)?,
+                            };
+                            // Appels d'outils : exécuter, rendre le résultat, laisser le modèle continuer.
+                            let mut etapes = 0;
+                            while let Some(call) = session.take_tool_call() {
+                                etapes += 1;
+                                emit(Event::ToolCall {
+                                    name: call.name.clone(),
+                                    args: serde_json::Value::Object(call.args.clone()),
+                                });
+                                let out = match tools.as_mut() {
+                                    _ if etapes > MAX_ETAPES => ToolOutput::erreur(
+                                        "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
+                                    ),
+                                    Some(t) => t.call(&call),
+                                    None => ToolOutput::erreur("aucun outil disponible"),
+                                };
+                                let _ = memory.journal_add(
+                                    "outil",
+                                    &format!(
+                                        "{} {} → {}",
+                                        call.name,
+                                        serde_json::Value::Object(call.args.clone()),
+                                        out.resume
+                                    ),
+                                );
+                                emit(Event::ToolDone {
+                                    name: call.name.clone(),
+                                    ok: out.ok,
+                                    resume: out.resume.clone(),
+                                });
+                                let mut response = out.response.clone();
+                                let images_ok = !out.images.is_empty()
+                                    && match load_vision(&mut vision) {
+                                        Ok(()) => true,
+                                        Err(e) => {
+                                            response = serde_json::json!({
+                                                "erreur": format!("image reçue mais illisible : {e:#}")
+                                            });
+                                            false
+                                        }
+                                    };
+                                let inputs: Vec<ImageInput<'_>> = if images_ok {
+                                    out.images.iter().map(|b| ImageInput::Bytes(b)).collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                let imgs = if images_ok {
+                                    Some((
+                                        vision.as_mut().expect("chargé juste avant"),
+                                        &inputs[..],
+                                    ))
+                                } else {
+                                    None
+                                };
+                                let on_token = |piece: &str| {
+                                    emit(Event::Token {
+                                        text: piece.to_owned(),
+                                    })
+                                };
+                                let (suite, s2) = session
+                                    .tool_response(&call.name, &response, imgs, 1024, on_token)?;
+                                if !answer.is_empty() && !suite.is_empty() {
+                                    answer.push('\n');
+                                }
+                                answer.push_str(&suite);
+                                stats = s2;
                             }
-                            answer.push_str(&suite);
-                            stats = s2;
+                            let said = if image.is_some() {
+                                format!("[image] {text}")
+                            } else {
+                                text.clone()
+                            };
+                            memory.add_message(conversation, "user", &said)?;
+                            memory.add_message(conversation, "assistant", &answer)?;
+                            emit(Event::Answer {
+                                text: answer,
+                                prompt_tps: stats.prompt_tps,
+                                gen_tps: stats.gen_tps,
+                                ctx_used: stats.ctx_used,
+                                ctx_max: opts.n_ctx,
+                                memories_used: found.len(),
+                                extracts_used: extracts.len(),
+                            });
                         }
-                        let said = if image.is_some() {
-                            format!("[image] {text}")
-                        } else {
-                            text.clone()
-                        };
-                        memory.add_message(conversation, "user", &said)?;
-                        memory.add_message(conversation, "assistant", &answer)?;
-                        emit(Event::Answer {
-                            text: answer,
-                            prompt_tps: stats.prompt_tps,
-                            gen_tps: stats.gen_tps,
-                            ctx_used: stats.ctx_used,
-                            ctx_max: opts.n_ctx,
-                            memories_used: found.len(),
-                            extracts_used: extracts.len(),
-                        });
-                    }
-                    Request::Reset => {
-                        session.reset();
-                        emit(Event::Info {
-                            message: "Conversation effacée de ma mémoire de travail ; les souvenirs restent.".into(),
-                        });
-                    }
-                    Request::ListMemories { query } => {
-                        let items = match query.as_deref().map(str::trim) {
-                            Some(q) if !q.is_empty() => memory.search_text(q, 100)?,
-                            _ => memory.list_memories(200)?,
-                        };
-                        emit(Event::Memories { items });
-                    }
-                    Request::Forget { id } => {
-                        memory.delete_memory(id)?;
-                        emit(Event::Memories {
-                            items: memory.list_memories(200)?,
-                        });
-                    }
-                    Request::Remember { text } => {
-                        let emb = match embedder.as_mut() {
-                            Some(e) => Some(e.embed(&text)?),
-                            None => None,
-                        };
-                        memory.add_memory(MemoryKind::Fait, &text, 4, None, emb.as_deref())?;
-                        emit(Event::Memories {
-                            items: memory.list_memories(200)?,
-                        });
-                    }
-                    Request::AddDocument { name, bytes } => {
-                        let message =
-                            match docs::add_bytes(&mut memory, embedder.as_mut(), &name, &bytes)? {
+                        Request::Reset => {
+                            session.reset();
+                            emit(Event::Info {
+                                message: "Conversation effacée de ma mémoire de travail ; les souvenirs restent.".into(),
+                            });
+                        }
+                        Request::ListMemories { query } => {
+                            let items = match query.as_deref().map(str::trim) {
+                                Some(q) if !q.is_empty() => memory.search_text(q, 100)?,
+                                _ => memory.list_memories(200)?,
+                            };
+                            emit(Event::Memories { items });
+                        }
+                        Request::Forget { id } => {
+                            memory.delete_memory(id)?;
+                            emit(Event::Memories {
+                                items: memory.list_memories(200)?,
+                            });
+                        }
+                        Request::Remember { text } => {
+                            let emb = match embedder.as_mut() {
+                                Some(e) => Some(e.embed(&text)?),
+                                None => None,
+                            };
+                            memory.add_memory(MemoryKind::Fait, &text, 4, None, emb.as_deref())?;
+                            emit(Event::Memories {
+                                items: memory.list_memories(200)?,
+                            });
+                        }
+                        Request::AddDocument { name, bytes } => {
+                            let message = match docs::add_bytes(
+                                &mut memory,
+                                embedder.as_mut(),
+                                &name,
+                                &bytes,
+                            )? {
                                 Some(n) => {
                                     format!("« {name} » ajouté à ma base de savoir ({n} morceaux).")
                                 }
                                 None => format!("« {name} » est déjà dans ma base de savoir."),
                             };
-                        emit(Event::Info { message });
-                    }
-                    Request::Journal { genre, detail } => {
-                        memory.journal_add(&genre, &detail)?;
-                    }
-                    Request::ListJournal { genre } => {
-                        emit(Event::Journal {
-                            items: memory.journal(genre.as_deref(), 300)?,
-                        });
-                    }
-                    Request::Meta { key } => {
-                        emit(Event::Meta {
-                            value: memory.meta(&key)?,
-                            key,
-                        });
-                    }
-                    Request::Quit => return Err(anyhow::anyhow!("__quit__")),
-                    Request::Unlock { .. } | Request::Create { .. } | Request::Recover { .. } => {
-                        emit(Event::Info {
+                            emit(Event::Info { message });
+                        }
+                        Request::Journal { genre, detail } => {
+                            memory.journal_add(&genre, &detail)?;
+                        }
+                        Request::ListJournal { genre } => {
+                            emit(Event::Journal {
+                                items: memory.journal(genre.as_deref(), 300)?,
+                            });
+                        }
+                        Request::Meta { key } => {
+                            emit(Event::Meta {
+                                value: memory.meta(&key)?,
+                                key,
+                            });
+                        }
+                        Request::Quit => return Err(anyhow::anyhow!("__quit__")),
+                        Request::Unlock { .. }
+                        | Request::Create { .. }
+                        | Request::Recover { .. } => emit(Event::Info {
                             message: "Le coffre est déjà ouvert.".into(),
-                        })
+                        }),
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = outcome {
+                    if e.to_string() == "__quit__" {
+                        break;
+                    }
+                    emit(Event::Error {
+                        message: format!("{e:#}"),
+                    });
+                }
+                // Création d'image ou de vidéo demandée : libérer la carte graphique.
+                if let Some(t) = tools.as_mut() {
+                    travaux = t.travaux_gpu();
+                    if !travaux.is_empty() {
+                        etat = Some(session.sauver());
+                        break;
                     }
                 }
-                Ok(())
-            })();
-            if let Err(e) = outcome {
-                if e.to_string() == "__quit__" {
-                    break;
-                }
-                emit(Event::Error {
-                    message: format!("{e:#}"),
-                });
             }
         }
-    }
 
-    // Relire la conversation pour en garder les souvenirs.
-    let mut retained = Vec::new();
-    if !memory.messages(conversation)?.is_empty() {
+        if travaux.is_empty() {
+            // Relire la conversation pour en garder les souvenirs.
+            let mut retained = Vec::new();
+            if !memory.messages(conversation)?.is_empty() {
+                emit(Event::Progress {
+                    message: "Je relis notre conversation pour m'en souvenir…".into(),
+                });
+                retained = souvenirs::extract(&model, &memory, embedder.as_mut(), conversation)?;
+            }
+            emit(Event::Closed { retained });
+            return Ok(());
+        }
+        // Carte graphique libérée : le modèle est déchargé pendant les travaux.
+        drop(model);
         emit(Event::Progress {
-            message: "Je relis notre conversation pour m'en souvenir…".into(),
+            message: "Carte graphique libérée pour la création…".into(),
         });
-        retained = souvenirs::extract(&model, &memory, embedder.as_mut(), conversation)?;
+        for t in travaux {
+            t();
+        }
+        emit(Event::Progress {
+            message: "Je reprends ma place sur la carte graphique…".into(),
+        });
     }
-    emit(Event::Closed { retained });
-    Ok(())
 }

@@ -149,7 +149,8 @@ async function joindreImage(f) {
 $("fichier-image").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  await joindreImage(f);
+  if (f.type.startsWith("video/")) await joindreVideo(f);
+  else await joindreImage(f);
   e.target.value = "";
 });
 
@@ -170,6 +171,8 @@ document.addEventListener("drop", async (e) => {
   for (const f of e.dataTransfer.files) {
     if (f.type.startsWith("image/")) {
       await joindreImage(f);
+    } else if (f.type.startsWith("video/")) {
+      await joindreVideo(f);
     } else if (EXT_DOCS.test(f.name)) {
       bulle("info", `Lecture de « ${f.name} »…`);
       const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
@@ -359,7 +362,10 @@ const NOMS_OUTILS = {
   page_precedente: () => "Je reviens à la page précédente",
   defiler: () => "Je fais défiler la page",
   voir_page: () => "Je regarde la page",
-  creer_image: (a) => "Je dessine : " + (a.description || "").slice(0, 80),
+  creer_image: (a) => "Je prépare une image : " + (a.description || "").slice(0, 80),
+  retoucher_image: (a) => "Je prépare la retouche : " + (a.consigne || "").slice(0, 80),
+  creer_video: (a) => "Je prépare une vidéo : " + (a.description || "").slice(0, 80),
+  retoucher_video: (a) => "Je prépare la vidéo modifiée : " + (a.consigne || "").slice(0, 80),
   executer_python: () => "J'exécute un programme Python (bac à sable)",
 };
 function decrireOutil(nom, args) {
@@ -445,23 +451,43 @@ listen("voix", ({ payload: ev }) => {
   }
 });
 
-// ---------------------------------------------------------------- images créées
-listen("image_creee", ({ payload: im }) => {
+// ---------------------------------------------------------------- créations (images, vidéos)
+listen("creation_debut", ({ payload: c }) => bulle("info", "🎨 Création en cours (carte graphique libérée, je reviens après) : " + c.titre));
+listen("creation_erreur", ({ payload: c }) => bulle("info", "Création impossible (" + c.titre + ") : " + c.message));
+listen("creation", ({ payload: c }) => {
   const b = bulle("embryon image-creee");
-  const octets = Uint8Array.from(atob(im.png), (c) => c.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([octets], { type: "image/png" }));
-  const img = document.createElement("img");
-  img.src = url;
-  img.alt = im.description;
-  img.title = im.description;
+  const octets = Uint8Array.from(atob(c.donnees), (x) => x.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([octets], { type: c.mime }));
+  const video = c.mime.startsWith("video/");
+  const media = document.createElement(video ? "video" : "img");
+  media.src = url;
+  media.title = c.titre;
+  if (video) {
+    media.controls = true;
+    media.loop = true;
+    media.autoplay = true;
+    media.muted = true;
+  } else {
+    media.alt = c.titre;
+  }
   const a = document.createElement("a");
   a.href = url;
-  a.download = "embryon-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".png";
-  a.textContent = "Enregistrer l'image";
+  a.download = "embryon-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + (video ? ".webm" : ".png");
+  a.textContent = video ? "Enregistrer la vidéo" : "Enregistrer l'image";
   a.className = "lien";
-  b.append(img, a);
+  const t = document.createElement("div");
+  t.className = "stats";
+  t.textContent = c.titre + " · " + c.secondes + " s";
+  b.append(media, a, t);
   $("fil").scrollTop = $("fil").scrollHeight;
 });
+
+// Vidéo jointe : gardée côté Embryon pour la modifier (pas envoyée au lecteur d'images).
+async function joindreVideo(f) {
+  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  await invoke("joindre_video", { octets, nom: f.name });
+  bulle("info", "🎞 Vidéo jointe : « " + f.name + " ». Dis à Embryon comment la modifier.");
+}
 
 listen("accessoires", ({ payload: c }) => {
   for (const a of c.branches) bulle("info", `Branché : ${a.nom} (${a.detail})`);

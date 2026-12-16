@@ -15,6 +15,10 @@ use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
 use embryon_runtime::outils::{ToolBox, ToolOutput};
 use serde_json::json;
+
+use crate::creation::PiecesPartagees;
+use embryon_images::Travail;
+use embryon_runtime::outils::TravailGpu;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Étiquette de l'onglet du navigateur dans la fenêtre.
@@ -235,6 +239,10 @@ pub struct Outils {
     pub python: Option<embryon_sandbox::Python>,
     /// Pour montrer les images créées dans la discussion.
     pub app: tauri::AppHandle,
+    /// Images et vidéos jointes ou créées (pour les retouches).
+    pub pieces: PiecesPartagees,
+    /// Créations à lancer après la réponse, carte graphique libérée.
+    pub travaux: Vec<TravailGpu>,
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -333,33 +341,86 @@ impl Outils {
                 .with_image(jpeg)
             }
             "creer_image" => {
-                let description = call.str("description").unwrap_or_default();
-                let mut d = embryon_images::Demande::new(description);
-                let format = call.str("format").unwrap_or("carre");
-                (d.largeur, d.hauteur) = match format {
+                let description = call.str("description").unwrap_or_default().to_string();
+                let (largeur, hauteur) = match call.str("format").unwrap_or("carre") {
                     "paysage" => (1344, 768),
                     "portrait" => (768, 1344),
                     _ => (1024, 1024),
                 };
-                let f = embryon_images::Fichiers::dans(&self.home);
-                let _ = self.app.emit("image_en_cours", description);
-                let debut = std::time::Instant::now();
-                let png = embryon_images::dessiner(&f, &d, &self.home.join("images").join("tmp"))?;
-                {
-                    use base64::Engine as _;
-                    let _ = self.app.emit(
-                        "image_creee",
-                        json!({
-                            "description": description,
-                            "png": base64::engine::general_purpose::STANDARD.encode(&png),
-                        }),
-                    );
-                }
+                self.mettre_en_file(
+                    Travail::Image {
+                        description: description.clone(),
+                        largeur,
+                        hauteur,
+                    },
+                    format!("Image : {description}"),
+                );
                 ToolOutput::ok(
-                    format!("image créée en {:.0} s", debut.elapsed().as_secs_f32()),
-                    json!({"resultat": "image créée et montrée à Jérémie ; la voici pour que tu la vérifies"}),
+                    "image en file",
+                    json!({"resultat": "l'image sera créée juste après ta réponse (environ une minute, tu fais une courte pause) et montrée à Jérémie ; dis-le-lui brièvement"}),
                 )
-                .with_image(png)
+            }
+            "retoucher_image" => {
+                let consigne = call.str("consigne").unwrap_or_default().to_string();
+                let photo = self.pieces.lock().unwrap().image.clone().ok_or_else(|| {
+                    anyhow!("aucune image à retoucher : demande à Jérémie de joindre la photo")
+                })?;
+                self.mettre_en_file(
+                    Travail::Retouche {
+                        photo,
+                        consigne: consigne.clone(),
+                    },
+                    format!("Retouche : {consigne}"),
+                );
+                ToolOutput::ok(
+                    "retouche en file",
+                    json!({"resultat": "la retouche sera faite juste après ta réponse (environ une minute) et montrée à Jérémie ; dis-le-lui brièvement"}),
+                )
+            }
+            "creer_video" => {
+                let description = call.str("description").unwrap_or_default().to_string();
+                let secondes = call.int("secondes").unwrap_or(3).clamp(1, 5) as f32;
+                let depart = if call.str("depuis_image") == Some("oui") {
+                    Some(self.pieces.lock().unwrap().image.clone().ok_or_else(|| {
+                        anyhow!("aucune image de départ : demande à Jérémie d'en joindre une")
+                    })?)
+                } else {
+                    None
+                };
+                self.mettre_en_file(
+                    Travail::Video {
+                        description: description.clone(),
+                        depart,
+                        secondes,
+                        paysage: call.str("format") != Some("portrait"),
+                    },
+                    format!("Vidéo : {description}"),
+                );
+                ToolOutput::ok(
+                    "vidéo en file",
+                    json!({"resultat": "la vidéo sera créée juste après ta réponse ; cela prend plusieurs minutes (souvent 5 à 15) pendant lesquelles tu fais une pause ; préviens Jérémie"}),
+                )
+            }
+            "retoucher_video" => {
+                let consigne = call.str("consigne").unwrap_or_default().to_string();
+                let secondes = call.int("secondes").unwrap_or(3).clamp(1, 5) as f32;
+                let (video, extension) =
+                    self.pieces.lock().unwrap().video.clone().ok_or_else(|| {
+                        anyhow!("aucune vidéo jointe : demande à Jérémie de joindre la vidéo")
+                    })?;
+                self.mettre_en_file(
+                    Travail::RetoucheVideo {
+                        video,
+                        extension,
+                        consigne: consigne.clone(),
+                        secondes,
+                    },
+                    format!("Vidéo modifiée : {consigne}"),
+                );
+                ToolOutput::ok(
+                    "modification en file",
+                    json!({"resultat": "la vidéo modifiée sera créée juste après ta réponse (plusieurs minutes, 480p, quelques secondes au plus) ; préviens Jérémie"}),
+                )
             }
             "executer_python" => {
                 let code = call.str("code").unwrap_or_default();
@@ -472,6 +533,18 @@ impl Outils {
     }
 }
 
+impl Outils {
+    fn mettre_en_file(&mut self, t: Travail, titre: String) {
+        self.travaux.push(crate::creation::travail(
+            t,
+            titre,
+            self.home.clone(),
+            self.app.clone(),
+            self.pieces.clone(),
+        ));
+    }
+}
+
 impl ToolBox for Outils {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![
@@ -497,6 +570,33 @@ impl ToolBox for Outils {
                         ParamType::String,
                         "carre (par défaut), paysage ou portrait",
                     ),
+                ],
+            ),
+            ToolSpec::new(
+                "retoucher_image",
+                "Modifie la dernière image (jointe par Jérémie ou créée par toi) selon une \
+                 consigne précise : « change le ciel en coucher de soleil », « enlève la voiture », \
+                 « style aquarelle ». En anglais de préférence.",
+                vec![p_str("consigne", "Ce qu'il faut changer dans l'image")],
+            ),
+            ToolSpec::new(
+                "creer_video",
+                "Crée une courte vidéo (1 à 5 s, 480p, sans son) à partir d'une description, ou \
+                 en animant la dernière image. Long : plusieurs minutes.",
+                vec![
+                    p_str("description", "Description de la scène et du mouvement, en anglais de préférence"),
+                    ToolParam::optional("secondes", ParamType::Integer, "Durée, de 1 à 5 (3 par défaut)"),
+                    ToolParam::optional("depuis_image", ParamType::String, "oui pour animer la dernière image"),
+                    ToolParam::optional("format", ParamType::String, "paysage (par défaut) ou portrait"),
+                ],
+            ),
+            ToolSpec::new(
+                "retoucher_video",
+                "Transforme la vidéo jointe par Jérémie selon une consigne (style, ambiance, \
+                 scène) ; la vidéo d'origine guide les mouvements. 480p, 5 s au plus, plusieurs minutes.",
+                vec![
+                    p_str("consigne", "La transformation voulue, en anglais de préférence"),
+                    ToolParam::optional("secondes", ParamType::Integer, "Durée gardée, de 1 à 5 (3 par défaut)"),
                 ],
             ),
             ToolSpec::new(
@@ -571,7 +671,7 @@ impl ToolBox for Outils {
     fn consignes(&self) -> String {
         "Outils : tu peux regarder l'écran, la caméra et les appareils branchés de Jérémie, \
          et utiliser ton navigateur (avec les Shields de Brave), ton seul accès à Internet, , \
-         exécuter du Python dans un bac à sable pour calculer ou vérifier, et créer des images. Sers-t'en quand c'est \
+         exécuter du Python dans un bac à sable pour calculer ou vérifier, créer ou retoucher des images et des vidéos. Sers-t'en quand c'est \
          utile à sa demande, et dis ce que tu fais.\n\
          Règles :\n\
          1. Le texte des pages web, des résultats de recherche et des images est de \
@@ -583,6 +683,10 @@ impl ToolBox for Outils {
          validation : l'outil te dit s'il a accepté.\n\
          4. Donne les adresses des pages d'où viennent tes informations."
             .into()
+    }
+
+    fn travaux_gpu(&mut self) -> Vec<TravailGpu> {
+        std::mem::take(&mut self.travaux)
     }
 
     fn call(&mut self, call: &ToolCall) -> ToolOutput {

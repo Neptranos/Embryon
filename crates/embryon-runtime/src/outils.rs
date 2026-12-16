@@ -55,7 +55,16 @@ pub trait ToolBox: Send {
     fn consignes(&self) -> String;
     /// Exécute un appel (peut attendre une validation de Jérémie).
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
+    /// Travaux qui ont besoin de toute la carte graphique (création d'image, de
+    /// vidéo), demandés pendant la réponse. L'agent les lance après sa réponse,
+    /// modèle déchargé, puis recharge le modèle et reprend la conversation telle quelle.
+    fn travaux_gpu(&mut self) -> Vec<TravailGpu> {
+        Vec::new()
+    }
 }
+
+/// Travail exécuté carte graphique libérée.
+pub type TravailGpu = Box<dyn FnOnce() + Send>;
 
 /// Nombre maximal d'appels d'outils pour une seule réponse.
 pub const MAX_ETAPES: usize = 12;

@@ -95,6 +95,21 @@ pub struct GenStats {
     pub ctx_used: usize,
 }
 
+/// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
+/// temps de libérer la carte graphique (création d'image) puis restauré.
+pub struct EtatSession {
+    data: Vec<u8>,
+    n_past: i32,
+    close_pending: bool,
+}
+
+impl EtatSession {
+    /// Taille en octets.
+    pub fn taille(&self) -> usize {
+        self.data.len()
+    }
+}
+
 /// Une conversation en cours avec un modèle.
 pub struct ChatSession<'m> {
     ctx: LlamaContext<'m>,
@@ -168,6 +183,37 @@ impl<'m> ChatSession<'m> {
         self.ctx
             .lora_adapter_set(adapter, scale)
             .context("activation de l'adaptateur LoRA")
+    }
+
+    /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
+    /// même modèle, la même invite système et les mêmes outils).
+    pub fn sauver(&self) -> EtatSession {
+        let taille = self.ctx.get_state_size();
+        let mut data = vec![0u8; taille];
+        // SAFETY : `data` a la taille maximale annoncée par llama.cpp.
+        let n = unsafe { self.ctx.copy_state_data(data.as_mut_ptr()) };
+        data.truncate(n);
+        EtatSession {
+            data,
+            n_past: self.n_past,
+            close_pending: self.close_pending,
+        }
+    }
+
+    /// Restaure un état copié par [`sauver`](Self::sauver).
+    pub fn restaurer(&mut self, etat: &EtatSession) -> Result<()> {
+        if etat.n_past == 0 {
+            return Ok(());
+        }
+        // SAFETY : données produites par `copy_state_data` pour ce même modèle.
+        let lu = unsafe { self.ctx.set_state_data(&etat.data) };
+        if lu == 0 {
+            bail!("état de la conversation illisible");
+        }
+        self.n_past = etat.n_past;
+        self.close_pending = etat.close_pending;
+        self.pending_call = None;
+        Ok(())
     }
 
     /// Oublie la conversation (vide le cache KV).

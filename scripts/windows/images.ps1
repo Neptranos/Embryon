@@ -1,15 +1,18 @@
 <#
 .SYNOPSIS
-    Installe la création d'images d'Embryon : stable-diffusion.cpp (Vulkan) et Z-Image-Turbo.
+    Installe la création d'images et de vidéos d'Embryon : stable-diffusion.cpp (Vulkan) et ses modèles.
 
 .DESCRIPTION
     - sd-cli.exe : dernière version publiée de github.com/leejet/stable-diffusion.cpp (MIT), Vulkan.
-    - Modèles (Hugging Face, ~6 Go) : Z-Image-Turbo GGUF (Apache 2.0), son encodeur de texte
-      Qwen3-4B-Instruct-2507 GGUF (Apache 2.0) et le VAE de FLUX (Apache 2.0).
+    - Modèles (Hugging Face, tous Apache 2.0) :
+      images : Z-Image-Turbo + Qwen3-4B-Instruct-2507 + VAE de FLUX (~6 Go) ;
+      retouche : FLUX.2 klein 4B + Qwen3-4B + VAE de FLUX.2 (~5 Go) ;
+      vidéo : Wan 2.2 TI2V 5B, Wan 2.1 VACE 1.3B, leurs VAE et l'encodeur UMT5-XXL (~9 Go).
+    - FFmpeg (winget) : lire les vidéos MP4 que Jérémie veut modifier.
     Relançable sans risque : ce qui est déjà là est gardé.
 #>
 [CmdletBinding()]
-param([switch] $Force, [switch] $SansModeles)
+param([switch] $Force, [switch] $SansModeles, [switch] $SansVideo, [switch] $VerifierSeulement)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -17,7 +20,8 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Outils = Join-Path $EmbryonHome 'outils\stable-diffusion'
 $Modeles = Join-Path $EmbryonHome 'modeles\images'
-New-Item -ItemType Directory -Force -Path $Outils, $Modeles | Out-Null
+$Videos = Join-Path $EmbryonHome 'modeles\video'
+New-Item -ItemType Directory -Force -Path $Outils, $Modeles, $Videos | Out-Null
 
 # 1. stable-diffusion.cpp (Vulkan)
 $Cli = Join-Path $Outils 'sd-cli.exe'
@@ -43,16 +47,20 @@ if ($Force -or -not (Test-Path $Cli)) {
 if ($SansModeles) { return }
 
 # 2. Modèles : on choisit le fichier dans la liste du dépôt Hugging Face.
-function Get-FichierHf([string] $Depot, [string[]] $Motifs, [string] $Nom) {
-    $dest = Join-Path $Modeles $Nom
-    if (-not $Force -and (Test-Path $dest)) { Write-Ok "$Nom déjà présent"; return }
-    $info = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$Depot" -Headers @{ 'User-Agent' = 'embryon-installer' }
-    $fichier = $null
-    foreach ($m in $Motifs) {
-        $fichier = $info.siblings.rfilename | Where-Object { $_ -like $m } | Select-Object -First 1
+function Get-FichierHf([string[]] $Depots, [string[]] $Motifs, [string] $Nom, [string] $Dossier = $Modeles) {
+    $dest = Join-Path $Dossier $Nom
+    if (-not $Force -and -not $VerifierSeulement -and (Test-Path $dest)) { Write-Ok "$Nom déjà présent"; return }
+    $fichier = $null; $Depot = $null
+    foreach ($d in $Depots) {
+        try { $info = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$d" -Headers @{ 'User-Agent' = 'embryon-installer' } } catch { continue }
+        foreach ($m in $Motifs) {
+            $fichier = $info.siblings.rfilename | Where-Object { $_ -like $m } | Select-Object -First 1
+            if ($fichier) { $Depot = $d; break }
+        }
         if ($fichier) { break }
     }
-    if (-not $fichier) { throw "Aucun fichier $($Motifs -join ' / ') dans $Depot." }
+    if (-not $fichier) { throw "Aucun fichier $($Motifs -join ' / ') dans $($Depots -join ', ')." }
+    if ($VerifierSeulement) { Write-Ok "$Nom : $Depot/$fichier"; return }
     Write-Etape "Téléchargement de $Depot/$fichier…"
     $part = "$dest.part"
     curl.exe -L --fail --retry 4 --retry-delay 3 -sS -o $part "https://huggingface.co/$Depot/resolve/main/$fichier"
@@ -63,3 +71,26 @@ function Get-FichierHf([string] $Depot, [string[]] $Motifs, [string] $Nom) {
 Get-FichierHf 'leejet/Z-Image-Turbo-GGUF' @('*Q4_K_M.gguf', '*Q4_K*.gguf', '*Q4_0.gguf') 'z-image-turbo.gguf'
 Get-FichierHf 'unsloth/Qwen3-4B-Instruct-2507-GGUF' @('*Q4_K_M.gguf') 'qwen3-4b-instruct.gguf'
 Get-FichierHf 'Comfy-Org/z_image_turbo' @('split_files/vae/ae.safetensors', '*vae*.safetensors') 'ae.safetensors'
+
+# Retouche de photos : FLUX.2 klein 4B.
+Get-FichierHf 'leejet/FLUX.2-klein-4B-GGUF' @('*Q4_K_M.gguf', '*Q4_K*.gguf', '*Q4_0.gguf') 'flux2-klein-4b.gguf'
+Get-FichierHf 'unsloth/Qwen3-4B-GGUF' @('*Q4_K_M.gguf') 'qwen3-4b.gguf'
+Get-FichierHf @('Comfy-Org/flux2-klein-4B', 'Comfy-Org/flux2-dev') @('split_files/vae/*.safetensors', '*vae*.safetensors') 'flux2-vae.safetensors'
+
+if ($SansVideo) { return }
+
+# Vidéo : Wan 2.2 TI2V 5B (création) et Wan 2.1 VACE 1.3B (modification).
+Get-FichierHf 'QuantStack/Wan2.2-TI2V-5B-GGUF' @('*Q4_K_M.gguf', '*Q4_K*.gguf') 'wan2.2-ti2v-5b.gguf' $Videos
+Get-FichierHf 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged' @('split_files/vae/wan2.2_vae.safetensors') 'wan2.2-vae.safetensors' $Videos
+Get-FichierHf 'calcuis/wan-1.3b-gguf' @('*vace*q8_0*.gguf', '*vace*.gguf') 'wan2.1-vace-1.3b.gguf' $Videos
+Get-FichierHf 'Comfy-Org/Wan_2.1_ComfyUI_repackaged' @('split_files/vae/wan_2.1_vae.safetensors') 'wan2.1-vae.safetensors' $Videos
+Get-FichierHf 'city96/umt5-xxl-encoder-gguf' @('*Q4_K_M.gguf', '*Q5_K_M.gguf', '*Q8_0.gguf') 'umt5-xxl-encoder.gguf' $Videos
+
+if ($VerifierSeulement) { return }
+
+# FFmpeg : sd-cli s'en sert pour lire les vidéos MP4 (trouvé dans le PATH).
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    Write-Etape 'Installation de FFmpeg (lecture des vidéos MP4)…'
+    winget install --id Gyan.FFmpeg --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+    Update-Path
+}

@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod creation;
 mod hello;
 mod outils;
 mod vision;
@@ -32,11 +33,15 @@ fn agent_send(
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
+    pieces: tauri::State<'_, creation::PiecesPartagees>,
     request: Request,
 ) {
     let request = match request {
         Request::Send { text, image } => {
             voix.message_tape();
+            if let Some(i) = &image {
+                pieces.lock().unwrap().image = Some(i.clone());
+            }
             let (text, image) = vision.joindre(text, image);
             Request::Send { text, image }
         }
@@ -87,6 +92,17 @@ fn capteur_basculer(
             if allume { "allumé" } else { "coupé" }
         ),
     });
+}
+
+/// Vidéo jointe par Jérémie (pour « retoucher_video ») : gardée en mémoire vive.
+#[tauri::command]
+fn joindre_video(
+    pieces: tauri::State<'_, creation::PiecesPartagees>,
+    octets: Vec<u8>,
+    nom: String,
+) {
+    let ext = nom.rsplit('.').next().unwrap_or("mp4").to_string();
+    pieces.lock().unwrap().video = Some((octets, ext));
 }
 
 /// Vision en direct allumée ou coupée par Jérémie (bouton 👁). Renvoie l'état final.
@@ -307,6 +323,7 @@ fn main() {
                     let _ = h.emit("validation_close", d);
                 });
             }
+            let pieces: creation::PiecesPartagees = Default::default();
             let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
             let tools = Outils {
                 capteurs: capteurs.clone(),
@@ -316,6 +333,8 @@ fn main() {
                 home: cfg.home.clone(),
                 python: None,
                 app: handle.clone(),
+                pieces: pieces.clone(),
+                travaux: Vec::new(),
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
@@ -357,6 +376,7 @@ fn main() {
             app.manage(voix);
             app.manage(vision);
             app.manage(porte);
+            app.manage(pieces);
             app.manage(agent);
             app.manage(capteurs.clone());
             app.manage(approbations);
@@ -384,6 +404,7 @@ fn main() {
             accessoires,
             validation_repondre,
             vision_directe,
+            joindre_video,
             navigateur_ouvrir,
             navigateur_aller,
             navigateur_retour,

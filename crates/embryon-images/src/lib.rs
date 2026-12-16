@@ -1,9 +1,14 @@
-//! Création d'images : [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
-//! (MIT, même famille que llama.cpp, Vulkan) avec Z-Image-Turbo (Apache 2.0).
+//! Création et retouche d'images et de vidéos :
+//! [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT, même
+//! famille que llama.cpp, Vulkan), modèles sous licence Apache 2.0 :
+//! - images : Z-Image-Turbo ;
+//! - retouche de photo : FLUX.2 klein 4B (photo de référence + consigne) ;
+//! - vidéo : Wan 2.2 TI2V 5B (depuis un texte ou une image de départ) ;
+//! - modification de vidéo : Wan 2.1 VACE 1.3B (la vidéo d'origine guide la nouvelle).
 //!
 //! `sd-cli` tourne dans **un processus à part** : il embarque sa propre copie de ggml,
 //! qui entrerait en conflit avec celle de llama.cpp dans le même exécutable. Il ne va
-//! pas sur Internet ; l'image produite est relue puis son fichier effacé.
+//! pas sur Internet ; les fichiers de travail sont effacés après coup.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,13 +16,30 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+/// Invite négative recommandée par Wan (en chinois, comme dans ses exemples officiels).
+const NEGATIF_WAN: &str = "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走";
+
+/// Images par seconde des vidéos produites.
+pub const FPS: u32 = 16;
+
 /// Fichiers attendus (installés par scripts/windows/images.ps1).
 #[derive(Debug, Clone)]
 pub struct Fichiers {
     pub sd_cli: PathBuf,
+    // Images (Z-Image-Turbo).
     pub diffusion: PathBuf,
     pub vae: PathBuf,
     pub llm: PathBuf,
+    // Retouche (FLUX.2 klein 4B).
+    pub retouche: PathBuf,
+    pub retouche_vae: PathBuf,
+    pub retouche_llm: PathBuf,
+    // Vidéo (Wan 2.2 TI2V 5B) et modification de vidéo (Wan 2.1 VACE 1.3B).
+    pub video: PathBuf,
+    pub video_vae: PathBuf,
+    pub video_vace: PathBuf,
+    pub video_vace_vae: PathBuf,
+    pub t5: PathBuf,
 }
 
 impl Fichiers {
@@ -25,6 +47,7 @@ impl Fichiers {
     pub fn dans(home: &Path) -> Self {
         let outils = home.join("outils").join("stable-diffusion");
         let m = home.join("modeles").join("images");
+        let v = home.join("modeles").join("video");
         Self {
             sd_cli: outils.join(if cfg!(windows) {
                 "sd-cli.exe"
@@ -34,46 +57,71 @@ impl Fichiers {
             diffusion: m.join("z-image-turbo.gguf"),
             vae: m.join("ae.safetensors"),
             llm: m.join("qwen3-4b-instruct.gguf"),
+            retouche: m.join("flux2-klein-4b.gguf"),
+            retouche_vae: m.join("flux2-vae.safetensors"),
+            retouche_llm: m.join("qwen3-4b.gguf"),
+            video: v.join("wan2.2-ti2v-5b.gguf"),
+            video_vae: v.join("wan2.2-vae.safetensors"),
+            video_vace: v.join("wan2.1-vace-1.3b.gguf"),
+            video_vace_vae: v.join("wan2.1-vae.safetensors"),
+            t5: v.join("umt5-xxl-encoder.gguf"),
         }
     }
 
-    /// Fichiers absents.
-    pub fn manquants(&self) -> Vec<&Path> {
-        [&self.sd_cli, &self.diffusion, &self.vae, &self.llm]
-            .into_iter()
-            .filter(|p| !p.is_file())
-            .map(PathBuf::as_path)
-            .collect()
+    /// Fichiers nécessaires à un travail.
+    fn requis(&self, t: &Travail) -> Vec<&Path> {
+        let mut r = vec![self.sd_cli.as_path()];
+        match t {
+            Travail::Image { .. } => {
+                r.extend([&self.diffusion, &self.vae, &self.llm].map(|p| p.as_path()))
+            }
+            Travail::Retouche { .. } => r.extend(
+                [&self.retouche, &self.retouche_vae, &self.retouche_llm].map(|p| p.as_path()),
+            ),
+            Travail::Video { .. } => {
+                r.extend([&self.video, &self.video_vae, &self.t5].map(|p| p.as_path()))
+            }
+            Travail::RetoucheVideo { .. } => {
+                r.extend([&self.video_vace, &self.video_vace_vae, &self.t5].map(|p| p.as_path()))
+            }
+        }
+        r
     }
 }
 
-/// Réglages d'une image.
+/// Ce qu'il faut créer.
 #[derive(Debug, Clone)]
-pub struct Demande {
-    pub description: String,
-    pub largeur: u32,
-    pub hauteur: u32,
-    /// Étapes de diffusion (8 pour Z-Image-Turbo).
-    pub etapes: u32,
-    pub graine: Option<u64>,
-    /// Garder les poids en mémoire vive et ne les monter sur la carte graphique
-    /// qu'au besoin (moins de VRAM, un peu plus lent).
-    pub economie_vram: bool,
-    pub delai_max: Duration,
+pub enum Travail {
+    /// Image à partir d'une description.
+    Image {
+        description: String,
+        largeur: u32,
+        hauteur: u32,
+    },
+    /// Photo modifiée selon une consigne (« mets un ciel de coucher de soleil »).
+    Retouche { photo: Vec<u8>, consigne: String },
+    /// Vidéo à partir d'une description, éventuellement d'une image de départ.
+    Video {
+        description: String,
+        depart: Option<Vec<u8>>,
+        secondes: f32,
+        paysage: bool,
+    },
+    /// Vidéo transformée selon une consigne (style, scène), guidée par l'originale.
+    RetoucheVideo {
+        video: Vec<u8>,
+        /// Extension du fichier d'origine (mp4, webm, avi…).
+        extension: String,
+        consigne: String,
+        secondes: f32,
+    },
 }
 
-impl Demande {
-    pub fn new(description: impl Into<String>) -> Self {
-        Self {
-            description: description.into(),
-            largeur: 1024,
-            hauteur: 1024,
-            etapes: 8,
-            graine: None,
-            economie_vram: true,
-            delai_max: Duration::from_secs(600),
-        }
-    }
+/// Résultat : octets et type (image/png ou video/webm).
+#[derive(Debug, Clone)]
+pub struct Rendu {
+    pub octets: Vec<u8>,
+    pub mime: &'static str,
 }
 
 /// Arrondit une taille au multiple de 64 le plus proche, entre 256 et 1536.
@@ -81,64 +129,168 @@ pub fn taille_valide(px: u32) -> u32 {
     (((px.clamp(256, 1536) + 32) / 64) * 64).clamp(256, 1536)
 }
 
-/// Arguments de `sd-cli` pour une demande.
-pub fn arguments(f: &Fichiers, d: &Demande, sortie: &Path) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "--diffusion-model".into(),
-        f.diffusion.display().to_string(),
-        "--vae".into(),
-        f.vae.display().to_string(),
-        "--llm".into(),
-        f.llm.display().to_string(),
-        "-p".into(),
-        d.description.clone(),
-        "--cfg-scale".into(),
-        "1.0".into(),
-        "--steps".into(),
-        d.etapes.to_string(),
-        "-W".into(),
-        taille_valide(d.largeur).to_string(),
-        "-H".into(),
-        taille_valide(d.hauteur).to_string(),
-        "-o".into(),
-        sortie.display().to_string(),
-    ];
-    if let Some(s) = d.graine {
-        a.push("-s".into());
-        a.push(s.to_string());
-    } else {
-        a.push("-s".into());
-        a.push("-1".into());
+/// Nombre d'images pour une durée (Wan veut 4n+1), entre 1 et 5 s.
+pub fn images_video(secondes: f32) -> u32 {
+    let n = (secondes.clamp(1.0, 5.0) * FPS as f32).round() as u32;
+    (n / 4) * 4 + 1
+}
+
+fn p(x: &Path) -> String {
+    x.display().to_string()
+}
+
+/// Arguments de `sd-cli` pour un travail. `entree` : fichier d'entrée déjà écrit.
+pub fn arguments(f: &Fichiers, t: &Travail, entree: Option<&Path>, sortie: &Path) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
+    match t {
+        Travail::Image {
+            description,
+            largeur,
+            hauteur,
+        } => {
+            push(&["--diffusion-model", &p(&f.diffusion), "--vae", &p(&f.vae)]);
+            push(&["--llm", &p(&f.llm), "-p", description]);
+            push(&["--cfg-scale", "1.0", "--steps", "8"]);
+            push(&["-W", &taille_valide(*largeur).to_string()]);
+            push(&["-H", &taille_valide(*hauteur).to_string()]);
+        }
+        Travail::Retouche { consigne, .. } => {
+            push(&[
+                "--diffusion-model",
+                &p(&f.retouche),
+                "--vae",
+                &p(&f.retouche_vae),
+            ]);
+            push(&["--llm", &p(&f.retouche_llm), "-p", consigne]);
+            push(&["--cfg-scale", "1.0", "--steps", "4"]);
+            if let Some(e) = entree {
+                push(&["-r", &p(e)]);
+            }
+        }
+        Travail::Video {
+            description,
+            secondes,
+            paysage,
+            ..
+        } => {
+            let (w, h) = if *paysage {
+                ("832", "480")
+            } else {
+                ("480", "832")
+            };
+            push(&["-M", "vid_gen", "--diffusion-model", &p(&f.video)]);
+            push(&["--vae", &p(&f.video_vae), "--t5xxl", &p(&f.t5)]);
+            push(&["-p", description, "-n", NEGATIF_WAN]);
+            push(&[
+                "--cfg-scale",
+                "6.0",
+                "--sampling-method",
+                "euler",
+                "--flow-shift",
+                "3.0",
+            ]);
+            push(&["-W", w, "-H", h, "--fps", &FPS.to_string()]);
+            push(&["--video-frames", &images_video(*secondes).to_string()]);
+            if let Some(e) = entree {
+                push(&["-i", &p(e)]);
+            }
+        }
+        Travail::RetoucheVideo {
+            consigne, secondes, ..
+        } => {
+            push(&["-M", "vid_gen", "--diffusion-model", &p(&f.video_vace)]);
+            push(&["--vae", &p(&f.video_vace_vae), "--t5xxl", &p(&f.t5)]);
+            push(&["-p", consigne, "-n", NEGATIF_WAN]);
+            push(&["--cfg-scale", "6.0", "--sampling-method", "euler"]);
+            push(&["-W", "832", "-H", "480", "--fps", &FPS.to_string()]);
+            push(&["--video-frames", &images_video(*secondes).to_string()]);
+            if let Some(e) = entree {
+                push(&["--control-video", &p(e)]);
+            }
+        }
     }
-    if d.economie_vram {
-        a.push("--offload-to-cpu".into());
-    }
+    push(&["-o", &p(sortie), "-s", "-1"]);
     a
 }
 
-/// Crée une image et renvoie le PNG.
-pub fn dessiner(f: &Fichiers, d: &Demande, dossier_tmp: &Path) -> Result<Vec<u8>> {
-    let manquants = f.manquants();
-    if !manquants.is_empty() {
+fn nom_unique(prefixe: &str, ext: &str) -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|t| t.as_nanos())
+        .unwrap_or(0);
+    format!("{prefixe}-{}-{n}.{ext}", std::process::id())
+}
+
+/// Délai maximal d'un travail.
+fn delai(t: &Travail) -> Duration {
+    match t {
+        Travail::Image { .. } | Travail::Retouche { .. } => Duration::from_secs(15 * 60),
+        Travail::Video { .. } | Travail::RetoucheVideo { .. } => Duration::from_secs(90 * 60),
+    }
+}
+
+/// Exécute un travail (bloquant : de quelques secondes à plusieurs minutes).
+pub fn executer(f: &Fichiers, t: &Travail, dossier_tmp: &Path) -> Result<Rendu> {
+    if let Some(m) = f.requis(t).into_iter().find(|p| !p.is_file()) {
         bail!(
-            "création d'images pas encore installée ({} absent) : relance INSTALLER.cmd",
-            manquants[0].display()
+            "création pas encore installée ({} absent) : relance INSTALLER.cmd",
+            m.display()
         );
     }
-    if d.description.trim().is_empty() {
-        bail!("description vide");
-    }
     std::fs::create_dir_all(dossier_tmp)?;
-    let sortie = dossier_tmp.join(format!(
-        "image-{}-{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|t| t.as_nanos())
-            .unwrap_or(0)
-    ));
+    let (entree, mime, ext) = match t {
+        Travail::Image { description, .. } => {
+            if description.trim().is_empty() {
+                bail!("description vide");
+            }
+            (None, "image/png", "png")
+        }
+        Travail::Retouche { photo, .. } => (Some((photo, "png")), "image/png", "png"),
+        Travail::Video { depart, .. } => {
+            (depart.as_ref().map(|d| (d, "png")), "video/webm", "webm")
+        }
+        Travail::RetoucheVideo {
+            video, extension, ..
+        } => {
+            let ext = match extension.to_ascii_lowercase().as_str() {
+                e @ ("mp4" | "mov" | "webm" | "avi" | "webp" | "mkv") => e.to_string(),
+                _ => "mp4".into(),
+            };
+            let chemin = dossier_tmp.join(nom_unique("entree", &ext));
+            std::fs::write(&chemin, video)?;
+            let r = lancer(f, t, Some(&chemin), dossier_tmp, "video/webm", "webm");
+            let _ = std::fs::remove_file(&chemin);
+            return r;
+        }
+    };
+    let chemin = match entree {
+        Some((octets, _)) => {
+            // Image d'entrée normalisée en PNG (le format le plus sûr pour sd-cli).
+            let c = dossier_tmp.join(nom_unique("entree", "png"));
+            std::fs::write(&c, octets)?;
+            Some(c)
+        }
+        None => None,
+    };
+    let r = lancer(f, t, chemin.as_deref(), dossier_tmp, mime, ext);
+    if let Some(c) = chemin {
+        let _ = std::fs::remove_file(c);
+    }
+    r
+}
+
+fn lancer(
+    f: &Fichiers,
+    t: &Travail,
+    entree: Option<&Path>,
+    dossier_tmp: &Path,
+    mime: &'static str,
+    ext: &str,
+) -> Result<Rendu> {
+    let sortie = dossier_tmp.join(nom_unique("sortie", ext));
     let mut cmd = Command::new(&f.sd_cli);
-    cmd.args(arguments(f, d, &sortie))
+    cmd.args(arguments(f, t, entree, &sortie))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -154,7 +306,6 @@ pub fn dessiner(f: &Fichiers, d: &Demande, dossier_tmp: &Path) -> Result<Vec<u8>
     let mut enfant = cmd
         .spawn()
         .with_context(|| format!("lancement de {}", f.sd_cli.display()))?;
-    // Lire stderr à part pour ne pas bloquer le processus.
     let mut err = enfant.stderr.take();
     let lecteur = std::thread::spawn(move || {
         let mut s = String::new();
@@ -165,41 +316,32 @@ pub fn dessiner(f: &Fichiers, d: &Demande, dossier_tmp: &Path) -> Result<Vec<u8>
         s
     });
     let debut = Instant::now();
+    let max = delai(t);
     let statut = loop {
         if let Some(s) = enfant.try_wait()? {
             break s;
         }
-        if debut.elapsed() > d.delai_max {
+        if debut.elapsed() > max {
             let _ = enfant.kill();
             let _ = enfant.wait();
             let _ = std::fs::remove_file(&sortie);
-            bail!(
-                "création d'image trop longue (plus de {} s)",
-                d.delai_max.as_secs()
-            );
+            bail!("création trop longue (plus de {} min)", max.as_secs() / 60);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(200));
     };
     let journal = lecteur.join().unwrap_or_default();
-    let png = std::fs::read(&sortie);
+    let octets = std::fs::read(&sortie);
     let _ = std::fs::remove_file(&sortie);
     if !statut.success() {
-        let fin: String = journal
-            .lines()
-            .rev()
-            .take(6)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let lignes: Vec<&str> = journal.lines().collect();
+        let fin = lignes[lignes.len().saturating_sub(6)..].join("\n");
         bail!("stable-diffusion.cpp a échoué ({statut}) :\n{fin}");
     }
-    let png = png.context("image non produite")?;
-    if !png.starts_with(b"\x89PNG") {
-        bail!("fichier produit illisible");
+    let octets = octets.context("fichier non produit")?;
+    if octets.len() < 64 {
+        bail!("fichier produit vide");
     }
-    Ok(png)
+    Ok(Rendu { octets, mime })
 }
 
 #[cfg(test)]
@@ -212,22 +354,50 @@ mod tests {
         assert_eq!(taille_valide(10), 256);
         assert_eq!(taille_valide(5000), 1536);
         assert_eq!(taille_valide(800), 832);
+        assert_eq!(images_video(2.0), 33);
+        assert_eq!(images_video(10.0), 81);
+        assert_eq!(images_video(0.1) % 4, 1);
     }
 
     #[test]
     fn args() {
         let f = Fichiers::dans(Path::new("/e"));
-        let d = Demande::new("un chat");
-        let a = arguments(&f, &d, Path::new("/t/o.png"));
+        let t = Travail::Image {
+            description: "un chat".into(),
+            largeur: 1024,
+            hauteur: 1024,
+        };
+        let a = arguments(&f, &t, None, Path::new("/t/o.png"));
         assert!(a.windows(2).any(|w| w[0] == "-p" && w[1] == "un chat"));
-        assert!(a.contains(&"--offload-to-cpu".to_string()));
         assert!(a.windows(2).any(|w| w[0] == "--steps" && w[1] == "8"));
+        let t = Travail::Retouche {
+            photo: vec![],
+            consigne: "ciel rose".into(),
+        };
+        let a = arguments(&f, &t, Some(Path::new("/t/in.png")), Path::new("/t/o.png"));
+        assert!(a.windows(2).any(|w| w[0] == "-r" && w[1] == "/t/in.png"));
+        let t = Travail::Video {
+            description: "un phare".into(),
+            depart: None,
+            secondes: 2.0,
+            paysage: true,
+        };
+        let a = arguments(&f, &t, None, Path::new("/t/o.webm"));
+        assert!(a.windows(2).any(|w| w[0] == "-M" && w[1] == "vid_gen"));
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--video-frames" && w[1] == "33"));
     }
 
     #[test]
     fn absent() {
         let f = Fichiers::dans(Path::new("/nulle-part"));
-        let e = dessiner(&f, &Demande::new("x"), Path::new("/tmp")).unwrap_err();
+        let t = Travail::Image {
+            description: "x".into(),
+            largeur: 512,
+            hauteur: 512,
+        };
+        let e = executer(&f, &t, Path::new("/tmp")).unwrap_err();
         assert!(e.to_string().contains("INSTALLER"));
     }
 }

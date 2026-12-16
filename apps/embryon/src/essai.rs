@@ -21,7 +21,13 @@ use embryon_runtime::outils::{ToolBox, ToolOutput};
 
 /// Outils factices de l'essai : un code que le modèle ne peut pas deviner, et un
 /// « écran » qui montre l'image d'essai.
-struct OutilsEssai;
+#[derive(Default)]
+struct OutilsEssai {
+    /// Une « création d'image » a été demandée : à lancer carte graphique libérée.
+    image_demandee: bool,
+    /// Mis à vrai par le travail une fois exécuté (modèle déchargé).
+    image_faite: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl ToolBox for OutilsEssai {
     fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
@@ -30,6 +36,15 @@ impl ToolBox for OutilsEssai {
                 "code_du_jour",
                 "Donne le code secret du jour de Jérémie.",
                 vec![],
+            ),
+            embryon_llm::ToolSpec::new(
+                "creer_image",
+                "Crée une image à partir d'une description et la montre à Jérémie.",
+                vec![embryon_llm::ToolParam::required(
+                    "description",
+                    embryon_llm::ParamType::String,
+                    "Description de l'image",
+                )],
             ),
             embryon_llm::ToolSpec::new(
                 "regarder_ecran",
@@ -46,6 +61,13 @@ impl ToolBox for OutilsEssai {
     fn call(&mut self, call: &embryon_llm::ToolCall) -> ToolOutput {
         match call.name.as_str() {
             "code_du_jour" => ToolOutput::ok("code", serde_json::json!({"code": "ZEBRE-7314"})),
+            "creer_image" => {
+                self.image_demandee = true;
+                ToolOutput::ok(
+                    "image en préparation",
+                    serde_json::json!({"resultat": "image en préparation, elle s'affichera après ta réponse"}),
+                )
+            }
             "regarder_ecran" => ToolOutput::ok(
                 "capture",
                 serde_json::json!({"statut": "capture de l'écran jointe"}),
@@ -53,6 +75,17 @@ impl ToolBox for OutilsEssai {
             .with_image(IMAGE.to_vec()),
             other => ToolOutput::erreur(format!("outil inconnu : {other}")),
         }
+    }
+
+    fn travaux_gpu(&mut self) -> Vec<embryon_runtime::outils::TravailGpu> {
+        if !std::mem::take(&mut self.image_demandee) {
+            return Vec::new();
+        }
+        let faite = self.image_faite.clone();
+        vec![Box::new(move || {
+            println!("  [carte graphique libérée : « dessin » factice]");
+            faite.store(true, std::sync::atomic::Ordering::SeqCst);
+        })]
     }
 }
 
@@ -350,7 +383,9 @@ fn essai_agent(
     a.fermer()?;
 
     println!("\n== 4) Outils (format natif de Gemma 4) ==");
-    let a = Agent::start_with(&cfg, reflex, delai, Some(Box::new(OutilsEssai)));
+    let outils = OutilsEssai::default();
+    let image_faite = outils.image_faite.clone();
+    let a = Agent::start_with(&cfg, reflex, delai, Some(Box::new(outils)));
     a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
     a.handle.send(Request::Unlock {
         password: MOT_DE_PASSE.into(),
@@ -362,6 +397,19 @@ fn essai_agent(
         None,
     )?;
     verdicts.push(("appel d'outil et usage de sa réponse", r.contains("7314")));
+    let _ = a.demander(
+        "Crée-moi une image d'un phare au coucher du soleil avec ton outil.",
+        None,
+    )?;
+    // Le modèle a été déchargé puis rechargé avec la conversation restaurée.
+    let r = a.demander(
+        "Sans utiliser d'outil : quel était mon code secret du jour, donné plus tôt ?",
+        None,
+    )?;
+    verdicts.push((
+        "pause de la carte graphique (image) puis reprise de la conversation",
+        image_faite.load(std::sync::atomic::Ordering::SeqCst) && r.contains("7314"),
+    ));
     if args.sans_image || !vision {
         println!("  (outil avec image sauté)");
     } else {
