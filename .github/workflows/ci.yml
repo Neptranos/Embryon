@@ -201,6 +201,11 @@ jobs:
         run: |
           & scripts\windows\bac-a-sable.ps1
           "EMBRYON_PYTHON_WASI=$env:EMBRYON_HOME\outils\python-wasi" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Modèle des sons ambiants (comme INSTALLER.cmd)
+        shell: pwsh
+        run: |
+          & scripts\windows\sons.ps1
+          "EMBRYON_SONS=$env:EMBRYON_HOME\modeles\sons\sherpa-onnx-ced-mini-audio-tagging-2024-04-19" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
       - name: Tests du navigateur (CDP + Shields) et de la perception (capture d'écran, caméras, accessoires)
         shell: pwsh
         env:
@@ -209,6 +214,9 @@ jobs:
       - name: La fenêtre compile (sans Vulkan)
         shell: pwsh
         run: cargo build --release -p embryon-ui --no-default-features
+      - name: Reconnaissance des sons ambiants (extraits fournis avec le modèle)
+        shell: pwsh
+        run: cargo test --release -p embryon-ui --no-default-features sons -- --nocapture
 
   voix-windows:
     runs-on: windows-latest

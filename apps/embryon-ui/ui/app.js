@@ -354,6 +354,7 @@ const NOMS_OUTILS = {
   regarder_ecran: () => "Je regarde ton écran",
   regarder_camera: () => "Je regarde par la caméra",
   lister_accessoires: () => "Je regarde les appareils branchés",
+  ecouter_sons: () => "J'écoute les sons autour de moi",
   decouvrir_appareils: () => "Je cherche les appareils autour de moi",
   appareil_http: () => "J'interroge un appareil du réseau local",
   appareil_serie: () => "Je parle à un appareil série",

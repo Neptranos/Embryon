@@ -34,7 +34,9 @@ base64.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 # Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
-embryon-voice = { workspace = true, features = ["moteurs", "audio"] }
+embryon-voice = { workspace = true, features = ["moteurs", "audio", "micro"] }
+# Reconnaissance des sons ambiants (même version que la voix).
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello (empreinte digitale) : API officielles de Windows, liaisons Microsoft (MIT).

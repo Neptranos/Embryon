@@ -468,6 +468,23 @@ impl Outils {
                     json!({"accessoires": lignes.join("\n")}),
                 )
             }
+            "ecouter_sons" => {
+                let secondes = call.int("secondes").unwrap_or(5).clamp(1, 10) as u64;
+                let _u = self.capteur(Capteur::Micro, "écouter les sons autour de toi")?;
+                let ech = crate::sons::enregistrer(Duration::from_secs(secondes))?;
+                let sons = crate::sons::etiqueter(&crate::sons::dossier(&self.home), &ech)?;
+                let lignes: Vec<String> = sons
+                    .iter()
+                    .map(|(n, p)| format!("{n} ({:.0} %)", p * 100.0))
+                    .collect();
+                ToolOutput::ok(
+                    format!("{} son(s) reconnu(s) en {secondes} s", sons.len()),
+                    json!({
+                        "sons": if lignes.is_empty() { "rien de net (silence ou bruit de fond)".to_string() } else { lignes.join("\n") },
+                        "note": "Catégories AudioSet en anglais : traduis-les pour Jérémie.",
+                    }),
+                )
+            }
             "decouvrir_appareils" => {
                 let _u = self.capteur(
                     Capteur::Accessoires,
@@ -628,6 +645,13 @@ impl ToolBox for Outils {
                 "lister_accessoires",
                 "Liste les appareils branchés au PC (USB, micros, haut-parleurs, écrans, caméras).",
                 vec![],
+            ),
+            ToolSpec::new(
+                "ecouter_sons",
+                "Écoute le micro quelques secondes et reconnaît les sons ambiants (musique et \
+                 genre, voix, sonnette, chien, alarme, pluie, moteur…), hors ligne. Ne \
+                 transcrit pas la parole et ne garde rien.",
+                vec![ToolParam::optional("secondes", ParamType::Integer, "Durée d'écoute, 1 à 10 s (5 par défaut)")],
             ),
             ToolSpec::new(
                 "decouvrir_appareils",

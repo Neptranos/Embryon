@@ -13,6 +13,7 @@ mod appareils;
 mod creation;
 mod hello;
 mod outils;
+mod sons;
 mod vision;
 mod voix;
 

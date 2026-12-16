@@ -1882,6 +1882,7 @@ dependencies = [
  "embryon-voice",
  "serde",
  "serde_json",
+ "sherpa-onnx",
  "tauri",
  "tauri-build",
  "tracing",
