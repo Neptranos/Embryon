@@ -339,10 +339,21 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     listener.flush();
     rep.check(!false_barge, "l'écho de sa propre voix ne l'interrompt pas");
     match barge_at {
-        Some((s, sc)) => rep.check(
-            s < 2.5,
-            &format!("l'utilisateur lui coupe la parole (voix mêlées) en {s:.2} s (ressemblance {sc:.2})"),
-        ),
+        Some((s, sc)) => {
+            // Fonctionnel : l'interruption arrive pendant que l'utilisateur parle.
+            let spoken = (user.len() - lead) as f32 / SAMPLE_RATE as f32;
+            rep.check(
+                s < spoken,
+                &format!(
+                    "l'utilisateur lui coupe la parole (voix mêlées) en {s:.2} s (ressemblance {sc:.2}, phrase de {spoken:.1} s)"
+                ),
+            );
+            // Délai visé, variable d'une machine à l'autre : mesure de performance.
+            rep.perf(
+                s < 2.5,
+                &format!("interruption en moins de 2.5 s ({s:.2} s)"),
+            );
+        }
         None => rep.check(false, "l'utilisateur lui coupe la parole (voix mêlées)"),
     }
 
