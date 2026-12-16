@@ -367,6 +367,45 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             ev.exercices_dir.display()
         ));
     }
+    // Compréhension de code long : fichiers « retrouver le bug » fabriqués à partir des
+    // solutions de référence (banc : toujours les mêmes ; entraînement : nouveaux chaque jour).
+    let mut exercices = exercices;
+    {
+        let de = |p: Partie| -> Vec<Exercice> {
+            exercices
+                .iter()
+                .filter(|e| e.partie == p)
+                .cloned()
+                .collect()
+        };
+        let (b, a) = (de(Partie::Banc), de(Partie::Entrainement));
+        let graine_jour = aujourdhui()
+            .bytes()
+            .fold(7u64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64));
+        let t = ev.fichier_fonctions;
+        let mut bugs = embryon_evolution::comprehension::generer_bugs(
+            &b,
+            &python,
+            (s.banc_code.unwrap_or(ev.banc_code) / 4).max(2),
+            t,
+            0xB0C,
+        )?;
+        bugs.extend(embryon_evolution::comprehension::generer_bugs(
+            &a,
+            &python,
+            (s.exercices.unwrap_or(ev.exercices) / 4).max(2),
+            t,
+            graine_jour,
+        )?);
+        if !bugs.is_empty() {
+            rapport.noter(format!(
+                "Compréhension de code : {} fichiers « retrouver le bug » de {} fonctions fabriqués.",
+                bugs.len(),
+                t
+            ));
+        }
+        exercices.extend(bugs);
+    }
     let banc_tous: Vec<Exercice> = exercices
         .iter()
         .filter(|e| e.partie == Partie::Banc)

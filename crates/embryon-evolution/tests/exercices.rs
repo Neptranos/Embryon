@@ -11,7 +11,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::Result;
-use embryon_evolution::code::{charger_dossier, Issue, Langage, Source, Verificateur};
+use embryon_evolution::code::{
+    charger_dossier, Genre, Issue, Langage, Partie, Source, Verificateur,
+};
 
 struct Natif;
 
@@ -57,7 +59,7 @@ fn solutions_de_reference() {
     let exercices: Vec<_> = charger_dossier(&dossier)
         .unwrap()
         .into_iter()
-        .filter(|e| e.langage == Langage::Python)
+        .filter(|e| e.langage == Langage::Python && e.genre == Genre::Ecrire)
         .collect();
     // Références : champ « code » de MBPP, « canonical_solution » de HumanEval.
     let mut refs = std::collections::HashMap::new();
@@ -164,4 +166,89 @@ fn exercices_rust() {
         }
     }
     assert!(ko.is_empty(), "{ko:#?}");
+}
+
+/// Compréhension : les sorties attendues de CRUXEval passent ; les bugs fabriqués font
+/// échouer les tests, et remettre la fonction d'origine les fait repasser.
+#[test]
+fn comprehension() {
+    let Some(dossier) = std::env::var_os("EMBRYON_EXERCICES").map(PathBuf::from) else {
+        return;
+    };
+    let v = verificateur();
+    let tous = charger_dossier(&dossier).unwrap();
+    let crux_f = dossier.join("cruxeval.jsonl");
+    if crux_f.is_file() {
+        let sorties: std::collections::HashMap<String, String> = std::fs::read_to_string(&crux_f)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let j: serde_json::Value = serde_json::from_str(l).unwrap();
+                let n = j["id"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('_')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                (
+                    format!("crux-{n}"),
+                    j["output"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let crux: Vec<_> = tous
+            .iter()
+            .filter(|e| e.genre == Genre::PredireSortie)
+            .cloned()
+            .collect();
+        let mut ko = Vec::new();
+        for ex in embryon_evolution::code::echantillon(&crux, 60) {
+            let rep = format!("```python\n{}\n```", sorties[&ex.id]);
+            if !embryon_evolution::code::juger(v.as_ref(), &ex, &rep)
+                .unwrap()
+                .reussi
+            {
+                ko.push(ex.id.clone());
+            }
+            assert!(
+                !embryon_evolution::code::juger(v.as_ref(), &ex, "```python\nobject()\n```")
+                    .unwrap()
+                    .reussi
+            );
+        }
+        eprintln!(
+            "CRUXEval : {} exercices, {} échecs {ko:?}",
+            crux.len(),
+            ko.len()
+        );
+        assert!(ko.len() <= 1, "{ko:?}");
+    }
+    let mbpp: Vec<_> = tous
+        .iter()
+        .filter(|e| e.source == Source::Mbpp && e.partie == Partie::Entrainement)
+        .cloned()
+        .collect();
+    let bugs = embryon_evolution::comprehension::generer_bugs(&mbpp, v.as_ref(), 6, 8, 42).unwrap();
+    eprintln!("{} bugs fabriqués", bugs.len());
+    assert!(bugs.len() >= 4);
+    for b in &bugs {
+        assert!(b.entete.lines().count() >= 30, "fichier trop court");
+        // Réponse vide : le bug reste, les tests échouent.
+        assert!(
+            !embryon_evolution::code::juger(v.as_ref(), b, "rien")
+                .unwrap()
+                .reussi
+        );
+        // La fonction d'origine : les tests repassent.
+        let origine = mbpp
+            .iter()
+            .find(|e| {
+                embryon_evolution::comprehension::fonctions(&e.solution).first() == Some(&b.enonce)
+            })
+            .unwrap();
+        let rep = format!("```python\n{}\n```", origine.solution);
+        let i = embryon_evolution::code::juger(v.as_ref(), b, &rep).unwrap();
+        assert!(i.reussi, "{}: {}", b.id, i.erreur);
+    }
 }

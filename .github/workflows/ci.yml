@@ -81,6 +81,7 @@ jobs:
           d=/tmp/exercices; mkdir -p $d
           curl -sSL --retry 4 -o $d/mbpp.jsonl https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl
           curl -sSL --retry 4 -o $d/HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
+          curl -sSL --retry 4 -o $d/cruxeval.jsonl https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl
           for cfg in humaneval-rs mbpp-rs; do
             off=0; : > $d/multipl-e-$cfg.jsonl
             while :; do

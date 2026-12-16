@@ -103,6 +103,8 @@ pub struct EvolutionConfig {
     pub marge: f64,
     /// Couches du modèle de base sur la carte graphique (999 = toutes, 0 = processeur).
     pub n_gpu_layers: u32,
+    /// Fonctions réunies dans un fichier « retrouver le bug » (compréhension de code long).
+    pub fichier_fonctions: usize,
 }
 
 impl Default for EvolutionConfig {
@@ -122,9 +124,10 @@ impl Default for EvolutionConfig {
             entrainements_max: 3,
             rang: 16,
             epoques: 2,
-            ctx_entrainement: 1024,
+            ctx_entrainement: 2048,
             marge: 0.01,
             n_gpu_layers: 999,
+            fichier_fonctions: 16,
         }
     }
 }

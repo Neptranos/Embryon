@@ -93,8 +93,26 @@ pub enum Source {
     /// MultiPL-E (Northeastern University, licences de MBPP et HumanEval) : les mêmes
     /// problèmes traduits dans d'autres langages, avec leurs tests.
     MultiplE,
+    /// CRUXEval (Meta, MIT) : 800 fonctions courtes, « que renvoie f(x) ? ».
+    CruxEval,
+    /// Fabriqué par Embryon (bug glissé dans un long fichier qui passait ses tests).
+    Genere,
     /// Exercice ajouté à la main (ou par Jérémie) dans `exercices/perso.jsonl`.
     Perso,
+}
+
+/// Ce que demande un exercice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Genre {
+    /// Écrire une fonction qui passe les tests.
+    #[default]
+    Ecrire,
+    /// Lire du code et prédire ce qu'il renvoie (`entete` = code, `enonce` = appel).
+    PredireSortie,
+    /// Retrouver et corriger le bug glissé dans un long fichier (`entete` = fichier,
+    /// `enonce` = nom de la fonction abîmée, jamais montré au modèle).
+    TrouverBug,
 }
 
 /// Partie du jeu à laquelle appartient un exercice.
@@ -117,6 +135,12 @@ pub struct Exercice {
     pub source: Source,
     #[serde(default)]
     pub langage: Langage,
+    #[serde(default)]
+    pub genre: Genre,
+    /// Solution de référence (MBPP, HumanEval) : sert à fabriquer les exercices de
+    /// lecture, **jamais** d'exemple d'entraînement.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub solution: String,
     pub partie: Partie,
     /// Énoncé montré au modèle.
     pub enonce: String,
@@ -136,6 +160,33 @@ pub struct Exercice {
 impl Exercice {
     /// Message envoyé au modèle.
     pub fn consigne(&self) -> String {
+        match self.genre {
+            Genre::PredireSortie => {
+                return format!(
+                "Lis ce code Python sans l'exécuter :\n\n```python\n{}\n```\n\nQue renvoie `{}` ? \
+                     Réponds uniquement par la valeur Python exacte, dans un bloc ```python.",
+                self.entete.trim_end(),
+                self.enonce
+            )
+            }
+            Genre::TrouverBug => {
+                let mut c = format!(
+                    "Voici un programme Python de {} lignes. Une seule petite erreur s'y est glissée : \
+                     une des fonctions ne fait plus ce que son nom et sa logique laissent attendre. \
+                     Trouve-la et renvoie UNIQUEMENT cette fonction, corrigée et entière, dans un bloc ```python.\n\n```python\n{}\n```",
+                    self.entete.lines().count(),
+                    self.entete.trim_end()
+                );
+                if !self.exemple_test.is_empty() {
+                    c.push_str(&format!(
+                        "\n\nUn test échoue :\n```\n{}\n```",
+                        self.exemple_test.trim()
+                    ));
+                }
+                return c;
+            }
+            Genre::Ecrire => {}
+        }
         if self.langage == Langage::Rust {
             return format!(
                 "Complète cette fonction Rust (renvoie la fonction entière, avec ses `use`) :\n\n```rust\n{}```",
@@ -162,6 +213,26 @@ impl Exercice {
 
     /// Programme complet à exécuter pour juger une réponse du modèle.
     pub fn programme(&self, reponse: &str) -> String {
+        match self.genre {
+            Genre::PredireSortie => {
+                let mut v = extraire_code(reponse).trim().to_owned();
+                // « f(x) == 3 » : on garde la valeur.
+                if let Some((_, droite)) = v.rsplit_once("==") {
+                    v = droite.trim().to_owned();
+                }
+                return format!(
+                    "{}\n\nassert {} == ({}), 'mauvaise prédiction'\n",
+                    self.entete, self.enonce, v
+                );
+            }
+            Genre::TrouverBug => {
+                let code = extraire_code(reponse);
+                let fichier = crate::comprehension::remplacer_fonction(&self.entete, &code)
+                    .unwrap_or_else(|| self.entete.clone());
+                return format!("{fichier}\n\n{}\n", self.tests);
+            }
+            Genre::Ecrire => {}
+        }
         if self.langage == Langage::Rust {
             return self.programme_rust(reponse);
         }
@@ -393,6 +464,8 @@ pub fn juger(v: &dyn Verificateur, ex: &Exercice, reponse: &str) -> Result<Issue
 #[derive(Deserialize)]
 struct LigneMbpp {
     task_id: u32,
+    #[serde(default)]
+    code: String,
     text: String,
     #[serde(default)]
     test_setup_code: String,
@@ -406,6 +479,7 @@ pub fn charger_mbpp(texte: &str) -> Result<Vec<Exercice>> {
     let mut v = Vec::new();
     for l in texte.lines().filter(|l| !l.trim().is_empty()) {
         let m: LigneMbpp = serde_json::from_str(l).context("ligne MBPP invalide")?;
+        let solution = m.code.replace('\r', "");
         let partie = match m.task_id {
             // Tests qui utilisent une classe absente de l'énoncé : insolubles.
             367 | 927 => Partie::Reserve,
@@ -419,6 +493,8 @@ pub fn charger_mbpp(texte: &str) -> Result<Vec<Exercice>> {
             id: format!("mbpp-{}", m.task_id),
             source: Source::Mbpp,
             langage: Langage::Python,
+            genre: Genre::Ecrire,
+            solution,
             partie,
             enonce: m.text,
             entete: String::new(),
@@ -435,6 +511,8 @@ struct LigneHumanEval {
     task_id: String,
     prompt: String,
     test: String,
+    #[serde(default)]
+    canonical_solution: String,
 }
 
 /// Lit `HumanEval.jsonl.gz` (ou sa version décompressée).
@@ -456,6 +534,8 @@ pub fn charger_humaneval(octets: &[u8]) -> Result<Vec<Exercice>> {
             id: format!("humaneval-{n}"),
             source: Source::HumanEval,
             langage: Langage::Python,
+            genre: Genre::Ecrire,
+            solution: format!("{}{}", h.prompt, h.canonical_solution),
             partie: Partie::Banc,
             enonce: String::new(),
             entete: h.prompt,
@@ -499,6 +579,8 @@ pub fn charger_multiple(texte: &str, langage: Langage) -> Result<Vec<Exercice>> 
             id: format!("{}-{jeu}-{n}", langage.bloc()),
             source: Source::MultiplE,
             langage,
+            genre: Genre::Ecrire,
+            solution: String::new(),
             partie,
             enonce: String::new(),
             entete: m.prompt,
@@ -521,6 +603,12 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
     let he = dossier.join("HumanEval.jsonl.gz");
     if he.is_file() {
         v.extend(charger_humaneval(&std::fs::read(&he)?)?);
+    }
+    let crux = dossier.join("cruxeval.jsonl");
+    if crux.is_file() {
+        v.extend(crate::comprehension::charger_cruxeval(
+            &std::fs::read_to_string(&crux)?,
+        )?);
     }
     for f in ["multipl-e-humaneval-rs.jsonl", "multipl-e-mbpp-rs.jsonl"] {
         let f = dossier.join(f);
@@ -576,6 +664,8 @@ mod tests {
             id: "humaneval-0".into(),
             source: Source::HumanEval,
             langage: Langage::Python,
+            genre: Genre::Ecrire,
+            solution: String::new(),
             partie: Partie::Banc,
             enonce: String::new(),
             entete: "from typing import List\n\ndef f(x: List[int]) -> int:\n    \"\"\"doc\"\"\"\n"
