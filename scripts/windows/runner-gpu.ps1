@@ -29,10 +29,29 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'commun.ps1')
 
 $Dossier = 'C:\actions-runner-embryon'
+if ($ModePortable) {
+    # Mode portable : le runner, GitHub CLI et les données de test restent dans « donnees ».
+    $Dossier = Join-Path $PortableDir 'runner'
+    $env:GH_CONFIG_DIR = Join-Path $PortableDir 'outils\gh-config'
+}
 $Tache = 'Embryon - runner GitHub (GPU)'
 $Nom = "$env:COMPUTERNAME-6900xt"
 
 function Assert-Gh {
+    if ($ModePortable) {
+        # GitHub CLI portable (archive officielle) dans donnees\outils\gh.
+        $gh = Join-Path $PortableDir 'outils\gh'
+        if (-not (Test-Path (Join-Path $gh 'bin\gh.exe'))) {
+            Write-Etape 'Téléchargement de GitHub CLI (portable)…'
+            $rel = Invoke-RestMethod 'https://api.github.com/repos/cli/cli/releases/latest'
+            $asset = $rel.assets | Where-Object { $_.name -like 'gh_*_windows_amd64.zip' } | Select-Object -First 1
+            $zip = Join-Path $env:TEMP $asset.name
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $gh -Force
+            Remove-Item $zip
+        }
+        $env:Path = "$(Join-Path $gh 'bin');$env:Path"
+    }
     if (-not (Test-Commande gh)) {
         Write-Etape 'Installation de GitHub CLI…'
         winget install --id GitHub.cli --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
@@ -113,7 +132,10 @@ if (-not `$ok) {
 }
 Write-Host "Garde d'Embryon : job autorisé (`$env:GITHUB_EVENT_NAME par `$env:GITHUB_ACTOR)."
 "@ | Set-Content -Path $garde -Encoding UTF8
-"ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde" | Set-Content -Path (Join-Path $Dossier '.env') -Encoding ASCII
+$envRunner = @("ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde")
+# Mode portable : les jobs réutilisent les outils et modèles de « donnees » (voir portable.ps1).
+if ($ModePortable) { $envRunner += "EMBRYON_PORTABLE=$PortableDir" }
+$envRunner | Set-Content -Path (Join-Path $Dossier '.env') -Encoding ASCII
 Write-Ok 'Garde locale installée (seuls tes envois sur ce dépôt peuvent lancer un job)'
 
 # 2) Réglages GitHub du dépôt : approbation obligatoire des workflows de contributeurs

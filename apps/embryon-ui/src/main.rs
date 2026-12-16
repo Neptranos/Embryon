@@ -311,6 +311,11 @@ fn surveiller_accessoires(app: tauri::AppHandle, capteurs: Arc<Capteurs>) {
         .expect("fil des accessoires");
 }
 
+/// Dossier des données WebView2 des fenêtres d'Embryon (principale, avatar, scène).
+fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
+    cfg.home.join("fenetre")
+}
+
 fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     tauri::Builder::default()
@@ -319,6 +324,17 @@ fn main() {
             let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
                 .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
+
+            // ----------------------------------------------------------------
+            //  Fenêtre principale : créée ici (et non par tauri.conf.json) pour
+            //  ranger les données WebView2 dans le dossier d'Embryon
+            //  (EMBRYON_HOME), pas dans %LOCALAPPDATA%\fr.embryon.app.
+            // ----------------------------------------------------------------
+            if let Some(conf) = app.config().app.windows.iter().find(|w| w.label == "main") {
+                tauri::WebviewWindowBuilder::from_config(&handle, conf)?
+                    .data_directory(dossier_webview(&cfg))
+                    .build()?;
+            }
 
             let capteurs = Capteurs::new();
             {
@@ -337,7 +353,7 @@ fn main() {
             if cfg.avatar.actif && cfg.avatar.regarder_ecran {
                 capteurs.basculer(Capteur::Ecran, true);
             }
-            if let Err(e) = avatar.creer_fenetres() {
+            if let Err(e) = avatar.creer_fenetres(dossier_webview(&cfg)) {
                 tracing::warn!("avatar : fenêtres impossibles : {e:#}");
             }
             {

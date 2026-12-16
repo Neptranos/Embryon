@@ -473,12 +473,16 @@ jobs:
       - name: Dossiers (CI séparée, modèles partagés avec Embryon)
         shell: powershell
         run: |
-          "EMBRYON_HOME=$env:LOCALAPPDATA\Embryon-ci" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          "EMBRYON_MODELES=$env:LOCALAPPDATA\Embryon\modeles" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          # Mode portable (EMBRYON_PORTABLE posée par RUNNER-GPU.cmd dans le .env du runner) :
+          # tout reste dans le dossier « donnees » d'Embryon (ex. L:\Embryon\donnees).
+          if ($env:EMBRYON_PORTABLE) { $ci = "$env:EMBRYON_PORTABLE\ci"; $mod = "$env:EMBRYON_PORTABLE\modeles" }
+          else { $ci = "$env:LOCALAPPDATA\Embryon-ci"; $mod = "$env:LOCALAPPDATA\Embryon\modeles" }
+          "EMBRYON_HOME=$ci" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "EMBRYON_MODELES=$mod" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
       - name: Fabric + modèles + Embryon
         shell: powershell
         run: |
-          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          if (-not $env:EMBRYON_PORTABLE) { $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin" }
           ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur,voix,voix-mmproj
       - name: Matériel vu par Embryon
         shell: powershell
@@ -509,7 +513,8 @@ jobs:
         shell: powershell
         run: ./target/release/embryon.exe essai --reflex
       - name: Sans censure - cœur d'origine contre version décensurée (code + refus), garde la meilleure
-        if: always()
+        # En pause : Jérémie garde Gemma 4 d'origine pour l'instant (16/12). Variable SANS_CENSURE = 1 pour la relancer.
+        if: always() && vars.SANS_CENSURE == '1'
         continue-on-error: true
         shell: powershell
         run: |
