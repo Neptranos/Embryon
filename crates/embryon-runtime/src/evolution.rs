@@ -355,6 +355,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         rang: ev.rang,
         epoques: ev.epoques,
         ctx: ev.ctx_entrainement,
+        ngl: ev.n_gpu_layers,
         ..Reglages::default()
     };
     let regles = Regles {
@@ -362,8 +363,15 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         ..Regles::default()
     };
     let n_ctx = 4096;
-    let charger =
-        |chemin: &Path| -> Result<Model<'_>> { s.engine.load(chemin, &LoadOptions::default()) };
+    let charger = |chemin: &Path| -> Result<Model<'_>> {
+        s.engine.load(
+            chemin,
+            &LoadOptions {
+                n_gpu_layers: ev.n_gpu_layers,
+                moe_on_cpu: false,
+            },
+        )
+    };
 
     // 1. S'exercer au code, trier la journée, noter les rappels : modèle chargé une fois.
     let fichier_code = dossier.join("exemples").join("code-python.jsonl");
@@ -485,6 +493,34 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     rapport.noter(format!("  écarté : {e}"));
                 }
             }
+        }
+        // Sans entraînement : mesure du jour (suivre les progrès d'une nuit à l'autre).
+        if s.sans_entrainement && !banc_code.is_empty() {
+            let rb: Vec<Exemple> = rappels_tous.iter().step_by(2).cloned().collect();
+            let juge = Juge {
+                domaine: DOMAINE_PYTHON,
+                banc_code: &banc_code,
+                banc_perso: &[],
+                rappels_banc: &rb,
+            };
+            let avec = adaptateur.is_some();
+            let mut g = Gen {
+                model: &model,
+                expert: adaptateur.as_mut(),
+                n_ctx,
+            };
+            let m = mesurer(&mut g, &juge, &python, s.progres, "mesure du jour")?;
+            rapport.noter(format!(
+                "Mesure du jour{} : code {:.1} % ({} exercices), perte générale {:.3}.",
+                if avec {
+                    " (avec l'expert code-python)"
+                } else {
+                    ""
+                },
+                m.score * 100.0,
+                m.n,
+                m.perte_generale.unwrap_or(0.0)
+            ));
         }
         drop(model);
     }

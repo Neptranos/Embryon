@@ -101,6 +101,8 @@ pub struct EvolutionConfig {
     pub ctx_entrainement: u32,
     /// Gain minimal au banc pour garder une nouvelle version.
     pub marge: f64,
+    /// Couches du modèle de base sur la carte graphique (999 = toutes, 0 = processeur).
+    pub n_gpu_layers: u32,
 }
 
 impl Default for EvolutionConfig {
@@ -122,6 +124,7 @@ impl Default for EvolutionConfig {
             epoques: 2,
             ctx_entrainement: 1024,
             marge: 0.01,
+            n_gpu_layers: 999,
         }
     }
 }
