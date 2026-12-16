@@ -1,0 +1,52 @@
+//! Évolution autonome d'Embryon (phase 5).
+//!
+//! Pendant les temps morts, Embryon **crée, affine, fusionne et retire** ses experts
+//! (adaptateurs LoRA entraînés avec QVAC Fabric en Vulkan), sans jamais apprendre autre
+//! chose que du **vérifié**, et en ne gardant une nouvelle version que si elle bat
+//! l'ancienne au banc de tests.
+//!
+//! - [`exemple`] : exemples d'entraînement et ce qui les vérifie ;
+//! - [`registre`] : experts, versions, scores, journal des décisions ;
+//! - [`aiguilleur`] : quel expert activer pour un message ;
+//! - [`code`] : exercices de programmation (MBPP, HumanEval) jugés par exécution ;
+//! - [`pratique`] : s'exercer et garder ses solutions qui passent les tests ;
+//! - [`tri`] : la mémoire du jour → faits (mémoire) ou savoir-faire (exemples) ;
+//! - [`entrainement`] : lancer Fabric, avec anti-oubli (anciens exemples + rappels) ;
+//! - [`banc`] : mesurer avant / après et décider ;
+//! - [`nuit`] : le plan des temps morts ;
+//! - [`modele_base`] : quand proposer un meilleur modèle de base.
+//!
+//! Ce crate ne dépend pas de llama.cpp : le modèle lui est fourni à travers
+//! [`Generateur`], ce qui permet de tout tester sans modèle.
+
+pub mod aiguilleur;
+pub mod banc;
+pub mod code;
+pub mod entrainement;
+pub mod exemple;
+pub mod modele_base;
+pub mod nuit;
+pub mod pratique;
+pub mod registre;
+pub mod tri;
+
+use anyhow::Result;
+
+pub use exemple::{Exemple, Message, Verification};
+pub use registre::{Expert, Registre, Statut, Version};
+
+/// Un modèle (avec ou sans expert actif) vu par l'évolution.
+pub trait Generateur {
+    /// Répond au dernier message (`messages` alterne user / assistant et finit par user).
+    fn repondre(
+        &mut self,
+        systeme: &str,
+        messages: &[Message],
+        temperature: f32,
+        max_tokens: usize,
+    ) -> Result<String>;
+
+    /// Perte moyenne par token (log-vraisemblance négative) de la **dernière** réponse
+    /// (`assistant`) de `messages`, sachant ce qui précède.
+    fn perte(&mut self, messages: &[Message]) -> Result<f64>;
+}

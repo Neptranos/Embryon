@@ -1778,6 +1778,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "embryon-evolution"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "embryon-core",
+ "embryon-sandbox",
+ "flate2",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "embryon-images"
 version = "0.1.0"
 dependencies = [
