@@ -452,12 +452,66 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             ));
         }
 
-        // 2. Trier les avis du jour.
+        // 2. Trier les avis du jour, et l'expérience des échanges non notés.
         if let Some(mem) = s.memoire {
             let lignes = mem.avis_a_trier()?;
-            if !lignes.is_empty() {
+            let experiences = mem.experiences_a_trier()?;
+            let mut deduits: Vec<Avis> = Vec::new();
+            let (mut lecons, mut neutres, mut deja_notes) = (0usize, 0usize, 0usize);
+            if !experiences.is_empty() {
+                (s.progres)("Je relis nos échanges du jour pour en tirer de l'expérience…");
+                let mut gen = Gen {
+                    model: &model,
+                    expert: None,
+                    n_ctx,
+                };
+                for (_, date, question, reponse, suite, signal) in &experiences {
+                    if s.arret.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if mem.avis_existe(question, reponse)? {
+                        deja_notes += 1;
+                        continue;
+                    }
+                    // Compactage : un échange sans signal dans ses mots n'apprend rien
+                    // (ni confirmation ni reprise) ; on ne le relit pas.
+                    if *signal == 0 {
+                        neutres += 1;
+                        continue;
+                    }
+                    let e = embryon_evolution::experience::Echange {
+                        question: question.clone(),
+                        reponse: reponse.clone(),
+                        suite: vec![suite.clone()],
+                        date: date.get(..10).unwrap_or("").to_owned(),
+                    };
+                    match embryon_evolution::experience::deduire(&mut gen, &e)? {
+                        embryon_evolution::experience::Issue::Avis(a) => deduits.push(a),
+                        embryon_evolution::experience::Issue::Lecon(l) => {
+                            if !tri::contient_secret(&l) {
+                                mem.add_memory(MemoryKind::Correction, &l, 3, None, None)?;
+                                lecons += 1;
+                            }
+                        }
+                        embryon_evolution::experience::Issue::Rien => {}
+                    }
+                }
+                if !s.arret.load(Ordering::Relaxed) {
+                    mem.experiences_triees(&experiences.iter().map(|x| x.0).collect::<Vec<_>>())?;
+                }
+                rapport.noter(format!(
+                    "Expérience du jour : {} échanges non notés ; {} déjà notés par toi, {} sans signal \
+                     (non relus), {} jugés d'après ta réaction, {} leçons gardées en mémoire.",
+                    experiences.len(),
+                    deja_notes,
+                    neutres,
+                    deduits.len(),
+                    lecons
+                ));
+            }
+            if !lignes.is_empty() || !deduits.is_empty() {
                 (s.progres)("Je trie ce que tu m'as appris aujourd'hui…");
-                let avis: Vec<Avis> = lignes
+                let mut avis: Vec<Avis> = lignes
                     .iter()
                     .map(|a| Avis {
                         question: a.question.clone(),
@@ -465,8 +519,10 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                         bon: a.bon,
                         correction: a.correction.clone(),
                         date: a.date.get(..10).unwrap_or("").to_owned(),
+                        deduit: false,
                     })
                     .collect();
+                avis.extend(deduits);
                 let connus: Vec<String> =
                     registre.experts.iter().map(|e| e.domaine.clone()).collect();
                 let mut gen = Gen {
@@ -483,8 +539,8 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 }
                 mem.avis_tries(&lignes.iter().map(|a| a.id).collect::<Vec<_>>())?;
                 rapport.noter(format!(
-                    "Tri du jour : {} avis → {} faits rangés en mémoire, {} exemples de savoir-faire, {} écartés.",
-                    lignes.len(),
+                    "Tri du jour : {} avis (notés ou déduits) → {} faits rangés en mémoire, {} exemples de savoir-faire, {} écartés.",
+                    avis.len(),
                     t.faits.len(),
                     t.exemples.len(),
                     t.ecartes.len()

@@ -29,6 +29,9 @@ pub struct Avis {
     pub correction: Option<String>,
     /// Date (AAAA-MM-JJ).
     pub date: String,
+    /// Déduit de la suite de l'échange (pas une note explicite).
+    #[serde(default)]
+    pub deduit: bool,
 }
 
 /// Où ranger un enseignement.
@@ -215,8 +218,16 @@ pub fn trier(
             Genre::SavoirFaire => t.exemples.push(Exemple {
                 domaine: c.domaine,
                 messages: vec![Message::user(a.question.clone()), Message::assistant(bonne)],
-                verification: Verification::Jeremie,
-                origine: format!("avis du {}", a.date),
+                verification: if a.deduit {
+                    Verification::Deduite
+                } else {
+                    Verification::Jeremie
+                },
+                origine: format!(
+                    "{} du {}",
+                    if a.deduit { "échange" } else { "avis" },
+                    a.date
+                ),
                 date: a.date.clone(),
             }),
         }
@@ -255,6 +266,7 @@ mod tests {
             bon,
             correction: corr.map(String::from),
             date: "2026-12-16".into(),
+            deduit: false,
         }
     }
 

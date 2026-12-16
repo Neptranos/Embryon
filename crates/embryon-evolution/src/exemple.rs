@@ -47,6 +47,9 @@ impl Message {
 pub enum Verification {
     /// Jérémie a approuvé la réponse, ou l'a écrite lui-même (correction).
     Jeremie,
+    /// Déduit de la suite de l'échange : Jérémie a confirmé avec ses mots (« merci, ça
+    /// marche »), ou sa reprise contenait la bonne réponse.
+    Deduite,
     /// Du code exécuté dans le bac à sable a passé tous ses tests.
     Tests,
     /// Tiré d'une source fiable (jeu de données ouvert reconnu, document ajouté par Jérémie).

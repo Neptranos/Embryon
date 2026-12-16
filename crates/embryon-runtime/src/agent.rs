@@ -288,6 +288,8 @@ fn run(
     let mut etat: Option<embryon_llm::EtatSession> = None;
     let mut premier = true;
     let mut derniere_activite = Instant::now();
+    // Dernier échange (question, réponse), en attente de ce que Jérémie dira ensuite.
+    let mut dernier_echange: Option<(String, String)> = None;
     let aiguilleur = Aiguilleur::default();
     let nom_modele = path
         .file_name()
@@ -374,6 +376,14 @@ fn run(
                 let outcome: Result<()> = (|| {
                     match req {
                         Request::Send { text, image } => {
+                            // Expérience compactée au fil de la journée : l'échange
+                            // précédent + ce message, avec le signal lu dans ses mots.
+                            if let Some((q, r)) = dernier_echange.take() {
+                                let sig = embryon_evolution::experience::signal(
+                                    std::slice::from_ref(&text),
+                                );
+                                let _ = memory.add_experience(&q, &r, &text, sig as i64);
+                            }
                             // L'aiguilleur choisit l'expert (ou aucun) pour ce message.
                             let choix =
                                 aiguilleur.choisir(registre.actifs(&nom_modele), &text, None);
@@ -496,6 +506,7 @@ fn run(
                             };
                             memory.add_message(conversation, "user", &said)?;
                             memory.add_message(conversation, "assistant", &answer)?;
+                            dernier_echange = Some((text.clone(), answer.clone()));
                             emit(Event::Answer {
                                 text: answer,
                                 prompt_tps: stats.prompt_tps,
