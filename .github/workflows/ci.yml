@@ -114,6 +114,8 @@ jobs:
       - name: Vulkan SDK + Lavapipe (Vulkan logiciel)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
+          # Version figée : avec le SDK 1.4.370.0 (sorti le 16/12/2026), vulkan-1.lib est introuvable en CI.
+          vulkan_version: 1.4.363.1
           install_runtime: true
           install_lavapipe: true
           cache: true
@@ -292,6 +294,8 @@ jobs:
       - name: Vulkan SDK (compilation seulement, le test tourne sur le processeur)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
+          # Version figée : avec le SDK 1.4.370.0 (sorti le 16/12/2026), vulkan-1.lib est introuvable en CI.
+          vulkan_version: 1.4.363.1
           install_runtime: true
           cache: true
           stripdown: true
@@ -345,6 +349,8 @@ jobs:
       - name: Vulkan SDK (compilation)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
+          # Version figée : avec le SDK 1.4.370.0 (sorti le 16/12/2026), vulkan-1.lib est introuvable en CI.
+          vulkan_version: 1.4.363.1
           install_runtime: true
           cache: true
           stripdown: true
