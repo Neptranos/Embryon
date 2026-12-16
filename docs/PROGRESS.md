@@ -43,16 +43,16 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Commandes `embryon memoire`, `embryon coffre` | fait |
 | Lecture d'images (`/image` dans le chat ; mtmd + `mmproj-F16.gguf` de Gemma 4, chargé à la demande) | fait, non testé avec le vrai modèle |
 | Base documentaire (`embryon docs ajouter` : texte, code, PDF → morceaux + vecteurs dans le coffre ; extraits rappelés dans le chat) | fait, testé (stockage) |
-| Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, à lancer |
+| Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, **réussi en CI** (2026-12-15 : mémoire 4/5, souvenirs retenus puis rappelés ; E2B processeur 11 tokens/s) |
 | Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
 
 ## Prochaine étape exacte
 
-1. Vérifier la CI (`windows` : SQLCipher + Tauri en MSVC ; `lora-gemma4` du commit a2942aa, test de fumée
-   Lavapipe très lent) ; puis pousser un commit avec `[essai]` pour lancer `essai-agent` ; corriger si rouge.
-2. Phase 2 terminée côté code dès que `essai-agent` est vert ; mesures réelles via le job `gpu-6900xt`
-   quand Jérémie aura lancé `RUNNER-GPU.cmd`.
-3. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
+1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
+   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
+2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
+3. Relancer le test LoRA processeur (`[lora]` dans un message de commit) maintenant que ggml a AVX2.
+4. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
 
 ## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
 
@@ -94,10 +94,12 @@ Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix
 `vad`, `wake`, `resample`, `micro` de cette variante vivent dans `crates/embryon-voice` (sans moteurs).
 
 **Prochaine étape exacte (voix)** :
-1. Vérifier le job CI `voix-windows` (compilation MSVC, DLL sherpa-onnx, auto-test).
+1. ~~Vérifier le job CI `voix-windows` après la fusion de Ninja/AVX2~~ : fait, toute la CI de la PR #2 est verte
+   (bd1f4f6, 2026-12-15) et la PR est fusionnable.
 2. Sur le PC de Jérémie : `VOIX.cmd` (modèles, empreinte, conversation) ; régler `speaker_threshold`,
    `barge_in_threshold` et le délai d'interruption avec son vrai micro.
-3. Brancher la voix dans la fenêtre Tauri (bouton micro, voyant d'écoute) une fois la PR #1 fusionnée.
+3. Fenêtre Tauri (bouton micro, voyant d'écoute) : pris en charge par le fil phase 4 (PR #3) avec
+   `VoiceSession` d'embryon-voice tel quel.
 4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
    processeur chauffe en veille, voix personnalisée.
 
@@ -145,9 +147,18 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
    (la fenêtre compile avec l'onglet WebView2) et `essai-agent` (étape 4 : outils).
 2. Sur le PC de Jérémie : `EMBRYON.cmd`, demander « cherche … sur le web », « regarde mon écran » ;
    vérifier la caméra et la liste des accessoires.
-3. Reste de la phase 4 : micro dans la fenêtre (avec la voix de la phase 3), exécution de code en bac à
-   sable, génération d'images (stable-diffusion.cpp), lecteur d'empreinte (Windows Hello), pilotage
-   d'accessoires (Bluetooth, domotique) avec validation.
+3. Fait depuis : voix dans la fenêtre, vision en direct, Windows Hello, bac à sable Python, images.
+   En attente de Jérémie : pause du cœur pendant la création d'une image (carte posée le 2026-12-16).
+   Reste : pilotage d'accessoires (Bluetooth, domotique) avec validation ; commentaires spontanés
+   de la vision en direct (option, GPU occupé en continu).
+
+## Points de vigilance CI
+
+- Dépôt **public** depuis le 2026-12-15 (minutes Actions illimitées). Le runner GPU est verrouillé
+  (garde locale + `github.actor` + aucun déclencheur `pull_request`).
+- ggml doit être compilé avec AVX2 (`.cargo/config.toml`), sinon le processeur est ~100x plus lent.
+- Windows : compiler llama.cpp avec **Ninja** (MSBuild lance l'install de vulkan-shaders-gen trop tôt).
+- Pas d'entraînement LoRA sur Lavapipe : des heures pour 8 exemples.
 
 ## Feuille de route (mise à jour du 2026-12-15)
 
@@ -185,3 +196,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : phase 2 commencée : coffre chiffré, mémoire, embeddings, charte.
 - 2026-12-15 : images, base documentaire, fenêtre Tauri ; runner GPU auto-hébergé préparé.
 - 2026-12-15 : phase 4 : outils Gemma 4, navigateur intégré WebView2 + Shields de Brave, perception, validations, journal.
+- 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.

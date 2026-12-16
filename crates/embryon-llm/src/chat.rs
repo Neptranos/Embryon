@@ -32,6 +32,7 @@ use crate::utf8::Utf8Buffer;
 const TURN_OPEN: &str = "<|turn>";
 const TURN_CLOSE: &str = "<turn|>";
 const EMPTY_THOUGHT: &str = "<|channel>thought\n<channel|>";
+const THOUGHT_CLOSE: &str = "<channel|>";
 
 /// Rôle d'un message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +268,8 @@ impl<'m> ChatSession<'m> {
     }
 
     /// Envoie un message et appelle `on_text` à chaque morceau de réponse.
+    /// Un morceau vide signifie « efface ce qui a été affiché » : le modèle avait
+    /// commencé par réfléchir à voix haute.
     /// Renvoie la réponse complète et ses statistiques.
     pub fn ask(
         &mut self,
@@ -427,6 +430,13 @@ impl<'m> ChatSession<'m> {
             } else if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
                 // Fin du tour : le jeton de fermeture sera ajouté au prochain message.
                 break;
+            } else if special == THOUGHT_CLOSE.as_bytes() {
+                // Le modèle a réfléchi « à voix haute » malgré le canal de réflexion vide :
+                // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
+                // (`on_text("")` demande à l'affichage d'effacer ce qui a été montré).
+                answer.clear();
+                let _ = utf8.flush();
+                on_text("");
             } else if !vocab.is_control(tok) {
                 let piece = utf8.push(&vocab.token_to_piece(tok, false, None));
                 if !piece.is_empty() {

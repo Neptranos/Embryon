@@ -212,6 +212,10 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             print!("Embryon > ");
             stdout.flush()?;
             let print_piece = |piece: &str| {
+                if piece.is_empty() {
+                    // Ce qui précède était une réflexion du modèle : la réponse commence ici.
+                    print!("\n\nEmbryon > ");
+                }
                 print!("{piece}");
                 let _ = std::io::stdout().flush();
             };

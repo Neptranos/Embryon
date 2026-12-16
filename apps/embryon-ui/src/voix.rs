@@ -133,6 +133,14 @@ impl Voix {
                 let mut e = self.etat.lock().unwrap();
                 if e.reponses.front() == Some(&true) {
                     if let Some(s) = e.session.clone() {
+                        if text.is_empty() {
+                            // Ce qui précède était une réflexion du modèle : se taire et reprendre.
+                            if e.commencee {
+                                s.stop_speaking();
+                                s.begin_answer();
+                            }
+                            return true;
+                        }
                         if !e.commencee {
                             s.begin_answer();
                             e.commencee = true;
