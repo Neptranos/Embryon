@@ -18,9 +18,28 @@ vulkan = ["embryon-llm/vulkan"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# « unstable » : onglet du navigateur dans la fenêtre (webview enfant).
+tauri = { version = "2", features = ["unstable"] }
+tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-runtime.workspace = true
+embryon-browser.workspace = true
+embryon-perception.workspace = true
+embryon-sandbox.workspace = true
+embryon-images.workspace = true
+base64.workspace = true
+chrono.workspace = true
+embryon-medias.workspace = true
+anyhow.workspace = true
+# Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
+embryon-voice = { workspace = true, features = ["moteurs", "audio", "micro"] }
+# Reconnaissance des sons ambiants (même version que la voix).
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows Hello (empreinte digitale) : API officielles de Windows, liaisons Microsoft (MIT).
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Devices_BiometricFramework", "Win32_System_WinRT", "Win32_Foundation"] }
+windows-future = "0.3"

@@ -7,5 +7,7 @@
 mod store;
 mod vault;
 
-pub use store::{ChunkHit, DocumentInfo, Memory, MemoryItem, MemoryKind, StoredMessage, DB_FILE};
+pub use store::{
+    ChunkHit, DocumentInfo, JournalLine, Memory, MemoryItem, MemoryKind, StoredMessage, DB_FILE,
+};
 pub use vault::{KdfParams, UnlockError, Vault, HEADER_FILE};

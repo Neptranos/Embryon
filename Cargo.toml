@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "apps/embryon", "apps/embryon-ui",
+    "crates/embryon-voice", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-medias",
+    "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 
 [workspace.package]
@@ -23,12 +24,17 @@ directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
 embryon-core = { path = "crates/embryon-core" }
+embryon-medias = { path = "crates/embryon-medias" }
 embryon-llm = { path = "crates/embryon-llm" }
 embryon-memory = { path = "crates/embryon-memory" }
 embryon-runtime = { path = "crates/embryon-runtime" }
 # Sans moteurs par défaut : « embryon » n'en prend que la détection de parole et la phrase d'éveil ;
 # « embryon-voix » active les moteurs (sherpa-onnx) et l'audio.
 embryon-voice = { path = "crates/embryon-voice", default-features = false }
+embryon-browser = { path = "crates/embryon-browser" }
+embryon-perception = { path = "crates/embryon-perception" }
+embryon-sandbox = { path = "crates/embryon-sandbox" }
+embryon-images = { path = "crates/embryon-images" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 sqlite-vec = "0.1.9"

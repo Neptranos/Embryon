@@ -14,6 +14,7 @@ let modeSecours = false;
 let enCours = null;          // bulle de la réponse en cours
 let imageJointe = null;      // { octets: number[], url: string }
 let pret = false;
+let outilEnCours = null;     // ligne « outil » en cours dans le fil
 
 function montrer(id) {
   document.querySelectorAll(".ecran").forEach((e) => e.classList.toggle("actif", e.id === id));
@@ -106,6 +107,63 @@ function occupe(oui) {
   $("message").disabled = oui || !pret;
 }
 
+// ---------------------------------------------------------------- frappe en direct
+// Voulu par Jérémie : Embryon voit comment il écrit (hésitations, pauses, passages
+// effacés, reformulations). Mesuré seulement dans ce champ, jamais ailleurs sur le PC ;
+// le résumé part avec le message et reste dans le coffre chiffré.
+let frappe = null;
+let fragmentEnCours = "";
+function nouvelleFrappe() {
+  frappe = { debut: 0, dernier: 0, tapes: 0, pauses: 0, plus_longue_pause_ms: 0, effaces: 0, fragments: [] };
+  fragmentEnCours = "";
+}
+nouvelleFrappe();
+function finirFragment() {
+  const f = fragmentEnCours.trim();
+  if (f.length >= 3 && frappe.fragments.length < 10) frappe.fragments.push(f.slice(0, 120));
+  fragmentEnCours = "";
+}
+let valeurAvant = "";
+$("message").addEventListener("beforeinput", () => { valeurAvant = $("message").value; });
+$("message").addEventListener("input", (e) => {
+  const now = performance.now();
+  const v = $("message").value;
+  if (!frappe.debut) frappe.debut = now;
+  if (frappe.dernier) {
+    const pause = now - frappe.dernier;
+    if (pause > 2000) frappe.pauses++;
+    frappe.plus_longue_pause_ms = Math.max(frappe.plus_longue_pause_ms, Math.round(pause));
+  }
+  frappe.dernier = now;
+  if ((e.inputType || "").startsWith("delete")) {
+    // Ce qui a disparu, entre le début et la fin communs des deux versions.
+    let p = 0;
+    while (p < v.length && p < valeurAvant.length && v[p] === valeurAvant[p]) p++;
+    let s = 0;
+    while (s < v.length - p && s < valeurAvant.length - p && v[v.length - 1 - s] === valeurAvant[valeurAvant.length - 1 - s]) s++;
+    const parti = valeurAvant.slice(p, valeurAvant.length - s);
+    frappe.effaces += parti.length;
+    fragmentEnCours = (e.inputType === "deleteContentBackward" ? parti + fragmentEnCours : fragmentEnCours + parti);
+  } else {
+    finirFragment();
+    frappe.tapes += (e.data || "").length || 1;
+  }
+});
+function resumeFrappe() {
+  finirFragment();
+  if (!frappe.debut) return null;
+  const r = {
+    duree_ms: Math.round(performance.now() - frappe.debut),
+    tapes: frappe.tapes,
+    pauses: frappe.pauses,
+    plus_longue_pause_ms: frappe.plus_longue_pause_ms,
+    effaces: frappe.effaces,
+    fragments: frappe.fragments,
+  };
+  nouvelleFrappe();
+  return r;
+}
+
 $("form-message").addEventListener("submit", (e) => {
   e.preventDefault();
   const texte = $("message").value.trim();
@@ -116,8 +174,11 @@ $("form-message").addEventListener("submit", (e) => {
     img.src = imageJointe.url;
     b.appendChild(img);
   }
-  b.appendChild(document.createTextNode(texte || "Décris cette image."));
-  envoyer({ type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null });
+  b.appendChild(document.createTextNode((visionActive && !imageJointe ? "👁 " : "") + (texte || "Décris cette image.")));
+  invoke("agent_send", {
+    request: { type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null },
+    frappe: resumeFrappe(),
+  });
   $("message").value = "";
   ajusterHauteur();
   retirerImage();
@@ -148,13 +209,15 @@ async function joindreImage(f) {
 $("fichier-image").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  await joindreImage(f);
+  if (f.type.startsWith("video/") || f.type.startsWith("audio/")) await joindreVideo(f);
+  else if (f.type.startsWith("image/")) await joindreImage(f);
+  else if (EXT_DOCS.test(f.name)) await ajouterDocument(f);
   e.target.value = "";
 });
 
 // Glisser-déposer : une image est jointe au prochain message ; un texte, du code
 // ou un PDF est ajouté à la base de savoir chiffrée.
-const EXT_DOCS = /\.(pdf|txt|md|markdown|rst|csv|json|toml|ya?ml|xml|html?|rs|py|kt|java|c|h|cpp|hpp|cs|js|ts|go|sh|ps1|sql|tex|log|ini|cfg)$/i;
+const EXT_DOCS = /\.(pdf|docx|docm|pptx|odt|odp|epub|xlsx|xlsm|xlsb|xls|ods|txt|md|markdown|rst|csv|json|toml|ya?ml|xml|html?|rs|py|kt|java|c|h|cpp|hpp|cs|js|ts|go|sh|ps1|sql|tex|log|ini|cfg)$/i;
 document.addEventListener("dragover", (e) => {
   e.preventDefault();
   document.body.classList.toggle("depot", pret);
@@ -169,15 +232,20 @@ document.addEventListener("drop", async (e) => {
   for (const f of e.dataTransfer.files) {
     if (f.type.startsWith("image/")) {
       await joindreImage(f);
+    } else if (f.type.startsWith("video/") || f.type.startsWith("audio/")) {
+      await joindreVideo(f);
     } else if (EXT_DOCS.test(f.name)) {
-      bulle("info", `Lecture de « ${f.name} »…`);
-      const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
-      envoyer({ type: "add_document", name: f.name, bytes: octets });
+      await ajouterDocument(f);
     } else {
       bulle("info", `« ${f.name} » : type de fichier non pris en charge.`);
     }
   }
 });
+async function ajouterDocument(f) {
+  bulle("info", `Lecture de « ${f.name} »…`);
+  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  envoyer({ type: "add_document", name: f.name, bytes: octets });
+}
 function retirerImage() {
   imageJointe = null;
   $("piece-jointe").hidden = true;
@@ -233,6 +301,11 @@ function afficherSouvenirs(items) {
 }
 
 // ---------------------------------------------------------------- événements de l'agent
+listen("empreinte_refusee", () => {
+  montrer("ecran-chargement");
+  $("chargement-texte").textContent = "Empreinte non reconnue : Embryon se ferme.";
+});
+
 listen("embryon-fermeture", () => {
   pret = false;
   occupe(true);
@@ -294,6 +367,28 @@ listen("embryon", ({ payload: ev }) => {
     case "memories":
       afficherSouvenirs(ev.items);
       break;
+    case "tool_call": {
+      const b = document.createElement("div");
+      b.className = "bulle outil";
+      b.textContent = decrireOutil(ev.name, ev.args) + "…";
+      if (enCours) $("fil").insertBefore(b, enCours); else $("fil").appendChild(b);
+      outilEnCours = b;
+      if (["chercher_web", "ouvrir_page", "cliquer", "ecrire", "page_precedente", "voir_page", "lire_page", "defiler"].includes(ev.name)) {
+        $("panneau-nav").hidden = false;
+      }
+      $("fil").scrollTop = $("fil").scrollHeight;
+      break;
+    }
+    case "tool_done":
+      if (outilEnCours) {
+        outilEnCours.textContent = outilEnCours.textContent.replace(/…$/, "") + (ev.ok ? "" : " : " + ev.resume);
+        outilEnCours.classList.add(ev.ok ? "ok" : "echec");
+        outilEnCours = null;
+      }
+      break;
+    case "journal":
+      afficherJournal(ev.items);
+      break;
     case "info":
       bulle("info", ev.message);
       break;
@@ -312,6 +407,332 @@ listen("embryon", ({ payload: ev }) => {
       break;
     case "closed":
       invoke("quitter");
+      break;
+  }
+});
+
+
+// ================================================================ phase 4
+// ---------------------------------------------------------------- outils
+const NOMS_OUTILS = {
+  regarder_ecran: () => "Je regarde ton écran",
+  regarder_camera: () => "Je regarde par la caméra",
+  lister_accessoires: () => "Je regarde les appareils branchés",
+  comprendre_media: () => "Je regarde et j'écoute le média joint",
+  ecouter_sons: () => "J'écoute les sons autour de moi",
+  decouvrir_appareils: () => "Je cherche les appareils autour de moi",
+  appareil_http: () => "J'interroge un appareil du réseau local",
+  appareil_serie: () => "Je parle à un appareil série",
+  cles_usb: () => "Je regarde les clés USB",
+  cle_lister: () => "Je regarde les fichiers de la clé",
+  cle_lire: () => "Je lis un fichier de la clé",
+  cle_ranger: () => "Je range la clé",
+  cle_annuler: () => "J'annule le rangement de la clé",
+  chercher_web: (a) => `Je cherche « ${a.requete || ""} »`,
+  ouvrir_page: (a) => `J'ouvre ${a.adresse || "une page"}`,
+  lire_page: (a) => `Je lis la page${a.partie > 1 ? " (partie " + a.partie + ")" : ""}`,
+  cliquer: (a) => `Je clique sur l'élément ${a.element}`,
+  ecrire: (a) => `J'écris « ${a.texte || ""} » dans l'élément ${a.element}`,
+  page_precedente: () => "Je reviens à la page précédente",
+  defiler: () => "Je fais défiler la page",
+  voir_page: () => "Je regarde la page",
+  creer_image: (a) => "Je prépare une image : " + (a.description || "").slice(0, 80),
+  retoucher_image: (a) => "Je prépare la retouche : " + (a.consigne || "").slice(0, 80),
+  creer_video: (a) => "Je prépare une vidéo : " + (a.description || "").slice(0, 80),
+  retoucher_video: (a) => "Je prépare la vidéo modifiée : " + (a.consigne || "").slice(0, 80),
+  executer_python: () => "J'exécute un programme Python (bac à sable)",
+};
+function decrireOutil(nom, args) {
+  const f = NOMS_OUTILS[nom];
+  return f ? f(args || {}) : nom;
+}
+
+// ---------------------------------------------------------------- capteurs
+const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires" };
+const AIDE_CAPTEURS = {
+  micro: "Micro : Embryon écoute « Réveille-toi Embryon », puis te répond à voix haute",
+  ecran: "Écran : Embryon peut regarder ton écran quand c'est utile",
+  camera: "Caméra : Embryon peut prendre une photo quand c'est utile",
+  accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
+};
+function afficherCapteurs(etats) {
+  const cam = etats.find((e) => e.capteur === "camera");
+  if (cam && !cam.allume && visionActive) {
+    visionActive = false;
+    afficherVision();
+  }
+  const zone = $("capteurs");
+  zone.textContent = "";
+  for (const e of etats) {
+    const b = document.createElement("button");
+    b.className = "capteur" + (e.allume ? " allume" : "") + (e.en_cours ? " en-cours" : "");
+    b.title = AIDE_CAPTEURS[e.capteur] + (e.allume ? " — allumé (clic pour couper)" : " — coupé (clic pour allumer)")
+      + (e.dernier_usage ? " · dernière utilisation " + e.dernier_usage : "");
+    const v = document.createElement("span");
+    v.className = "voyant";
+    b.append(v, document.createTextNode(NOMS_CAPTEURS[e.capteur]));
+    b.addEventListener("click", () => invoke("capteur_basculer", { capteur: e.capteur, allume: !e.allume }));
+    zone.appendChild(b);
+  }
+}
+listen("capteurs", ({ payload }) => afficherCapteurs(payload));
+invoke("capteurs_etat").then(afficherCapteurs);
+
+// ---------------------------------------------------------------- voix
+function etatVoix(texte, classe) {
+  const el = $("etat-voix");
+  el.textContent = texte;
+  el.className = classe || "";
+  el.hidden = !texte;
+}
+listen("voix", ({ payload: ev }) => {
+  switch (ev.type) {
+    case "demarrage":
+      etatVoix("🎙 chargement de la voix…");
+      break;
+    case "pret":
+      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      $("etat-voix").title = "Micro : " + ev.micro + " · sortie : " + ev.sortie;
+      if (!ev.empreinte) bulle("info", "Pas encore d'empreinte vocale : Embryon écoute toutes les voix. Lance VOIX.cmd une fois pour enregistrer la tienne.");
+      break;
+    case "eveillee":
+      etatVoix("🎙 je t'écoute", "ecoute");
+      break;
+    case "en_veille":
+      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      break;
+    case "requete":
+      bulle("moi", "🎙 " + (visionActive ? "👁 " : "") + ev.texte);
+      if (!enCours) {
+        enCours = bulle("embryon curseur");
+        enCours.dataset.brut = "";
+      }
+      occupe(true);
+      break;
+    case "interrompue":
+      etatVoix("🎙 je t'écoute", "ecoute");
+      break;
+    case "voix_inconnue":
+      etatVoix("🎙 voix inconnue ignorée");
+      break;
+    case "arretee":
+      etatVoix("");
+      break;
+    case "erreur":
+      etatVoix("🎙 voix indisponible", "erreur");
+      bulle("info", "Voix : " + ev.message);
+      break;
+  }
+});
+
+// ---------------------------------------------------------------- créations (images, vidéos)
+listen("creation_debut", ({ payload: c }) => bulle("info", "🎨 Création en cours (carte graphique libérée, je reviens après) : " + c.titre));
+listen("creation_erreur", ({ payload: c }) => bulle("info", "Création impossible (" + c.titre + ") : " + c.message));
+listen("creation", ({ payload: c }) => {
+  const b = bulle("embryon image-creee");
+  const octets = Uint8Array.from(atob(c.donnees), (x) => x.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([octets], { type: c.mime }));
+  const video = c.mime.startsWith("video/");
+  const media = document.createElement(video ? "video" : "img");
+  media.src = url;
+  media.title = c.titre;
+  if (video) {
+    media.controls = true;
+    media.loop = true;
+    media.autoplay = true;
+    media.muted = true;
+  } else {
+    media.alt = c.titre;
+  }
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "embryon-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + (video ? ".webm" : ".png");
+  a.textContent = video ? "Enregistrer la vidéo" : "Enregistrer l'image";
+  a.className = "lien";
+  const t = document.createElement("div");
+  t.className = "stats";
+  t.textContent = c.titre + " · " + c.secondes + " s";
+  b.append(media, a, t);
+  $("fil").scrollTop = $("fil").scrollHeight;
+});
+
+// Vidéo jointe : gardée côté Embryon pour la modifier (pas envoyée au lecteur d'images).
+async function joindreVideo(f) {
+  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  await invoke("joindre_video", { octets, nom: f.name });
+  const son = f.type.startsWith("audio/");
+  bulle("info", (son ? "🎵 Son joint : « " : "🎞 Vidéo jointe : « ") + f.name +
+    (son ? " ». Embryon peut l'écouter et le résumer." : " ». Embryon peut la regarder, la résumer ou la modifier."));
+}
+
+listen("accessoires", ({ payload: c }) => {
+  for (const a of c.branches) bulle("info", `Branché : ${a.nom} (${a.detail})`);
+  for (const a of c.debranches) bulle("info", `Débranché : ${a.nom}`);
+});
+
+async function joindreCapture(capteur) {
+  try {
+    const octets = await invoke("capturer", { capteur });
+    const blob = new Blob([new Uint8Array(octets)], { type: "image/jpeg" });
+    imageJointe = { octets, url: URL.createObjectURL(blob) };
+    $("apercu").src = imageJointe.url;
+    $("piece-jointe").hidden = false;
+    $("message").focus();
+  } catch (e) {
+    bulle("erreur", String(e));
+  }
+}
+$("btn-capture-ecran").addEventListener("click", () => joindreCapture("ecran"));
+$("btn-capture-camera").addEventListener("click", () => joindreCapture("camera"));
+
+// Vision en direct : l'image la plus récente de la caméra part avec chaque message.
+let visionActive = false;
+function afficherVision() {
+  const b = $("btn-vision");
+  b.classList.toggle("actif", visionActive);
+  b.title = visionActive
+    ? "Vision en direct allumée : Embryon voit ta caméra à chaque message (clic pour couper)"
+    : "Vision en direct : Embryon voit ce que filme ta caméra à chaque message";
+}
+$("btn-vision").addEventListener("click", async () => {
+  $("btn-vision").disabled = true;
+  try {
+    visionActive = await invoke("vision_directe", { actif: !visionActive });
+    bulle("info", visionActive ? "👁 Vision en direct allumée : Embryon voit ce que filme ta caméra à chaque message." : "👁 Vision en direct coupée.");
+  } catch (e) {
+    visionActive = false;
+    bulle("info", "Vision en direct impossible : " + e);
+  }
+  $("btn-vision").disabled = false;
+  afficherVision();
+});
+afficherVision();
+
+// ---------------------------------------------------------------- validations
+const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁" };
+listen("validation", ({ payload: d }) => {
+  const c = document.createElement("div");
+  c.className = "validation";
+  c.id = "validation-" + d.id;
+  const h = document.createElement("h3");
+  h.textContent = (ICONES[d.categorie] || "❓") + " " + d.titre;
+  const p = document.createElement("div");
+  p.className = "detail";
+  p.textContent = d.detail;
+  const boutons = document.createElement("div");
+  boutons.className = "boutons";
+  const non = document.createElement("button");
+  non.className = "refuser";
+  non.textContent = "Refuser";
+  const oui = document.createElement("button");
+  oui.textContent = "Accepter";
+  const repondre = async (ok) => {
+    c.remove();
+    const final = await invoke("validation_repondre", { id: d.id, ok, titre: d.titre });
+    if (ok && !final) bulle("info", "Empreinte non reconnue : « " + d.titre + " » est refusé.");
+  };
+  non.addEventListener("click", () => repondre(false));
+  oui.addEventListener("click", () => repondre(true));
+  boutons.append(non, oui);
+  c.append(h, p, boutons);
+  $("validations").appendChild(c);
+});
+listen("validation_close", ({ payload: d }) => {
+  const c = $("validation-" + d.id);
+  if (c) c.remove();
+});
+
+// ---------------------------------------------------------------- journal
+$("btn-journal").addEventListener("click", () => {
+  $("panneau-journal").hidden = false;
+  envoyer({ type: "list_journal", genre: $("filtre-journal").value || null });
+});
+$("btn-fermer-journal").addEventListener("click", () => ($("panneau-journal").hidden = true));
+$("filtre-journal").addEventListener("change", (e) => envoyer({ type: "list_journal", genre: e.target.value || null }));
+function afficherJournal(items) {
+  const ul = $("liste-journal");
+  ul.textContent = "";
+  for (const l of items) {
+    const li = document.createElement("li");
+    const d = document.createElement("span");
+    d.className = "date";
+    d.textContent = l.date + " · " + l.genre;
+    li.append(d, document.createTextNode(l.detail));
+    ul.appendChild(li);
+  }
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.className = "discret";
+    li.textContent = "Rien pour l'instant.";
+    ul.appendChild(li);
+  }
+}
+
+// ---------------------------------------------------------------- navigateur
+// L'onglet du navigateur est une vue native posée par Rust sur #nav-vue : la page
+// lui donne sa place, et le cache quand un panneau ou une carte passerait dessous.
+let placementPrevu = false;
+function placerOnglet() {
+  if (placementPrevu) return;
+  placementPrevu = true;
+  requestAnimationFrame(() => { placementPrevu = false; placerMaintenant(); });
+}
+function placerMaintenant() {
+  const vue = $("nav-vue");
+  const r = vue.getBoundingClientRect();
+  const recouvert = $("validations").children.length > 0
+    || !$("panneau-souvenirs").hidden || !$("panneau-journal").hidden;
+  const visible = !$("panneau-nav").hidden && $("ecran-chat").classList.contains("actif")
+    && !recouvert && r.width > 1 && r.height > 1;
+  invoke("navigateur_placer", { place: { x: r.left, y: r.top, largeur: r.width, hauteur: r.height, visible } }).catch(() => {});
+}
+new ResizeObserver(placerOnglet).observe($("nav-vue"));
+window.addEventListener("resize", placerOnglet);
+for (const id of ["panneau-nav", "panneau-souvenirs", "panneau-journal", "ecran-chat"]) {
+  new MutationObserver(placerOnglet).observe($(id), { attributes: true, attributeFilter: ["hidden", "class"] });
+}
+new MutationObserver(placerOnglet).observe($("validations"), { childList: true });
+
+$("btn-navigateur").addEventListener("click", () => {
+  const p = $("panneau-nav");
+  p.hidden = !p.hidden;
+});
+$("nav-fermer").addEventListener("click", () => ($("panneau-nav").hidden = true));
+$("form-adresse").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  let v = $("nav-adresse").value.trim();
+  if (!v) return;
+  if (!/^[a-z]+:\/\//i.test(v) && (/\s/.test(v) || !/\./.test(v))) {
+    v = "https://search.brave.com/search?q=" + encodeURIComponent(v);
+  }
+  try { await invoke("navigateur_aller", { url: v }); } catch (err) { bulle("erreur", String(err)); }
+});
+$("nav-retour").addEventListener("click", () => invoke("navigateur_retour").catch((e) => bulle("erreur", String(e))));
+
+listen("navigateur", ({ payload: ev }) => {
+  switch (ev.type) {
+    case "demarrage":
+      $("panneau-nav").hidden = false;
+      $("nav-vide").textContent = "Ouverture du navigateur…";
+      $("nav-vide").hidden = false;
+      break;
+    case "page":
+      $("nav-vide").hidden = true;
+      if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
+      break;
+    case "shields":
+      $("nav-shields").textContent = "🛡 " + ev.bloques;
+      break;
+    case "avertissement":
+      bulle("info", ev.message);
+      break;
+    case "controle":
+      $("nav-controle").textContent = ev.embryon ? "Embryon a la main" : "Tu as la main";
+      $("nav-controle").classList.toggle("toi", !ev.embryon);
+      break;
+    case "ferme":
+      $("nav-vide").textContent = "Navigateur fermé. Il se rouvrira à la prochaine recherche.";
+      $("nav-vide").hidden = false;
       break;
   }
 });

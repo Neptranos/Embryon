@@ -105,6 +105,69 @@ Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix
 4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
    processeur chauffe en veille, voix personnalisée.
 
+## Phase 4 — Perception et actions (fil parallèle, branche `claude/project-thread-yusgrr`)
+
+Basée sur la branche de la voix (PR #2), avec la dernière version des phases 1-2 fusionnée.
+Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON.cmd`).
+
+| Élément | État |
+|---|---|
+| Appels d'outils au format natif de Gemma 4 (`crates/embryon-llm/src/tools.rs` : `<\|tool>declaration…`, `<\|tool_call>call:…`, `<\|tool_response>response:…`), repris du modèle Jinja officiel ; la réponse continue dans le même tour, images comprises | fait, testé (format) ; essai réel : étape 4 de `embryon essai` |
+| Boucle d'outils dans l'agent (`spawn_with_tools`, 12 appels max par réponse) et journal d'activité chiffré dans le coffre (table `journal` : pages visitées, outils, validations, capteurs, accessoires) | fait |
+| Validations demandées à Jérémie (`embryon_core::Approbations`) : carte Accepter/Refuser dans la fenêtre, refus au bout de 5 min | fait, testé |
+| **Navigateur intégré** (décidé par Jérémie le 2026-12-15) : onglet WebView2 (moteur Chromium de Windows, mis à jour par Microsoft) incrusté dans la fenêtre d'Embryon, à côté du chat, comme le navigateur de l'app Claude. Profil à part (`%LOCALAPPDATA%\Embryon\navigateur`), sites sans accès au micro/caméra/position ; Jérémie peut cliquer et taper dedans (Embryon le voit et lui laisse la main) | fait ; compile pour Windows à vérifier en CI ; essai réel sur le PC de Jérémie |
+| **Shields** (`shields.rs`) : moteur de blocage de Brave `adblock-rust` (MPL-2.0) + listes de Brave (EasyList, EasyPrivacy, uBlock Origin, listes Brave) ; requêtes bloquées avant envoi, éléments masqués (CSS cosmétique), compteur 🛡 | fait, testé ; ~147 000 règles chargées en 90 ms, ~3 µs par requête |
+| Pilotage par le protocole DevTools, client écrit à la main (`cdp.rs`, WebSocket locale 127.0.0.1 uniquement) | fait |
+| Lecture en texte nettoyé (readability via `dom_smoothie`, sinon page entière sans scripts), découpée en parties ; éléments cliquables numérotés | fait, testé |
+| Garde : connexion, achat, envoi de formulaire, téléchargement de programme → validation ; sites interdits ; formulaires envoyés par la page elle-même interceptés (`Fetch`) ; fenêtres surgissantes ramenées dans l'onglet | fait, testé |
+| Outils de l'agent : `chercher_web`, `ouvrir_page`, `lire_page`, `cliquer`, `ecrire`, `page_precedente`, `defiler`, `voir_page` | fait |
+| **Perception** `crates/embryon-perception` : interrupteurs + voyants (micro allumé par défaut, écran/caméra/accessoires coupés) ; si Embryon a besoin d'un capteur coupé, il le demande pour cette fois | fait, testé |
+| Écran (`xcap`), caméra (`nokhwa`, Media Foundation, JPEG décodé en Rust), accessoires (USB `nusb`, audio `cpal`, écrans, caméras) avec alerte branché/débranché ; images gardées en mémoire vive seulement | fait, compile pour Windows ; capture d'écran testée en CI Windows |
+| **Voix dans la fenêtre** (`apps/embryon-ui/src/voix.rs`) : interrupteur « micro » = session vocale de la phase 3 (`VoiceSession` : réveil « Réveille-toi Embryon », empreinte vocale lue dans le coffre via `Request::Meta`, réponses lues à voix haute, interruption) ; état affiché dans l'en-tête ; `EMBRYON.cmd` met les DLL sherpa-onnx à côté de l'exécutable | fait, compile ; à essayer avec le vrai micro |
+| **Vision en direct** (bouton 👁, demandée par Jérémie) : la caméra reste ouverte (`FluxCamera`), l'image la plus récente (rafraîchie toutes les `vision_directe_s` = 2 s) part avec chaque message tapé ou dit ; couper la caméra la coupe | fait, compile pour Windows ; à essayer sur le PC. Pas encore de commentaires spontanés (ce serait le GPU occupé en continu) |
+| **Empreinte digitale Windows Hello** (`apps/embryon-ui/src/hello.rs`, choix de Jérémie) : seulement si un lecteur d'empreinte est branché et configuré dans Hello (WinBio + `UserConsentVerifier`). Alors mot de passe puis empreinte au démarrage (3 essais, sinon la fenêtre se ferme ; rien n'est montré ni écouté avant), et « Accepter » une validation demande le doigt. Sans lecteur : mot de passe puis empreinte vocale. Contrôle d'accès en plus : la clé du coffre reste dérivée du mot de passe ; Windows propose aussi le code PIN en secours | fait, compile pour Windows (module seul) ; à essayer sur le PC avec un lecteur |
+| **Bac à sable de code** `crates/embryon-sandbox` : Python (CPython compilé en WebAssembly/WASI, builds de B. Cannon, développeur de CPython) exécuté par wasmtime (Bytecode Alliance) : pas de réseau, seuls la bibliothèque Python (lecture seule) et un dossier de travail effacé après coup, 20 s et 512 Mo maximum, sortie capturée. Outil `executer_python`. Installé par `scripts/windows/bac-a-sable.ps1` (INSTALLER) | fait ; isolation testée (modules de test) ; essai Python réel dans le job `perception-windows` |
+| **Création et retouche d'images et de vidéos** `crates/embryon-images` + `apps/embryon-ui/src/creation.rs` : stable-diffusion.cpp (MIT, Vulkan) lancé à part (`sd-cli`, sa copie de ggml ne doit pas cohabiter avec celle de llama.cpp). Modèles Apache 2.0 : Z-Image-Turbo (images), FLUX.2 klein 4B (retouche d'une photo jointe ou de la dernière image créée), Wan 2.2 TI2V 5B (vidéo 1-5 s, 480p, depuis un texte ou une image), Wan 2.1 VACE 1.3B (vidéo jointe transformée). Outils `creer_image`, `retoucher_image`, `creer_video`, `retoucher_video` ; résultats montrés dans la discussion (WebM pour les vidéos) avec « Enregistrer ». **Décidé par Jérémie (2026-12-16) : Gemma quitte la carte graphique pendant la création** : les outils mettent le travail en file (`ToolBox::travaux_gpu`), l'agent répond, sauve l'état de la conversation (cache KV, en mémoire vive), décharge le modèle, crée, recharge et restaure. Installé par `scripts/windows/images.ps1` (~20 Go, FFmpeg pour lire les MP4) | fait, compile ; pause testée par `embryon essai` (étape 4) ; noms des modèles vérifiés en CI ; création réelle à essayer sur le PC |
+| **Accessoires autonomes** (demandé par Jérémie le 2026-12-16 : pas de code par appareil ; Embryon *voit* tout dès le départ mais n'agit qu'à sa demande, sans jamais rien casser) : découverte en lecture seule (`decouverte.rs` : Bluetooth LE via btleplug, réseau local mDNS + SSDP/UPnP, ports série, USB ; outil `decouvrir_appareils`) ; courtier matériel (`courtier.rs`) = seules portes vers un appareil : HTTP vers des adresses privées uniquement (ni Internet ni la machine elle-même), port série, clé USB (lister, lire, ranger par plan de déplacements vérifié, journalisé et annulable ; rien n'est supprimé ni écrasé) | fait, testé (Linux) ; outils `appareil_http`, `appareil_serie`, `cles_usb`, `cle_lister`, `cle_lire`, `cle_ranger`, `cle_annuler` : accès à un appareil autorisé une fois par session, chaque action qui modifie confirmée avec son détail |
+| **Sons ambiants** (`apps/embryon-ui/src/sons.rs`, outil `ecouter_sons`) : CED mini (Apache 2.0, AudioSet, 527 catégories) via sherpa-onnx, hors ligne ; écoute 1-10 s à la demande, rien n'est gardé. Installé par `scripts/windows/sons.ps1` | fait, testé sur les 13 extraits du modèle (chat, chien, sirène, détecteur de fumée, musique…) ; essai en CI Windows |
+| **Documents bureautiques** (audit du 16/12, point 2) `crates/embryon-medias` : Word (.docx), PowerPoint (.pptx, avec notes), OpenDocument (.odt, .odp), EPUB (sans DRM), classeurs (.xlsx, .xls, .xlsb, .ods via calamine) → texte pour la base de savoir, comme les PDF (glisser-déposer ou trombone) | fait, testé sur de vrais fichiers (LibreOffice, openpyxl, python-pptx) |
+| **Comprendre une vidéo ou un son joint** (outil `comprendre_media`, `apps/embryon-ui/src/medias.rs`) : FFmpeg extrait 1 à 8 images clés réparties sur la durée (regardées par Gemma) et la piste son (20 min max), transcrite par Parakeet par tranches de 25 s et dont les sons sont reconnus (CED) par tranches de 10 s, tout horodaté | fait ; extraction testée (vidéo et MP3 de synthèse) ; essai réel sur le PC |
+| **Humeur** (audit point 8 ; décidé par Jérémie le 16/12 : pas de modèle d'émotion, comparer à ses habitudes ; s'adapter à ce qui est disponible) : `apps/embryon-ui/src/humeur.rs`. Écrit : longueur, ponctuation, émojis, majuscules, temps de réponse ; **frappe en direct** dans le champ de saisie de la fenêtre seulement (durée, pauses, effacements, passages tapés puis effacés). Voix : hauteur, variation, volume, débit (`embryon-voice/src/prosodie.rs`, nouvel événement `VoiceEvent::Prosody`). Visage : image de la caméra si elle est allumée. Moyennes glissantes gardées chiffrées dans le coffre (`habitudes_humeur`, via `Request::SetMeta` réservé aux clés `habitudes_`) ; seuls les écarts nets (après 8 mesures) sont ajoutés au message comme indices, avec consigne de tact | fait, testé |
+| Boutons 🖥 / 📷 : Jérémie joint une capture de son écran ou une photo à son message | fait |
+| Contrôle CI « seul le navigateur va sur Internet » : aucun client HTTP dans `embryon`, `embryon-fenetre`, `embryon-voix` (le courtier matériel parle HTTP au réseau local seulement : adresses privées vérifiées, boucle locale et Internet refusés, testé) | fait (job `rust-linux`) |
+| Listes des Shields : téléchargées par `INSTALLER.cmd`, rafraîchies par `EMBRYON.cmd` si elles ont plus de 3 jours (`scripts/windows/filtres.ps1`) ; l'app elle-même ne fait aucun appel HTTP | fait |
+
+**Choix faits** :
+- Jérémie (2026-12-15) : garder le client DevTools maison ; navigateur intégré WebView2 + Shields de Brave
+  plutôt que piloter un Brave externe ou embarquer CEF. Seul le runtime WebView2 de Microsoft est fermé
+  (basé sur Chromium libre). Limites connues face au vrai Brave : pas de brouillage d'empreinte
+  (« farbling »), pas de scriptlets uBlock.
+- Une recherche tapée dans le champ de recherche d'un site est un envoi de formulaire : elle demande
+  validation. L'outil `chercher_web` passe par l'adresse de Brave Search, sans formulaire.
+- Le journal de navigation d'Embryon est dans le coffre chiffré ; le profil WebView2 (cookies) est protégé
+  par Windows comme un navigateur normal.
+- Les tests de bout en bout pilotent Chrome/Edge lancés à part (`externe.rs`), même moteur et même
+  protocole que l'onglet WebView2.
+
+**Prochaine étape exacte (phase 4)** :
+1. ~~CI~~ : toute verte au 2026-12-16 (4b4f1ae), essai-agent compris (pause de la carte graphique).
+2. Sur le PC de Jérémie : `EMBRYON.cmd`, demander « cherche … sur le web », « regarde mon écran » ;
+   vérifier la caméra et la liste des accessoires.
+3. Fait depuis : voix dans la fenêtre, vision en direct, Windows Hello, bac à sable Python, images.
+   Puis : retouche photo, vidéo, pause de Gemma pendant la création (décidée par Jérémie).
+   Puis : accessoires autonomes (découverte, courtier matériel, clé USB) et sons ambiants.
+   Home Assistant : Jérémie n'en a pas (2026-12-16). Option : commentaires spontanés de la vision en direct.
+
+**Prochaine étape exacte (fondations, phases 1-2)** :
+1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
+   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
+2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
+3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
+   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
+   vérifie seulement que les outils se compilent et démarrent.
+4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
+   `asr.rs`, `ecoute.rs` ici.
+
 ## Points de vigilance CI
 
 - Dépôt **public** depuis le 2026-12-15 (minutes Actions illimitées). Le runner GPU est verrouillé
@@ -148,4 +211,5 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : 1er essai CI LoRA : cible `llama-cli` inexistante dans QVAC Fabric → retirée.
 - 2026-12-15 : phase 2 commencée : coffre chiffré, mémoire, embeddings, charte.
 - 2026-12-15 : images, base documentaire, fenêtre Tauri ; runner GPU auto-hébergé préparé.
+- 2026-12-15 : phase 4 : outils Gemma 4, navigateur intégré WebView2 + Shields de Brave, perception, validations, journal.
 - 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.

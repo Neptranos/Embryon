@@ -101,6 +101,19 @@ fn register_sqlite_vec() {
     });
 }
 
+/// Une ligne du journal d'activité.
+#[derive(Debug, Clone, Serialize)]
+pub struct JournalLine {
+    /// Identifiant.
+    pub id: i64,
+    /// Date.
+    pub date: String,
+    /// Genre (`navigation`, `capteur`, `validation`…).
+    pub genre: String,
+    /// Détail.
+    pub detail: String,
+}
+
 fn now() -> String {
     chrono::Local::now().to_rfc3339()
 }
@@ -189,7 +202,14 @@ impl Memory {
              END;
              CREATE TRIGGER IF NOT EXISTS morceaux_ad AFTER DELETE ON morceaux BEGIN
                  INSERT INTO morceaux_fts(morceaux_fts, rowid, texte) VALUES ('delete', old.id, old.texte);
-             END;",
+             END;
+             CREATE TABLE IF NOT EXISTS journal (
+                 id INTEGER PRIMARY KEY,
+                 date TEXT NOT NULL,
+                 genre TEXT NOT NULL,
+                 detail TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS journal_genre ON journal(genre, id);",
         )?;
         self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
         Ok(())
@@ -245,6 +265,35 @@ impl Memory {
         )?;
         let rows = stmt.query_map([], row_to_memory)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ----------------------------------------------------------------- journal
+
+    /// Ajoute une ligne au journal d'activité (navigation, capteurs, actions validées).
+    /// `genre` : `navigation`, `capteur`, `validation`…
+    pub fn journal_add(&self, genre: &str, detail: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO journal(date, genre, detail) VALUES (?1, ?2, ?3)",
+            params![now(), genre, detail],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Dernières lignes du journal (les plus récentes d'abord), d'un genre ou de tous.
+    pub fn journal(&self, genre: Option<&str>, limit: i64) -> Result<Vec<JournalLine>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, date, genre, detail FROM journal
+             WHERE ?1 IS NULL OR genre = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![genre, limit], |r| {
+            Ok(JournalLine {
+                id: r.get(0)?,
+                date: r.get(1)?,
+                genre: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     // ----------------------------------------------------------------- conversations
@@ -660,6 +709,19 @@ mod tests {
         )
         .unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn journal_is_kept() {
+        let (_dir, v) = setup();
+        let m = Memory::open(&v).unwrap();
+        m.journal_add("navigation", "https://fr.wikipedia.org/")
+            .unwrap();
+        m.journal_add("capteur", "écran").unwrap();
+        assert_eq!(m.journal(None, 10).unwrap().len(), 2);
+        let nav = m.journal(Some("navigation"), 10).unwrap();
+        assert_eq!(nav.len(), 1);
+        assert_eq!(nav[0].detail, "https://fr.wikipedia.org/");
     }
 
     #[test]

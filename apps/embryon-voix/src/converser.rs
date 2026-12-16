@@ -60,7 +60,7 @@ fn print_voice_event(e: &VoiceEvent) {
         },
         VoiceEvent::Overheard(t) => println!("[en veille, entendu : {t}]"),
         VoiceEvent::Error(e) => eprintln!("[erreur voix : {e}]"),
-        VoiceEvent::Request(_) | VoiceEvent::SpokenDone => {}
+        VoiceEvent::Request(_) | VoiceEvent::Prosody(_) | VoiceEvent::SpokenDone => {}
     }
 }
 

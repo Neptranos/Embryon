@@ -31,6 +31,8 @@ pub mod filtered;
 #[cfg(feature = "moteurs")]
 pub mod listener;
 #[cfg(feature = "moteurs")]
+pub mod prosodie;
+#[cfg(feature = "moteurs")]
 pub mod stt;
 #[cfg(feature = "moteurs")]
 pub mod tts;

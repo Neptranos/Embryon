@@ -1,0 +1,33 @@
+[package]
+name = "embryon-perception"
+description = "Perception d'Embryon : écran, caméra, micro et accessoires, chacun avec son interrupteur et son voyant."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+embryon-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Accessoires USB : 100 % Rust, sans libusb.
+nusb = "0.2"
+# Appareils du réseau local (mDNS / DNS-SD) : 100 % Rust.
+mdns-sd = "0.23"
+# Ports série (Arduino, ESP32, modems…), sans libudev.
+serialport = { version = "4.10", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+xcap = "0.10"
+# Sans le décodeur MJPEG en C (mozjpeg) : le JPEG est décodé par `image` (Rust pur).
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }
+cpal = "0.18"
+# Bluetooth basse consommation (API Windows natives).
+btleplug = "0.13"
+tokio = { version = "1", features = ["rt", "time"] }
+# Clés USB (lecteurs amovibles, nom, place libre).
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem"] }
