@@ -130,6 +130,8 @@ fn lancer_script(cfg: &Config, r: &Recette, dossier: &Path) -> Result<String> {
         .arg(&script)
         .arg("-Plan")
         .arg(&plan_f)
+        // Lancé depuis PowerShell 7, le PSModulePath hérité gêne Windows PowerShell 5.1.
+        .env_remove("PSModulePath")
         .output()
         .context("lancement de PowerShell")?;
     let _ = std::fs::remove_file(&script);

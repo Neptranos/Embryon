@@ -39,7 +39,11 @@ foreach ($t in $p.telechargements) {
     $f = Join-Path $Dossier $nom
     Write-Host "  > Téléchargement de $($t.url)"
     Get-Fichier $t.url $f
-    $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+    # .NET directement : lancé depuis PowerShell 7, Windows PowerShell 5.1 ne trouve pas
+    # toujours Get-FileHash ni Expand-Archive (modules mélangés).
+    $flux = [IO.File]::OpenRead($f)
+    try { $h = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($flux)) -replace '-', '').ToLower() }
+    finally { $flux.Dispose() }
     if ($t.sha256) {
         if ($h -ne ([string] $t.sha256).ToLower()) { Remove-Item -Force $f; throw "empreinte SHA-256 inattendue pour $nom ($h)" }
         Write-Host "  OK $nom (empreinte vérifiée)"
@@ -48,7 +52,20 @@ foreach ($t in $p.telechargements) {
     }
     $empreintes.Add("$h  $nom")
     switch ([string] $t.extraire) {
-        'zip' { Expand-Archive -Force -Path $f -DestinationPath $Dossier; Remove-Item -Force $f }
+        'zip' {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($f)
+            try {
+                foreach ($e in $zip.Entries) {
+                    $cible = [IO.Path]::GetFullPath((Join-Path $Dossier $e.FullName))
+                    if (-not $cible.StartsWith([IO.Path]::GetFullPath($Dossier))) { throw "chemin refusé dans l'archive : $($e.FullName)" }
+                    if ($e.FullName.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $cible | Out-Null; continue }
+                    New-Item -ItemType Directory -Force -Path (Split-Path $cible) | Out-Null
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $cible, $true)
+                }
+            } finally { $zip.Dispose() }
+            Remove-Item -Force $f
+        }
         { $_ -in 'tar.gz', 'tgz', 'tar.xz' } {
             & tar.exe -xf $f -C $Dossier
             if ($LASTEXITCODE -ne 0) { throw "extraction de $nom impossible" }
