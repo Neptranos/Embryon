@@ -18,6 +18,7 @@ mod coffre;
 mod docs;
 mod ecoute;
 mod essai;
+mod evoluer;
 mod info;
 mod lora_test;
 mod memoire;
@@ -65,6 +66,10 @@ enum Command {
     Ecoute(ecoute::Args),
     /// Vérifie la mémoire, les images et l'agent de bout en bout (coffre temporaire).
     Essai(essai::Args),
+    /// Séance d'évolution : s'exercer au code, trier le jour, créer/affiner/fusionner/retirer des experts.
+    Evoluer(evoluer::Args),
+    /// Liste les experts (et les retire ou revient à une version précédente).
+    Experts(evoluer::ExpertsArgs),
 }
 
 fn main() -> Result<()> {
@@ -92,6 +97,8 @@ fn main() -> Result<()> {
         Command::Docs(args) => docs::run(&config, args, cli.verbose),
         Command::Ecoute(args) => ecoute::run(&config, args, cli.verbose),
         Command::Essai(args) => essai::run(&config, args, cli.verbose),
+        Command::Evoluer(args) => evoluer::run(&config, args, cli.verbose),
+        Command::Experts(args) => evoluer::experts(&config, args),
     }
 }
 

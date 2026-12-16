@@ -101,6 +101,18 @@ fn register_sqlite_vec() {
     });
 }
 
+/// Un avis de l'utilisateur sur une réponse, en attente de tri.
+#[derive(Debug, Clone, Serialize)]
+pub struct AvisLigne {
+    pub id: i64,
+    /// Date (RFC 3339).
+    pub date: String,
+    pub question: String,
+    pub reponse: String,
+    pub bon: bool,
+    pub correction: Option<String>,
+}
+
 /// Une ligne du journal d'activité.
 #[derive(Debug, Clone, Serialize)]
 pub struct JournalLine {
@@ -209,10 +221,98 @@ impl Memory {
                  genre TEXT NOT NULL,
                  detail TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS journal_genre ON journal(genre, id);",
+             CREATE INDEX IF NOT EXISTS journal_genre ON journal(genre, id);
+             CREATE TABLE IF NOT EXISTS avis (
+                 id INTEGER PRIMARY KEY,
+                 date TEXT NOT NULL,
+                 question TEXT NOT NULL,
+                 reponse TEXT NOT NULL,
+                 bon INTEGER NOT NULL,
+                 correction TEXT,
+                 traite INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS exemples (
+                 id INTEGER PRIMARY KEY,
+                 domaine TEXT NOT NULL,
+                 contenu TEXT NOT NULL,
+                 date TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS exemples_domaine ON exemples(domaine, id);",
         )?;
         self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
         Ok(())
+    }
+
+    /// Note l'avis de l'utilisateur sur une réponse (👍 / 👎, correction éventuelle).
+    pub fn add_avis(
+        &self,
+        question: &str,
+        reponse: &str,
+        bon: bool,
+        correction: Option<&str>,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO avis (date, question, reponse, bon, correction) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), question, reponse, bon as i64, correction],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Avis pas encore triés par l'évolution de la nuit.
+    pub fn avis_a_trier(&self) -> Result<Vec<AvisLigne>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, date, question, reponse, bon, correction FROM avis WHERE traite = 0 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                Ok(AvisLigne {
+                    id: r.get(0)?,
+                    date: r.get(1)?,
+                    question: r.get(2)?,
+                    reponse: r.get(3)?,
+                    bon: r.get::<_, i64>(4)? != 0,
+                    correction: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Marque des avis comme triés.
+    pub fn avis_tries(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.conn
+                .execute("UPDATE avis SET traite = 1 WHERE id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    /// Range un exemple d'entraînement vérifié (JSON) tiré des conversations.
+    pub fn add_exemple(&self, domaine: &str, contenu: &str, date: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO exemples (domaine, contenu, date) VALUES (?1, ?2, ?3)",
+            params![domaine, contenu, date],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Exemples rangés (tous, ou d'un domaine) : (domaine, JSON).
+    pub fn exemples(&self, domaine: Option<&str>) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT domaine, contenu FROM exemples WHERE ?1 IS NULL OR domaine = ?1 ORDER BY id",
+        )?;
+        let v = st
+            .query_map(params![domaine], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Change le domaine d'exemples (fusion de deux experts).
+    pub fn renommer_domaine(&self, ancien: &str, nouveau: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE exemples SET domaine = ?2 WHERE domaine = ?1",
+            params![ancien, nouveau],
+        )?)
     }
 
     /// Lit une valeur de la table `meta`.
@@ -722,6 +822,25 @@ mod tests {
         let nav = m.journal(Some("navigation"), 10).unwrap();
         assert_eq!(nav.len(), 1);
         assert_eq!(nav[0].detail, "https://fr.wikipedia.org/");
+    }
+
+    #[test]
+    fn avis_et_exemples() {
+        let (_dir, v) = setup();
+        let m = Memory::open(&v).unwrap();
+        m.add_avis("q1", "r1", true, None).unwrap();
+        let id2 = m.add_avis("q2", "r2", false, Some("r2 juste")).unwrap();
+        let a = m.avis_a_trier().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[1].correction.as_deref(), Some("r2 juste"));
+        assert!(!a[1].bon);
+        m.avis_tries(&[a[0].id]).unwrap();
+        assert_eq!(m.avis_a_trier().unwrap()[0].id, id2);
+        m.add_exemple("cuisine", "{}", "2026-12-16").unwrap();
+        m.add_exemple("jardin", "{}", "2026-12-16").unwrap();
+        assert_eq!(m.exemples(None).unwrap().len(), 2);
+        assert_eq!(m.renommer_domaine("jardin", "cuisine").unwrap(), 1);
+        assert_eq!(m.exemples(Some("cuisine")).unwrap().len(), 2);
     }
 
     #[test]

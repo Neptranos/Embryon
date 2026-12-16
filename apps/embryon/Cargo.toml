@@ -26,5 +26,6 @@ embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
 embryon-runtime.workspace = true
+embryon-evolution.workspace = true
 embryon-voice.workspace = true
 rpassword.workspace = true

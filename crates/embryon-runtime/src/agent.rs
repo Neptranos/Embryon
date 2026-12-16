@@ -4,11 +4,16 @@
 //! moteur llama.cpp, la mémoire et la conversation vivent tous sur ce fil, ce qui
 //! évite tout partage de modèles entre fils.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use embryon_core::Config;
-use embryon_llm::{Engine, ImageInput, LoadOptions, SessionOptions, Vision};
+use embryon_evolution::aiguilleur::Aiguilleur;
+use embryon_evolution::registre::{aujourdhui, Registre};
+use embryon_llm::{Engine, ImageInput, LlamaLoraAdapter, LoadOptions, SessionOptions, Vision};
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +57,17 @@ pub enum Request {
         #[serde(default)]
         genre: Option<String>,
     },
+    /// Avis de l'utilisateur sur une réponse (👍 / 👎 et correction) : seules les réponses
+    /// notées servent à l'évolution autonome.
+    Avis {
+        question: String,
+        reponse: String,
+        bon: bool,
+        #[serde(default)]
+        correction: Option<String>,
+    },
+    /// Lancer une séance d'évolution tout de suite (sinon : seule, la nuit).
+    Evoluer,
     /// Lire une valeur réservée du coffre (empreinte vocale…). Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     Meta { key: String },
@@ -89,6 +105,10 @@ pub enum Event {
         ctx_max: u32,
         memories_used: usize,
         extracts_used: usize,
+        /// Message de l'utilisateur auquel répond cette réponse (pour l'avis 👍 / 👎).
+        question: String,
+        /// Expert (adaptateur LoRA) choisi par l'aiguilleur, s'il y en a un.
+        expert: Option<String>,
     },
     /// Liste de souvenirs.
     Memories { items: Vec<MemoryItem> },
@@ -121,11 +141,16 @@ pub enum Event {
 #[derive(Clone)]
 pub struct AgentHandle {
     tx: Sender<Request>,
+    /// Levé quand l'utilisateur revient : arrête au plus tôt une séance d'évolution.
+    arret: Arc<AtomicBool>,
 }
 
 impl AgentHandle {
     /// Envoie une demande (ignorée si l'agent est arrêté).
     pub fn send(&self, req: Request) {
+        if matches!(req, Request::Send { .. } | Request::Quit) {
+            self.arret.store(true, Ordering::SeqCst);
+        }
         let _ = self.tx.send(req);
     }
 }
@@ -143,10 +168,12 @@ pub fn spawn_with_tools(
     emit: impl Fn(Event) + Send + 'static,
 ) -> AgentHandle {
     let (tx, rx) = channel();
+    let arret = Arc::new(AtomicBool::new(false));
+    let arret_agent = Arc::clone(&arret);
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
-            if let Err(e) = run(&cfg, use_reflex, tools, &rx, &emit) {
+            if let Err(e) = run(&cfg, use_reflex, tools, &rx, &arret_agent, &emit) {
                 emit(Event::Error {
                     message: format!("{e:#}"),
                 });
@@ -156,7 +183,7 @@ pub fn spawn_with_tools(
             }
         })
         .expect("création du fil de l'agent");
-    AgentHandle { tx }
+    AgentHandle { tx, arret }
 }
 
 fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Option<Memory> {
@@ -208,6 +235,7 @@ fn run(
     use_reflex: bool,
     mut tools: Option<Box<dyn ToolBox>>,
     rx: &Receiver<Request>,
+    arret: &AtomicBool,
     emit: &dyn Fn(Event),
 ) -> Result<()> {
     let Some(mut memory) = unlock_loop(cfg, rx, emit) else {
@@ -259,8 +287,14 @@ fn run(
     let conversation = memory.new_conversation()?;
     let mut etat: Option<embryon_llm::EtatSession> = None;
     let mut premier = true;
+    let mut derniere_activite = Instant::now();
+    let aiguilleur = Aiguilleur::default();
+    let nom_modele = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
     loop {
-        let model = engine.load(
+        let mut model = engine.load(
             &path,
             &LoadOptions {
                 n_gpu_layers: spec.n_gpu_layers,
@@ -280,8 +314,21 @@ fn run(
 
             premier = false;
         }
+        // Experts actifs faits pour ce modèle (créés par l'évolution autonome).
+        let mut registre = Registre::charger(&cfg.training.adapters_dir).unwrap_or_default();
+        let mut experts: Vec<(String, LlamaLoraAdapter)> = Vec::new();
+        for e in registre.actifs(&nom_modele) {
+            if let Some(v) = e.courante() {
+                match model.load_lora(&v.adaptateur) {
+                    Ok(a) => experts.push((e.id.clone(), a)),
+                    Err(err) => tracing::warn!("expert {} ignoré : {err:#}", e.id),
+                }
+            }
+        }
         let mut travaux: Vec<crate::outils::TravailGpu> = Vec::new();
+        let mut evoluer = false;
         {
+            let mut expert_actif: Option<usize> = None;
             let mut session = model.chat(&opts, &system, 1.0)?;
             if let Some(t) = tools.as_ref() {
                 session.set_tools(&t.specs())?;
@@ -303,10 +350,52 @@ fn run(
                 }
                 Ok(())
             };
-            while let Ok(req) = rx.recv() {
+            loop {
+                let req = match rx.recv_timeout(Duration::from_secs(60)) {
+                    Ok(r) => r,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if moment_d_evoluer(cfg, &memory, derniere_activite) {
+                            evoluer = true;
+                            etat = Some(session.sauver());
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if matches!(req, Request::Send { .. }) {
+                    derniere_activite = Instant::now();
+                }
+                if matches!(req, Request::Evoluer) {
+                    evoluer = true;
+                    etat = Some(session.sauver());
+                    break;
+                }
                 let outcome: Result<()> = (|| {
                     match req {
                         Request::Send { text, image } => {
+                            // L'aiguilleur choisit l'expert (ou aucun) pour ce message.
+                            let choix =
+                                aiguilleur.choisir(registre.actifs(&nom_modele), &text, None);
+                            let voulu = choix
+                                .as_ref()
+                                .and_then(|c| experts.iter().position(|(id, _)| *id == c.expert));
+                            if voulu != expert_actif {
+                                match voulu {
+                                    Some(i) => session.set_lora(&mut experts[i].1, 1.0)?,
+                                    None => {
+                                        if let Some(i) = expert_actif {
+                                            session.clear_lora(&mut experts[i].1)?;
+                                        }
+                                    }
+                                }
+                                expert_actif = voulu;
+                            }
+                            let expert = voulu.map(|i| experts[i].0.clone());
+                            if let Some(id) = &expert {
+                                registre.compter_utilisation(id, &aujourdhui());
+                                let _ = registre.sauver(&cfg.training.adapters_dir);
+                            }
                             let found = souvenirs::recall(cfg, &memory, embedder.as_mut(), &text)?;
                             let extracts = docs::recall(
                                 &memory,
@@ -415,6 +504,8 @@ fn run(
                                 ctx_max: opts.n_ctx,
                                 memories_used: found.len(),
                                 extracts_used: extracts.len(),
+                                question: text.clone(),
+                                expert,
                             });
                         }
                         Request::Reset => {
@@ -468,6 +559,19 @@ fn run(
                                 items: memory.journal(genre.as_deref(), 300)?,
                             });
                         }
+                        Request::Avis {
+                            question,
+                            reponse,
+                            bon,
+                            correction,
+                        } => {
+                            let c = correction
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|c| !c.is_empty());
+                            memory.add_avis(&question, &reponse, bon, c)?;
+                        }
+                        Request::Evoluer => {}
                         Request::Meta { key } => {
                             emit(Event::Meta {
                                 value: memory.meta(&key)?,
@@ -502,6 +606,35 @@ fn run(
             }
         }
 
+        if evoluer {
+            drop(model);
+            emit(Event::Info {
+                message: "Je profite du calme pour m'entraîner (code, ce que tu m'as appris)… \
+                          Écris-moi quand tu veux : je m'arrête dès que tu reviens."
+                    .into(),
+            });
+            arret.store(false, Ordering::SeqCst);
+            let progres = |m: &str| tracing::info!("évolution : {m}");
+            let r = crate::evolution::seance(&crate::evolution::Seance {
+                cfg,
+                engine: &engine,
+                memoire: Some(&memory),
+                arret,
+                progres: &progres,
+                sans_entrainement: false,
+                exercices: None,
+                banc_code: None,
+            });
+            let _ = memory.set_meta("evolution_derniere", &aujourdhui());
+            match r {
+                Ok(r) => emit(Event::Info { message: r.resume }),
+                Err(e) => emit(Event::Error {
+                    message: format!("séance d'évolution : {e:#}"),
+                }),
+            }
+            derniere_activite = Instant::now();
+            continue;
+        }
         if travaux.is_empty() {
             // Relire la conversation pour en garder les souvenirs.
             let mut retained = Vec::new();
@@ -525,5 +658,42 @@ fn run(
         emit(Event::Progress {
             message: "Je reprends ma place sur la carte graphique…".into(),
         });
+    }
+}
+
+/// Vrai si c'est le moment d'une séance d'évolution : activée, la nuit (heures
+/// réglables), personne depuis un moment, et pas déjà faite aujourd'hui.
+fn moment_d_evoluer(cfg: &Config, memory: &Memory, derniere_activite: Instant) -> bool {
+    let ev = &cfg.evolution;
+    if !ev.active || derniere_activite.elapsed() < Duration::from_secs(ev.inactivite_min * 60) {
+        return false;
+    }
+    let heure = chrono::Timelike::hour(&chrono::Local::now());
+    if !dans_la_nuit(heure, ev.nuit_debut, ev.nuit_fin) {
+        return false;
+    }
+    memory.meta("evolution_derniere").ok().flatten().as_deref() != Some(aujourdhui().as_str())
+}
+
+/// L'heure est-elle dans [debut, fin) ? (gère les plages qui passent minuit : 22 → 6).
+fn dans_la_nuit(heure: u32, debut: u32, fin: u32) -> bool {
+    if debut <= fin {
+        heure >= debut && heure < fin
+    } else {
+        heure >= debut || heure < fin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dans_la_nuit;
+
+    #[test]
+    fn plages_horaires() {
+        assert!(dans_la_nuit(3, 1, 6));
+        assert!(!dans_la_nuit(6, 1, 6));
+        assert!(dans_la_nuit(23, 22, 6));
+        assert!(dans_la_nuit(2, 22, 6));
+        assert!(!dans_la_nuit(12, 22, 6));
     }
 }

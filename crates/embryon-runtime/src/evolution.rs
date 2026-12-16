@@ -1,0 +1,817 @@
+//! Exécution de l'évolution autonome (phase 5) : la « séance de nuit ».
+//!
+//! Le plan vient de [`embryon_evolution::nuit::planifier`] ; ici on l'exécute avec le
+//! vrai modèle (llama.cpp), le bac à sable (tests de code) et QVAC Fabric (entraînement).
+//! Utilisé par `embryon evoluer` (ligne de commande) et par l'agent de la fenêtre
+//! pendant les temps morts.
+//!
+//! Fichiers (dans `[training].adapters_dir`, par défaut `%LOCALAPPDATA%\Embryon\experts`) :
+//! - `registre.json` : experts, versions, scores, journal des décisions ;
+//! - `<expert>-v<N>.gguf` : adaptateurs ;
+//! - `exemples/code-python.jsonl` : solutions d'Embryon qui ont passé les tests (données
+//!   publiques : exercices ouverts) ;
+//! - `rappels/<modèle>.jsonl` : réponses du modèle de base à des questions générales
+//!   (anti-oubli) ;
+//! - `rapports/seance-<date>.md` : ce qui a été fait, mesuré, gardé ou rejeté.
+//!
+//! Les exemples tirés des conversations restent dans le coffre chiffré (table `exemples`).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use embryon_core::Config;
+use embryon_evolution::aiguilleur::mots_cles_python;
+use embryon_evolution::banc::{self, decider, Mesure, Regles, Verdict};
+use embryon_evolution::code::{self, Exercice, Partie, DOMAINE_PYTHON};
+use embryon_evolution::entrainement::{self, composer, Reglages};
+use embryon_evolution::exemple::{ajouter_exemples, dedupliquer, lire_exemples};
+use embryon_evolution::nuit::{planifier, Action, Seuils, Stock};
+use embryon_evolution::pratique::{s_exercer, BilanSeance, Seance as Pratique};
+use embryon_evolution::registre::{aujourdhui, horodatage, Expert, Registre, Statut, Version};
+use embryon_evolution::tri::{self, Avis};
+use embryon_evolution::{Exemple, Generateur, Message, Verification};
+use embryon_llm::{Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn};
+use embryon_memory::{Memory, MemoryKind};
+
+/// Questions générales dont les réponses du modèle de base servent d'anti-oubli.
+const QUESTIONS_GENERALES: &[&str] = &[
+    "Explique simplement pourquoi le ciel est bleu.",
+    "Donne trois idées de repas rapides pour un soir de semaine.",
+    "Résume l'histoire de la Révolution française en cinq phrases.",
+    "Comment fonctionne un moteur électrique ?",
+    "Écris un court poème sur l'hiver.",
+    "Quelle est la différence entre un virus et une bactérie ?",
+    "Donne-moi des conseils pour mieux dormir.",
+    "Traduis en anglais : « Je serai en retard de dix minutes, désolé. »",
+    "Explique ce qu'est une dérivée en mathématiques, avec un exemple.",
+    "Comment rédiger un courriel poli pour demander un délai ?",
+    "Pourquoi les feuilles des arbres changent-elles de couleur en automne ?",
+    "Quels sont les avantages et les inconvénients du télétravail ?",
+    "Calcule 17 % de 240 et explique la méthode.",
+    "Qu'est-ce que la photosynthèse ?",
+    "Propose un programme de marche sur quatre semaines pour un débutant.",
+    "Explique le théorème de Pythagore à un enfant de dix ans.",
+    "Quelle est la capitale de l'Australie, et pourquoi n'est-ce pas Sydney ?",
+    "Donne une définition claire de l'inflation.",
+    "Comment fonctionne un mot de passe chiffré, en gros ?",
+    "Raconte une courte histoire drôle sur un chat et un aspirateur.",
+    "Quelles précautions prendre avant de randonner en montagne ?",
+    "Explique la différence entre « a » et « à » en français.",
+    "Pourquoi la Lune a-t-elle des phases ?",
+    "Écris une liste de courses pour une semaine pour deux personnes.",
+];
+
+/// Ce qui pilote une séance.
+pub struct Seance<'a> {
+    pub cfg: &'a Config,
+    pub engine: &'a Engine,
+    /// Coffre ouvert (avis du jour, exemples personnels) ; `None` = code seulement.
+    pub memoire: Option<&'a Memory>,
+    /// Mis à vrai pour arrêter au plus tôt (Jérémie revient).
+    pub arret: &'a AtomicBool,
+    /// Messages de progression.
+    pub progres: &'a dyn Fn(&str),
+    /// Ne pas entraîner (s'exercer, trier, mesurer seulement).
+    pub sans_entrainement: bool,
+    /// Remplace le nombre d'exercices et la taille du banc de la configuration.
+    pub exercices: Option<usize>,
+    pub banc_code: Option<usize>,
+}
+
+/// Compte rendu d'une séance.
+#[derive(Debug, Default)]
+pub struct Rapport {
+    pub lignes: Vec<String>,
+    pub fichier: Option<PathBuf>,
+    /// Une phrase pour Jérémie (journal, message du matin).
+    pub resume: String,
+}
+
+impl Rapport {
+    fn noter(&mut self, l: impl Into<String>) {
+        let l = l.into();
+        tracing::info!("évolution : {l}");
+        self.lignes.push(l);
+    }
+}
+
+// ------------------------------------------------------------- le modèle
+
+/// Le modèle de base, avec éventuellement un expert actif, vu par l'évolution.
+struct Gen<'m, 'e> {
+    model: &'m Model<'e>,
+    expert: Option<&'m mut LlamaLoraAdapter>,
+    n_ctx: u32,
+}
+
+fn tours(messages: &[Message]) -> Vec<Turn> {
+    messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .map(|m| Turn {
+            role: if m.role == "assistant" {
+                Role::Assistant
+            } else {
+                Role::User
+            },
+            content: m.content.clone(),
+        })
+        .collect()
+}
+
+impl Generateur for Gen<'_, '_> {
+    fn repondre(
+        &mut self,
+        systeme: &str,
+        messages: &[Message],
+        temperature: f32,
+        max_tokens: usize,
+    ) -> Result<String> {
+        let opts = SessionOptions {
+            n_ctx: self.n_ctx,
+            ..SessionOptions::default()
+        };
+        let mut s = self.model.chat(&opts, systeme, temperature)?;
+        if let Some(a) = self.expert.as_deref_mut() {
+            s.set_lora(a, 1.0)?;
+        }
+        s.ask_conversation(&tours(messages), max_tokens)
+    }
+
+    fn perte(&mut self, messages: &[Message]) -> Result<f64> {
+        let Some((derniere, avant)) = messages.split_last() else {
+            bail!("exemple vide");
+        };
+        let systeme = messages
+            .iter()
+            .find(|m| m.role == "system")
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        let opts = SessionOptions {
+            n_ctx: self.n_ctx,
+            ..SessionOptions::default()
+        };
+        let mut s = self.model.chat(&opts, systeme, 0.0)?;
+        if let Some(a) = self.expert.as_deref_mut() {
+            s.set_lora(a, 1.0)?;
+        }
+        s.perte(&tours(avant), &derniere.content)
+    }
+}
+
+// ------------------------------------------------------------- outils
+
+fn dossier_experts(cfg: &Config) -> PathBuf {
+    cfg.training.adapters_dir.clone()
+}
+
+fn nom_fichier(p: &Path) -> String {
+    p.file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn charger_python(cfg: &Config) -> Result<embryon_sandbox::Python> {
+    let b = cfg.home.join("bac-a-sable");
+    embryon_sandbox::Python::charger(
+        &cfg.home.join("outils").join("python-wasi"),
+        &b.join("travail"),
+        &b.join("cache"),
+    )
+}
+
+/// Banc ou entraînement : chaque exemple personnel va toujours du même côté
+/// (1 sur 8 mis de côté pour le banc, jamais appris).
+fn au_banc(e: &Exemple) -> bool {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in e.empreinte().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h % 8 == 0
+}
+
+/// Tous les exemples vérifiés, par domaine (code : fichier ; personnels : coffre).
+fn exemples_par_domaine(
+    dossier: &Path,
+    memoire: Option<&Memory>,
+) -> Result<BTreeMap<String, Vec<Exemple>>> {
+    let mut m: BTreeMap<String, Vec<Exemple>> = BTreeMap::new();
+    let code = lire_exemples(&dossier.join("exemples").join("code-python.jsonl"))?;
+    if !code.is_empty() {
+        m.insert(DOMAINE_PYTHON.into(), dedupliquer(code));
+    }
+    if let Some(mem) = memoire {
+        for (domaine, json) in mem.exemples(None)? {
+            match serde_json::from_str::<Exemple>(&json) {
+                Ok(mut e) => {
+                    e.domaine = domaine.clone();
+                    m.entry(domaine).or_default().push(e);
+                }
+                Err(e) => tracing::warn!("exemple illisible ignoré : {e}"),
+            }
+        }
+    }
+    Ok(m)
+}
+
+fn stocks(registre: &Registre, ex: &BTreeMap<String, Vec<Exemple>>) -> BTreeMap<String, Stock> {
+    ex.iter()
+        .map(|(d, v)| {
+            let depuis = registre
+                .experts
+                .iter()
+                .find(|e| &e.domaine == d && e.statut != Statut::Retire)
+                .and_then(|e| e.courante())
+                .map(|v| v.date.get(..10).unwrap_or("").to_owned());
+            let utiles: Vec<&Exemple> = v
+                .iter()
+                .filter(|e| !au_banc(e) || d == DOMAINE_PYTHON)
+                .collect();
+            let nouveaux = match &depuis {
+                Some(j) => utiles
+                    .iter()
+                    .filter(|e| e.date.as_str() > j.as_str())
+                    .count(),
+                None => utiles.len(),
+            };
+            (
+                d.clone(),
+                Stock {
+                    total: utiles.len(),
+                    nouveaux,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Réponses du modèle de base aux questions générales (créées une fois par modèle).
+fn rappels(
+    dossier: &Path,
+    base: &Path,
+    gen: &mut dyn Generateur,
+    progres: &dyn Fn(&str),
+) -> Result<Vec<Exemple>> {
+    let f = dossier
+        .join("rappels")
+        .join(format!("{}.jsonl", nom_fichier(base)));
+    let deja = lire_exemples(&f)?;
+    if deja.len() >= QUESTIONS_GENERALES.len() {
+        return Ok(deja);
+    }
+    progres("Je note mes réponses actuelles à des questions générales (anti-oubli)…");
+    let mut v = Vec::new();
+    for q in QUESTIONS_GENERALES {
+        let r = gen.repondre("", &[Message::user(*q)], 0.0, 384)?;
+        v.push(Exemple {
+            domaine: "general".into(),
+            messages: vec![Message::user(*q), Message::assistant(r)],
+            verification: Verification::Rappel,
+            origine: nom_fichier(base),
+            date: aujourdhui(),
+        });
+    }
+    let _ = std::fs::remove_file(&f);
+    ajouter_exemples(&f, &v)?;
+    Ok(v)
+}
+
+// ------------------------------------------------------------- la séance
+
+/// Ce dont un entraînement a besoin pour être jugé.
+struct Juge<'x> {
+    domaine: &'x str,
+    banc_code: &'x [Exercice],
+    banc_perso: &'x [Exemple],
+    rappels_banc: &'x [Exemple],
+}
+
+fn mesurer(
+    gen: &mut dyn Generateur,
+    j: &Juge<'_>,
+    verif: &dyn code::Verificateur,
+    progres: &dyn Fn(&str),
+    quoi: &str,
+) -> Result<Mesure> {
+    let mut m = if j.domaine == DOMAINE_PYTHON {
+        banc::mesurer_code(gen, verif, j.banc_code, 768, |i, n| {
+            if i % 10 == 0 {
+                progres(&format!("Banc de code ({quoi}) : {i}/{n}"));
+            }
+        })?
+    } else {
+        banc::mesurer_vraisemblance(gen, j.banc_perso)?
+    };
+    m.perte_generale = Some(banc::perte_moyenne(gen, j.rappels_banc)?);
+    Ok(m)
+}
+
+/// Lance une séance complète. Renvoie le compte rendu (aussi écrit sur le disque).
+pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
+    let cfg = s.cfg;
+    let ev = &cfg.evolution;
+    let debut = Instant::now();
+    let limite = Duration::from_secs(ev.duree_max_min * 60);
+    let temps_restant = || limite.saturating_sub(debut.elapsed());
+    let dossier = dossier_experts(cfg);
+    std::fs::create_dir_all(&dossier)?;
+    let base = cfg.evolution_base();
+    if !base.is_file() {
+        bail!(
+            "modèle de base des experts introuvable : {}\n→ lance INSTALLER.cmd",
+            base.display()
+        );
+    }
+    let nom_base = nom_fichier(&base);
+    let mut rapport = Rapport::default();
+    rapport.noter(format!("Séance du {} sur `{nom_base}`", horodatage()));
+    let mut registre = Registre::charger(&dossier)?;
+
+    let python = charger_python(cfg)?;
+    let exercices = code::charger_dossier(&ev.exercices_dir)?;
+    if exercices.is_empty() {
+        rapport.noter(format!(
+            "Aucun exercice de code dans {} (lance INSTALLER.cmd) : pas de séance de code.",
+            ev.exercices_dir.display()
+        ));
+    }
+    let banc_tous: Vec<Exercice> = exercices
+        .iter()
+        .filter(|e| e.partie == Partie::Banc)
+        .cloned()
+        .collect();
+    let banc_code = code::echantillon(&banc_tous, s.banc_code.unwrap_or(ev.banc_code));
+    let a_apprendre: Vec<Exercice> = exercices
+        .iter()
+        .filter(|e| e.partie == Partie::Entrainement)
+        .cloned()
+        .collect();
+
+    let reglages = Reglages {
+        rang: ev.rang,
+        epoques: ev.epoques,
+        ctx: ev.ctx_entrainement,
+        ..Reglages::default()
+    };
+    let regles = Regles {
+        marge: ev.marge,
+        ..Regles::default()
+    };
+    let n_ctx = 4096;
+    let charger =
+        |chemin: &Path| -> Result<Model<'_>> { s.engine.load(chemin, &LoadOptions::default()) };
+
+    // 1. S'exercer au code, trier la journée, noter les rappels : modèle chargé une fois.
+    let fichier_code = dossier.join("exemples").join("code-python.jsonl");
+    let rappels_tous;
+    {
+        (s.progres)(&format!("Chargement de {nom_base}…"));
+        let mut model = charger(&base)?;
+        let mut adaptateur = match registre.expert(DOMAINE_PYTHON) {
+            Some(e) if e.statut == Statut::Actif && e.base == nom_base => {
+                let v = e.courante().expect("expert actif sans version");
+                Some(model.load_lora(&v.adaptateur)?)
+            }
+            _ => None,
+        };
+        {
+            let mut gen = Gen {
+                model: &model,
+                expert: None,
+                n_ctx,
+            };
+            rappels_tous = rappels(&dossier, &base, &mut gen, s.progres)?;
+        }
+
+        let deja: HashSet<String> = lire_exemples(&fichier_code)?
+            .into_iter()
+            .map(|e| e.origine)
+            .collect();
+        let restants: Vec<Exercice> = a_apprendre
+            .iter()
+            .filter(|e| !deja.contains(&e.id))
+            .cloned()
+            .collect();
+        let n = s.exercices.unwrap_or(ev.exercices).min(restants.len());
+        if n > 0 && !s.arret.load(Ordering::Relaxed) {
+            let lot = code::echantillon(&restants, n);
+            let mut gen = Gen {
+                model: &model,
+                expert: adaptateur.as_mut(),
+                n_ctx,
+            };
+            let mut nouveaux = Vec::new();
+            let mut total = BilanSeance::default();
+            for paquet in lot.chunks(10) {
+                if s.arret.load(Ordering::Relaxed) || temps_restant() < Duration::from_secs(600) {
+                    break;
+                }
+                let (ex, b) = s_exercer(
+                    &mut gen,
+                    &python,
+                    paquet,
+                    &deja,
+                    &Pratique::default(),
+                    &aujourdhui(),
+                    |_, _, _| {},
+                )?;
+                ajouter_exemples(&fichier_code, &ex)?;
+                nouveaux.extend(ex);
+                total.tentes += b.tentes;
+                total.premier_coup += b.premier_coup;
+                total.apres_essais += b.apres_essais;
+                total.apres_correction += b.apres_correction;
+                total.echecs += b.echecs;
+                (s.progres)(&format!(
+                    "Exercices de code : {} réussis sur {} tentés",
+                    total.reussis(),
+                    total.tentes
+                ));
+            }
+            rapport.noter(format!(
+                "Exercices de code : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
+                 {} après correction de l'erreur, {} échecs → {} nouvelles solutions vérifiées.",
+                total.tentes,
+                total.premier_coup,
+                total.apres_essais,
+                total.apres_correction,
+                total.echecs,
+                nouveaux.len()
+            ));
+        }
+
+        // 2. Trier les avis du jour.
+        if let Some(mem) = s.memoire {
+            let lignes = mem.avis_a_trier()?;
+            if !lignes.is_empty() {
+                (s.progres)("Je trie ce que tu m'as appris aujourd'hui…");
+                let avis: Vec<Avis> = lignes
+                    .iter()
+                    .map(|a| Avis {
+                        question: a.question.clone(),
+                        reponse: a.reponse.clone(),
+                        bon: a.bon,
+                        correction: a.correction.clone(),
+                        date: a.date.get(..10).unwrap_or("").to_owned(),
+                    })
+                    .collect();
+                let connus: Vec<String> =
+                    registre.experts.iter().map(|e| e.domaine.clone()).collect();
+                let mut gen = Gen {
+                    model: &model,
+                    expert: None,
+                    n_ctx,
+                };
+                let t = tri::trier(&mut gen, &avis, &connus, (reglages.ctx as usize) * 3)?;
+                for f in &t.faits {
+                    mem.add_memory(MemoryKind::Correction, f, 4, None, None)?;
+                }
+                for e in &t.exemples {
+                    mem.add_exemple(&e.domaine, &serde_json::to_string(e)?, &e.date)?;
+                }
+                mem.avis_tries(&lignes.iter().map(|a| a.id).collect::<Vec<_>>())?;
+                rapport.noter(format!(
+                    "Tri du jour : {} avis → {} faits rangés en mémoire, {} exemples de savoir-faire, {} écartés.",
+                    lignes.len(),
+                    t.faits.len(),
+                    t.exemples.len(),
+                    t.ecartes.len()
+                ));
+                for e in t.ecartes {
+                    rapport.noter(format!("  écarté : {e}"));
+                }
+            }
+        }
+        drop(model);
+    }
+
+    // 3. Plan des entraînements.
+    let (rappels_banc, rappels_appr): (Vec<Exemple>, Vec<Exemple>) = rappels_tous
+        .iter()
+        .cloned()
+        .enumerate()
+        .fold((Vec::new(), Vec::new()), |(mut b, mut a), (i, e)| {
+            if i % 2 == 0 {
+                b.push(e)
+            } else {
+                a.push(e)
+            }
+            (b, a)
+        });
+    let tous = exemples_par_domaine(&dossier, s.memoire)?;
+    let seuils = Seuils {
+        creation: ev.seuil_creation,
+        affinage: ev.seuil_affinage,
+        exercices: ev.exercices,
+        entrainements_max: ev.entrainements_max,
+        ..Seuils::default()
+    };
+    let plan = planifier(
+        &registre,
+        &nom_base,
+        &stocks(&registre, &tous),
+        &aujourdhui(),
+        &seuils,
+    );
+    let mut mesures_base: HashMap<String, Mesure> = HashMap::new();
+
+    for action in plan {
+        if s.arret.load(Ordering::Relaxed) {
+            rapport.noter("Séance interrompue (tu es revenu).");
+            break;
+        }
+        let (domaine, garde, depart, absorbe, motif) = match &action {
+            Action::ExercicesCode { .. } | Action::TrierJournee => continue,
+            Action::Retirer { expert, motif } => {
+                registre.retirer(expert, motif)?;
+                if let Some(e) = registre.expert(expert) {
+                    for v in &e.historique {
+                        let _ = std::fs::remove_file(&v.adaptateur);
+                    }
+                }
+                registre.sauver(&dossier)?;
+                rapport.noter(format!("Expert {expert} retiré : {motif}."));
+                continue;
+            }
+            Action::Creer { domaine } => (
+                domaine.clone(),
+                domaine.clone(),
+                None,
+                None,
+                "création".to_string(),
+            ),
+            Action::Affiner { expert } => {
+                let e = registre.expert(expert).context("expert inconnu")?;
+                (
+                    e.domaine.clone(),
+                    e.id.clone(),
+                    e.courante().map(|v| v.adaptateur.clone()),
+                    None,
+                    "affinage".to_string(),
+                )
+            }
+            Action::Reconstruire { expert } => {
+                let e = registre.expert(expert).context("expert inconnu")?;
+                (
+                    e.domaine.clone(),
+                    e.id.clone(),
+                    None,
+                    None,
+                    format!("reconstruction pour {nom_base}"),
+                )
+            }
+            Action::Fusionner { garde, absorbe } => {
+                let e = registre.expert(garde).context("expert inconnu")?;
+                (
+                    e.domaine.clone(),
+                    e.id.clone(),
+                    None,
+                    Some(absorbe.clone()),
+                    format!("fusion avec {absorbe}"),
+                )
+            }
+        };
+        if s.sans_entrainement {
+            rapport.noter(format!(
+                "Prévu mais non lancé (--sans-entrainement) : {action:?}"
+            ));
+            continue;
+        }
+        if temps_restant() < Duration::from_secs(45 * 60) {
+            rapport.noter(format!("Plus assez de temps pour : {action:?}"));
+            break;
+        }
+
+        // Exemples : ceux du domaine (+ de l'expert absorbé), sans ceux du banc.
+        let mut du_domaine: Vec<Exemple> = tous.get(&domaine).cloned().unwrap_or_default();
+        if let Some(a) = &absorbe {
+            if let Some(d) = registre.expert(a).map(|e| e.domaine.clone()) {
+                du_domaine.extend(tous.get(&d).cloned().unwrap_or_default());
+            }
+        }
+        let (banc_perso, appr): (Vec<Exemple>, Vec<Exemple>) = if domaine == DOMAINE_PYTHON {
+            (Vec::new(), du_domaine)
+        } else {
+            du_domaine.into_iter().partition(au_banc)
+        };
+        let appr: Vec<Exemple> = appr
+            .into_iter()
+            .filter(|e| e.verification.enseigne())
+            .collect();
+        let depuis = registre
+            .expert(&garde)
+            .and_then(|e| e.courante())
+            .map(|v| v.date.get(..10).unwrap_or("").to_owned());
+        let (nouveaux, anciens): (Vec<Exemple>, Vec<Exemple>) = match (&depart, &depuis) {
+            (Some(_), Some(j)) => appr.into_iter().partition(|e| e.date.as_str() > j.as_str()),
+            _ => (appr, Vec::new()),
+        };
+        let jeu = composer(
+            &nouveaux,
+            &anciens,
+            &rappels_appr,
+            reglages.part_anciens,
+            reglages.part_rappel,
+            registre.prochain_numero(&garde) as u64,
+        );
+        let numero = registre.prochain_numero(&garde);
+        let sortie = dossier.join(format!("{garde}-v{numero}.gguf"));
+        (s.progres)(&format!(
+            "Entraînement de {garde} v{numero} ({motif}, {} exemples)…",
+            jeu.len()
+        ));
+        let bilan = match entrainement::entrainer(
+            &cfg.finetune_exe(),
+            &base,
+            &jeu,
+            depart.as_deref(),
+            &sortie,
+            &reglages,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                rapport.noter(format!("Entraînement de {garde} v{numero} échoué : {e:#}"));
+                continue;
+            }
+        };
+        rapport.noter(format!(
+            "{garde} v{numero} entraîné en {:.0} min ({}){}",
+            bilan.secondes / 60.0,
+            if bilan.vulkan {
+                "Vulkan"
+            } else {
+                "processeur !"
+            },
+            bilan
+                .derniere_perte
+                .as_deref()
+                .map(|l| format!(", {}", l.trim()))
+                .unwrap_or_default()
+        ));
+
+        // Banc : modèle de base, version en service, candidat.
+        let juge = Juge {
+            domaine: &domaine,
+            banc_code: &banc_code,
+            banc_perso: &banc_perso,
+            rappels_banc: &rappels_banc,
+        };
+        let mut model = charger(&base)?;
+        let mut candidat = model.load_lora(&sortie)?;
+        let mut en_service = match (&depart, registre.expert(&garde)) {
+            (Some(p), _) => Some(model.load_lora(p)?),
+            (None, Some(e)) if e.base == nom_base && e.statut != Statut::Retire => {
+                match e.courante() {
+                    Some(v) if v.adaptateur.is_file() => Some(model.load_lora(&v.adaptateur)?),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let m_base = match mesures_base.get(&domaine).cloned() {
+            Some(m) => m,
+            None => {
+                let mut g = Gen {
+                    model: &model,
+                    expert: None,
+                    n_ctx,
+                };
+                let m = mesurer(&mut g, &juge, &python, s.progres, "modèle de base")?;
+                mesures_base.insert(domaine.clone(), m.clone());
+                m
+            }
+        };
+        let m_ref = match en_service.as_mut() {
+            Some(a) => {
+                let mut g = Gen {
+                    model: &model,
+                    expert: Some(a),
+                    n_ctx,
+                };
+                mesurer(&mut g, &juge, &python, s.progres, "version en service")?
+            }
+            None => m_base.clone(),
+        };
+        let m_cand = {
+            let mut g = Gen {
+                model: &model,
+                expert: Some(&mut candidat),
+                n_ctx,
+            };
+            mesurer(&mut g, &juge, &python, s.progres, "nouvelle version")?
+        };
+        drop(model);
+
+        let verdict = decider(&m_ref, &m_cand, &m_base, &regles);
+        rapport.noter(format!(
+            "Banc {domaine} : modèle de base {:.3}, en service {:.3}, nouvelle {:.3} (perte générale {:.3} → {:.3}) → {}",
+            m_base.score,
+            m_ref.score,
+            m_cand.score,
+            m_base.perte_generale.unwrap_or(0.0),
+            m_cand.perte_generale.unwrap_or(0.0),
+            match &verdict {
+                Verdict::Garder => "GARDÉE".to_string(),
+                Verdict::Rejeter(m) => format!("rejetée ({m})"),
+            }
+        ));
+        match verdict {
+            Verdict::Garder => {
+                let v = Version {
+                    numero,
+                    adaptateur: sortie.clone(),
+                    score: m_cand.score,
+                    score_base: m_base.score,
+                    exemples: jeu.len(),
+                    date: horodatage(),
+                    motif: motif.clone(),
+                };
+                if registre.expert(&garde).is_some() {
+                    if let Some(e) = registre.expert_mut(&garde) {
+                        e.base = nom_base.clone();
+                    }
+                    registre.nouvelle_version(&garde, v)?;
+                } else {
+                    let mots = if domaine == DOMAINE_PYTHON {
+                        mots_cles_python()
+                    } else {
+                        domaine.split('-').map(String::from).collect()
+                    };
+                    registre.creer(
+                        Expert {
+                            id: garde.clone(),
+                            domaine: domaine.clone(),
+                            description: format!("Savoir-faire appris : {domaine}"),
+                            mots_cles: mots,
+                            centre: None,
+                            base: nom_base.clone(),
+                            statut: Statut::EnSommeil,
+                            historique: Vec::new(),
+                            utilisations: 0,
+                            derniere_utilisation: None,
+                        },
+                        v,
+                    )?;
+                }
+                if let Some(a) = &absorbe {
+                    registre.retirer(a, &format!("fusionné dans {garde}"))?;
+                    if let (Some(mem), Some(d)) =
+                        (s.memoire, registre.expert(a).map(|e| e.domaine.clone()))
+                    {
+                        mem.renommer_domaine(&d, &domaine)?;
+                    }
+                }
+            }
+            Verdict::Rejeter(m) => {
+                registre.noter(format!("{garde} v{numero} rejeté ({motif}) : {m}"));
+                let _ = std::fs::remove_file(&sortie);
+            }
+        }
+        registre.sauver(&dossier)?;
+    }
+
+    registre.sauver(&dossier)?;
+    rapport.noter(format!(
+        "Durée : {:.0} min.",
+        debut.elapsed().as_secs_f64() / 60.0
+    ));
+    let actifs: Vec<String> = registre
+        .actifs(&nom_base)
+        .map(|e| format!("{} ({:+.1} pts)", e.id, e.gain() * 100.0))
+        .collect();
+    let gardees = rapport
+        .lignes
+        .iter()
+        .filter(|l| l.contains("GARDÉE"))
+        .count();
+    let solutions = rapport
+        .lignes
+        .iter()
+        .find(|l| l.starts_with("Exercices de code"))
+        .cloned()
+        .unwrap_or_default();
+    rapport.resume = format!(
+        "Séance d'évolution : {gardees} nouvelle(s) version(s) d'expert gardée(s). {solutions} Experts actifs : {}.",
+        if actifs.is_empty() { "aucun".into() } else { actifs.join(", ") }
+    );
+    let rapports = dossier.join("rapports");
+    std::fs::create_dir_all(&rapports)?;
+    let f = rapports.join(format!(
+        "seance-{}.md",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M")
+    ));
+    let mut md = String::from("# Séance d'évolution d'Embryon\n\n");
+    for l in &rapport.lignes {
+        md.push_str(&format!("- {l}\n"));
+    }
+    std::fs::write(&f, md)?;
+    if let Some(mem) = s.memoire {
+        let _ = mem.journal_add("evolution", &rapport.resume);
+    }
+    rapport.fichier = Some(f);
+    Ok(rapport)
+}

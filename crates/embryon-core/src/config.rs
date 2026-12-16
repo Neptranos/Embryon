@@ -66,6 +66,66 @@ impl Default for TrainingConfig {
     }
 }
 
+/// Évolution autonome (phase 5) : experts créés, affinés, fusionnés, retirés la nuit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EvolutionConfig {
+    /// Évoluer seul pendant les temps morts (fenêtre ouverte, coffre ouvert).
+    pub active: bool,
+    /// Modèle de base des experts (vide = `[training].base_model`).
+    pub base: PathBuf,
+    /// Dossier des exercices de code (MBPP, HumanEval…).
+    pub exercices_dir: PathBuf,
+    /// Heures (locales) entre lesquelles Embryon peut évoluer seul : de `nuit_debut` à `nuit_fin`.
+    pub nuit_debut: u32,
+    pub nuit_fin: u32,
+    /// Minutes sans aucun message avant de commencer.
+    pub inactivite_min: u64,
+    /// Durée maximale d'une séance (minutes).
+    pub duree_max_min: u64,
+    /// Exercices de code tentés par séance.
+    pub exercices: usize,
+    /// Exercices du banc de code (mesure avant / après).
+    pub banc_code: usize,
+    /// Exemples vérifiés pour créer un expert.
+    pub seuil_creation: usize,
+    /// Nouveaux exemples pour affiner un expert.
+    pub seuil_affinage: usize,
+    /// Entraînements par séance.
+    pub entrainements_max: usize,
+    /// Rang des adaptateurs LoRA.
+    pub rang: u32,
+    /// Passes sur les données.
+    pub epoques: u32,
+    /// Contexte d'entraînement.
+    pub ctx_entrainement: u32,
+    /// Gain minimal au banc pour garder une nouvelle version.
+    pub marge: f64,
+}
+
+impl Default for EvolutionConfig {
+    fn default() -> Self {
+        Self {
+            active: true,
+            base: PathBuf::new(),
+            exercices_dir: default_home().join("exercices"),
+            nuit_debut: 1,
+            nuit_fin: 6,
+            inactivite_min: 30,
+            duree_max_min: 240,
+            exercices: 120,
+            banc_code: 80,
+            seuil_creation: 40,
+            seuil_affinage: 20,
+            entrainements_max: 3,
+            rang: 16,
+            epoques: 2,
+            ctx_entrainement: 1024,
+            marge: 0.01,
+        }
+    }
+}
+
 /// Réglages de la mémoire.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -186,6 +246,8 @@ pub struct Config {
     pub reflex: ModelSpec,
     /// Entraînement des experts.
     pub training: TrainingConfig,
+    /// Évolution autonome.
+    pub evolution: EvolutionConfig,
     /// Mémoire.
     pub memory: MemoryConfig,
     /// Voix.
@@ -218,6 +280,10 @@ impl Default for Config {
                 ..ModelSpec::default()
             },
             training: TrainingConfig::default(),
+            evolution: EvolutionConfig {
+                exercices_dir: home.join("exercices"),
+                ..EvolutionConfig::default()
+            },
             memory: MemoryConfig::default(),
             voice: VoiceConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
@@ -304,6 +370,15 @@ impl Config {
     /// Dossier du coffre chiffré (mémoire, charte, experts personnels).
     pub fn vault_dir(&self) -> PathBuf {
         self.home.join("coffre")
+    }
+
+    /// Modèle de base des experts.
+    pub fn evolution_base(&self) -> PathBuf {
+        if self.evolution.base.as_os_str().is_empty() {
+            self.model_path(&self.training.base_model)
+        } else {
+            self.model_path(&self.evolution.base)
+        }
     }
 
     /// Chemin complet de l'exécutable d'entraînement LoRA.

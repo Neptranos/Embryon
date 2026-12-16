@@ -16,3 +16,5 @@ pdf-extract.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
+embryon-evolution.workspace = true
+embryon-sandbox.workspace = true
