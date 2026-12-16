@@ -465,6 +465,21 @@ impl Outils {
                     json!({"accessoires": lignes.join("\n")}),
                 )
             }
+            "decouvrir_appareils" => {
+                let _u = self.capteur(
+                    Capteur::Accessoires,
+                    "chercher les appareils autour (Bluetooth, réseau local, USB)",
+                )?;
+                let liste = embryon_perception::decouvrir(std::time::Duration::from_secs(5));
+                let lignes: Vec<String> = liste
+                    .iter()
+                    .map(|a| format!("{} : {} [{}] {}", a.famille, a.nom, a.id, a.detail))
+                    .collect();
+                ToolOutput::ok(
+                    format!("{} appareil(s) trouvé(s)", liste.len()),
+                    json!({"appareils": tronquer(&lignes.join("\n"))}),
+                )
+            }
             "chercher_web" => {
                 let q = call.str("requete").unwrap_or_default();
                 let nav = self.nav.get()?;
@@ -609,6 +624,13 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "lister_accessoires",
                 "Liste les appareils branchés au PC (USB, micros, haut-parleurs, écrans, caméras).",
+                vec![],
+            ),
+            ToolSpec::new(
+                "decouvrir_appareils",
+                "Cherche pendant 5 s les appareils autour du PC : Bluetooth basse consommation, \
+                 réseau local (imprimantes, enceintes, télés, domotique via mDNS et UPnP), ports \
+                 série et USB. Ne fait que regarder : aucune action sur les appareils.",
                 vec![],
             ),
             ToolSpec::new(

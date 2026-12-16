@@ -9,8 +9,10 @@
 pub mod accessoires;
 pub mod camera;
 pub mod capteurs;
+pub mod decouverte;
 pub mod ecran;
 pub mod image_util;
 
 pub use accessoires::{lister as lister_accessoires, Accessoire, Changement};
 pub use capteurs::{Capteur, Capteurs, EtatCapteur};
+pub use decouverte::{decouvrir, Appareil};

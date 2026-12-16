@@ -354,6 +354,7 @@ const NOMS_OUTILS = {
   regarder_ecran: () => "Je regarde ton écran",
   regarder_camera: () => "Je regarde par la caméra",
   lister_accessoires: () => "Je regarde les appareils branchés",
+  decouvrir_appareils: () => "Je cherche les appareils autour de moi",
   chercher_web: (a) => `Je cherche « ${a.requete || ""} »`,
   ouvrir_page: (a) => `J'ouvre ${a.adresse || "une page"}`,
   lire_page: (a) => `Je lis la page${a.partie > 1 ? " (partie " + a.partie + ")" : ""}`,
