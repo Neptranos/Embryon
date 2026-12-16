@@ -192,12 +192,11 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 | Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
 | Exercices installés par `scripts/windows/evolution.ps1` (INSTALLER) | fait |
 
-**Compromis à valider avec Jérémie (signalé le 2026-12-16)** : les experts sont entraînés sur le modèle
-d'entraînement (`[training].base_model`, Gemma 4 E2B ; E4B possible) car le cœur 26B-A4B ne tient
-probablement pas en entraînement dans 16 Go. Un adaptateur ne s'applique qu'au modèle pour lequel il a
-été entraîné : tant que la discussion se fait avec le cœur, l'aiguilleur n'active pas ces experts.
-Le job GPU essaie un LoRA directement sur le cœur (`lora-test --model …26B… --ctx 256`) : si ça passe,
-`[evolution] base` = le cœur et les experts servent dans chaque discussion.
+**Base des experts (décidé par Jérémie le 2026-12-16)** : le cœur 26B-A4B si la carte sait l'entraîner,
+sinon le réflexe E4B. Le job GPU lance d'abord `lora-test` sur le cœur (`--ctx 256 --rank 8`) ; s'il
+réussit, il écrit le témoin `experts/coeur-entrainable.txt` et `Config::evolution_base` choisit le cœur
+(les experts servent alors dans chaque discussion). Sinon : E4B (puis E2B s'il manque). `[evolution] base`
+force un autre choix. À faire si E4B : déléguer à E4B + expert les messages où il bat le cœur au banc.
 
 **Prochaine étape exacte (phase 5)** :
 1. CI : vérifier `rust-linux` (1138 exercices), `perception-windows` (exercices dans le bac à sable),

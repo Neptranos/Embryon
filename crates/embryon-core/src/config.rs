@@ -376,12 +376,28 @@ impl Config {
     }
 
     /// Modèle de base des experts.
+    ///
+    /// Choix de Jérémie (2026-12-16) : le cœur si la carte sait l'entraîner (un essai
+    /// `embryon lora-test` réussi sur le cœur laisse le témoin [`Self::temoin_lora_coeur`]),
+    /// sinon le modèle réflexe (E4B). `[evolution] base` force un autre choix.
     pub fn evolution_base(&self) -> PathBuf {
-        if self.evolution.base.as_os_str().is_empty() {
-            self.model_path(&self.training.base_model)
-        } else {
-            self.model_path(&self.evolution.base)
+        if !self.evolution.base.as_os_str().is_empty() {
+            return self.model_path(&self.evolution.base);
         }
+        let coeur = self.model_path(&self.core.file);
+        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+            return coeur;
+        }
+        let reflexe = self.model_path(&self.reflex.file);
+        if reflexe.is_file() {
+            return reflexe;
+        }
+        self.model_path(&self.training.base_model)
+    }
+
+    /// Fichier témoin : un expert LoRA a pu être entraîné et vérifié sur le cœur.
+    pub fn temoin_lora_coeur(&self) -> PathBuf {
+        self.training.adapters_dir.join("coeur-entrainable.txt")
     }
 
     /// Chemin complet de l'exécutable d'entraînement LoRA.

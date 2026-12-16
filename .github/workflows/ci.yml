@@ -468,6 +468,12 @@ jobs:
       - name: Test LoRA Gemma 4 sur le GPU (Vulkan)
         shell: powershell
         run: ./target/release/embryon.exe lora-test --ngl 999
+      - name: Évolution - un expert LoRA peut-il s'entraîner sur le cœur 26B-A4B (16 Go) ?
+        if: always()
+        continue-on-error: true
+        shell: powershell
+        run: ./target/release/embryon.exe lora-test --model gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf --ctx 256 --rank 8
+        # Réussi : témoin écrit, l'étape suivante entraîne ses experts sur le cœur ; sinon sur E4B.
       - name: Évolution - cycle complet sur la carte (s'exercer, entraîner l'expert code-python, banc avant/après)
         if: always()
         shell: powershell
@@ -476,11 +482,6 @@ jobs:
           & scripts\windows\evolution.ps1
           ./target/release/embryon.exe evoluer --essai --exercices 60 --banc 60 --duree 150
           ./target/release/embryon.exe experts --journal
-      - name: Évolution - un expert LoRA peut-il s'entraîner sur le cœur 26B-A4B (16 Go) ?
-        if: always()
-        continue-on-error: true
-        shell: powershell
-        run: ./target/release/embryon.exe lora-test --model gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf --ctx 256 --rank 8
       - name: Voix - phrase d'éveil (Qwen3-ASR)
         if: always()
         shell: powershell
