@@ -414,7 +414,12 @@ fn run(
                                 3,
                                 cfg.memory.max_distance,
                             )?;
-                            let prompt = souvenirs::with_context(&text, &found, &extracts);
+                            let mut prompt = souvenirs::with_context(&text, &found, &extracts);
+                            // Initiative : compter les langages demandés ; proposer d'en
+                            // apprendre un quand la séance de la nuit l'a décidé.
+                            if let Some(note) = initiative(cfg, &memory, &text) {
+                                prompt.push_str(&note);
+                            }
                             let on_token = |piece: &str| {
                                 emit(Event::Token {
                                     text: piece.to_owned(),
@@ -670,6 +675,44 @@ fn run(
             message: "Je reprends ma place sur la carte graphique…".into(),
         });
     }
+}
+
+/// Compte les langages de programmation cités dans une demande (ceux qu'Embryon ne
+/// sait pas encore exécuter) et, si la séance de la nuit a décidé d'en proposer un,
+/// rend la note à ajouter à la demande (une seule fois).
+fn initiative(cfg: &Config, memory: &Memory, text: &str) -> Option<String> {
+    use crate::evolution::{langages_connus, META_BESOINS, META_INITIATIVE};
+    use embryon_evolution::langages::{self, Besoins};
+    let connus = langages_connus(cfg);
+    if !langages::reperer(text).is_empty() {
+        let mut b: Besoins = memory
+            .meta(META_BESOINS)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        b.noter(text, &aujourdhui(), &connus);
+        if let Ok(j) = serde_json::to_string(&b) {
+            let _ = memory.set_meta(META_BESOINS, &j);
+        }
+    }
+    let id = memory
+        .meta(META_INITIATIVE)
+        .ok()
+        .flatten()
+        .filter(|i| !i.is_empty())?;
+    let _ = memory.set_meta(META_INITIATIVE, "");
+    if connus.contains(&id) {
+        return None;
+    }
+    Some(format!(
+        "\n\n[Note pour toi, pas de Jérémie : il te parle souvent de {} et tu ne sais pas encore \
+         exécuter ce langage dans ton bac à sable. Après ta réponse, propose-lui en une phrase de \
+         l'apprendre. S'il accepte, cherche toi-même sur le web un interpréteur ou compilateur open \
+         source qui produit du WebAssembly WASI et ses exercices MultiPL-E, puis appelle \
+         apprendre_langage : il lui montrera la recette et n'installera rien sans son accord.]",
+        langages::nom_repere(&id)
+    ))
 }
 
 /// Vrai si c'est le moment d'une séance d'évolution : activée, la nuit (heures

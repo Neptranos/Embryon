@@ -36,6 +36,8 @@ pub struct Place {
 
 /// Délai pour qu'une demande d'allumer un capteur reçoive une réponse.
 const DELAI_CAPTEUR: Duration = Duration::from_secs(120);
+/// Temps laissé à Jérémie pour accepter l'installation d'un langage.
+const DELAI_INSTALLATION: Duration = Duration::from_secs(600);
 
 /// Le navigateur, ouvert à la première utilisation (par Embryon ou par le panneau).
 pub struct NavHolder {
@@ -235,6 +237,8 @@ pub struct Outils {
     pub perception: PerceptionConfig,
     /// Dossier des données d'Embryon (Python du bac à sable, cache).
     pub home: std::path::PathBuf,
+    /// Configuration (langages appris, exercices).
+    pub config: embryon_core::Config,
     /// Python du bac à sable, chargé au premier usage.
     pub python: Option<embryon_sandbox::Python>,
     /// Pour montrer les images créées dans la discussion.
@@ -563,6 +567,64 @@ impl Outils {
                 )
                 .with_image(nav.capture()?)
             }
+            "apprendre_langage" => {
+                let recette = call.str("recette").unwrap_or_default();
+                let approbations = self.approbations.clone();
+                match embryon_runtime::apprentissage::installer(
+                    &self.config,
+                    recette,
+                    |titre, detail| {
+                        approbations.demander("installation", titre, detail, DELAI_INSTALLATION)
+                    },
+                ) {
+                    Ok(b) => ToolOutput::ok(
+                        format!("{} appris", b.recette.nom),
+                        json!({
+                            "statut": format!(
+                                "{} installé dans le bac à sable, essais réussis, {} exercices avec \
+                                 tests. Tu t'y entraîneras la nuit ; l'expert code-{} naîtra dès \
+                                 que tu auras assez de solutions vérifiées. Tu peux déjà exécuter \
+                                 du {} avec executer_code.",
+                                b.recette.nom, b.exercices, b.recette.id, b.recette.nom
+                            ),
+                        }),
+                    ),
+                    Err(e) => ToolOutput::erreur(format!("{e:#}")),
+                }
+            }
+            "executer_code" => {
+                let id = call
+                    .str("langage")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
+                let code = call.str("code").unwrap_or_default();
+                let b = self.home.join("bac-a-sable");
+                let l = embryon_evolution::langages::LangageInstalle::charger(
+                    &embryon_runtime::evolution::dossier_langages(&self.config).join(&id),
+                    &b.join("travail"),
+                    Some(&b.join("cache")),
+                )
+                .map_err(|e| {
+                    anyhow!("langage « {id} » non appris ({e:#}) : propose de l'apprendre")
+                })?;
+                let r = l.lancer(code, Duration::from_secs(20))?;
+                let etat = if r.temps_depasse {
+                    "arrêté : plus de 20 s"
+                } else if r.reussi {
+                    "terminé"
+                } else {
+                    "erreur"
+                };
+                ToolOutput::ok(
+                    format!("{} : {etat}", l.recette.nom),
+                    json!({
+                        "etat": etat,
+                        "sortie": tronquer(&r.sortie),
+                        "erreurs": tronquer(&r.erreurs),
+                    }),
+                )
+            }
             other => ToolOutput::erreur(format!("outil inconnu : {other}")),
         })
     }
@@ -640,6 +702,32 @@ impl ToolBox for Outils {
                  aux fichiers du PC, 20 s maximum) et renvoie ce qu'il affiche. Bibliothèque \
                  standard seulement. Utile pour calculer, analyser des données ou vérifier du code.",
                 vec![p_str("code", "Le programme Python complet ; affiche les résultats avec print()")],
+            ),
+            ToolSpec::new(
+                "executer_code",
+                "Exécute un programme dans un langage que tu as appris (voir apprendre_langage), \
+                 dans le bac à sable isolé (sans Internet ni fichiers du PC, 20 s maximum).",
+                vec![
+                    p_str("langage", "Identifiant du langage appris (ex. javascript, go)"),
+                    p_str("code", "Le programme complet"),
+                ],
+            ),
+            ToolSpec::new(
+                "apprendre_langage",
+                "Apprendre un nouveau langage de programmation pour exécuter et vérifier du code \
+                 dans ton bac à sable. Cherche d'abord toi-même sur le web un interpréteur ou \
+                 compilateur OPEN SOURCE, reconnu, qui est ou produit du WebAssembly WASI (ex. un \
+                 interpréteur publié en .wasm, TinyGo, Zig, wasi-sdk), avec l'adresse https exacte \
+                 de son fichier dans les versions officielles, et les jeux d'exercices MultiPL-E \
+                 du langage (humaneval-<x>, mbpp-<x>). Donne ensuite la recette en TOML : id, nom, \
+                 alias, extension, projet, licence, prelude (optionnel), exercices, essai_reussi \
+                 (programme qui doit réussir), essai_echec (assertion fausse : doit échouer), \
+                 [execution] mode = \"interprete\" (wasm, args avec {fichier}) ou mode = \
+                 \"compilateur\" (commande avec {source} et {sortie}), et [[installation]] url, \
+                 fichier, extraire (zip, tar.gz : optionnel), sha256 (optionnel). Jérémie voit la \
+                 recette et doit accepter : rien n'est téléchargé sans son accord. En cas d'échec, \
+                 corrige la recette et réessaie.",
+                vec![p_str("recette", "La recette complète, en TOML")],
             ),
             ToolSpec::new(
                 "lister_accessoires",

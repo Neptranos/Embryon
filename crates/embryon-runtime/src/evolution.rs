@@ -28,6 +28,7 @@ use embryon_evolution::banc::{self, decider, Mesure, Regles, Verdict};
 use embryon_evolution::code::{self, Exercice, Langage, Partie, Verificateur};
 use embryon_evolution::entrainement::{self, composer, Reglages};
 use embryon_evolution::exemple::{ajouter_exemples, dedupliquer, lire_exemples};
+use embryon_evolution::langages;
 use embryon_evolution::nuit::{planifier, Action, Seuils, Stock};
 use embryon_evolution::pratique::{s_exercer, BilanSeance, Seance as Pratique};
 use embryon_evolution::registre::{aujourdhui, horodatage, Expert, Registre, Statut, Version};
@@ -175,6 +176,53 @@ fn nom_fichier(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Dossier des langages appris (`bac-a-sable/langages/<id>`).
+pub fn dossier_langages(cfg: &Config) -> PathBuf {
+    cfg.home.join("bac-a-sable").join("langages")
+}
+
+/// Identifiants des langages qu'Embryon sait déjà exécuter.
+pub fn langages_connus(cfg: &Config) -> Vec<String> {
+    let mut v = vec!["python".to_string(), "rust".to_string()];
+    v.extend(
+        langages::installes(&dossier_langages(cfg))
+            .into_iter()
+            .map(|r| r.id),
+    );
+    v
+}
+
+/// Clé du coffre : besoins de langages comptés au fil des demandes.
+pub const META_BESOINS: &str = "besoins_langages";
+/// Clé du coffre : langage qu'Embryon a décidé (la nuit) de proposer d'apprendre.
+pub const META_INITIATIVE: &str = "initiative_langage";
+
+/// Initiative : un langage revient souvent dans les demandes et n'est pas encore su →
+/// noté pour être proposé à Jérémie dans la prochaine réponse.
+fn decider_initiative(cfg: &Config, memoire: &Memory, rapport: &mut Rapport) -> Result<()> {
+    let mut besoins: langages::Besoins = memoire
+        .meta(META_BESOINS)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let jour = aujourdhui();
+    let connus = langages_connus(cfg);
+    if let Some(id) = besoins.a_proposer(langages::SeuilsBesoin::default(), &jour, &connus) {
+        let b = besoins.langages.get_mut(&id).expect("proposé");
+        rapport.noter(format!(
+            "Initiative : {} revient souvent dans tes demandes ({} fois, sur {} jours) et je ne \
+             sais pas encore l'exécuter. Je te proposerai de l'apprendre (rien ne sera installé \
+             sans ton accord).",
+            langages::nom_repere(&id),
+            b.demandes,
+            b.jours
+        ));
+        b.propose_le = Some(jour);
+        memoire.set_meta(META_INITIATIVE, &id)?;
+        memoire.set_meta(META_BESOINS, &serde_json::to_string(&besoins)?)?;
+    }
+    Ok(())
+}
+
 fn charger_python(cfg: &Config) -> Result<embryon_sandbox::Python> {
     let b = cfg.home.join("bac-a-sable");
     embryon_sandbox::Python::charger(
@@ -210,6 +258,18 @@ fn executeurs(cfg: &Config, rapport: &mut Rapport) -> Result<Executeurs> {
         Ok(r) => x.liste.push(Box::new(r)),
         Err(e) => rapport.noter(format!("Exercices Rust désactivés : {e:#}")),
     }
+    // Langages appris seule (recette acceptée par Jérémie, essais réussis).
+    let b = cfg.home.join("bac-a-sable");
+    for r in langages::installes(&dossier_langages(cfg)) {
+        match langages::LangageInstalle::charger(
+            &dossier_langages(cfg).join(&r.id),
+            &b.join("travail"),
+            Some(&b.join("cache")),
+        ) {
+            Ok(l) => x.liste.push(Box::new(l)),
+            Err(e) => rapport.noter(format!("Langage {} indisponible : {e:#}", r.nom)),
+        }
+    }
     Ok(x)
 }
 
@@ -219,7 +279,7 @@ fn exemples_par_domaine(
     memoire: Option<&Memory>,
 ) -> Result<BTreeMap<String, Vec<Exemple>>> {
     let mut m: BTreeMap<String, Vec<Exemple>> = BTreeMap::new();
-    for l in Langage::TOUS {
+    for l in Langage::tous() {
         let code = lire_exemples(&fichier_exemples(dossier, l))?;
         if !code.is_empty() {
             m.insert(l.domaine().into(), dedupliquer(code));
@@ -360,6 +420,11 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     let mut registre = Registre::charger(&dossier)?;
 
     let python = executeurs(cfg, &mut rapport)?;
+    if let Some(m) = s.memoire {
+        if let Err(e) = decider_initiative(cfg, m, &mut rapport) {
+            rapport.noter(format!("Initiative : {e:#}"));
+        }
+    }
     let exercices = code::charger_dossier(&ev.exercices_dir)?;
     if exercices.is_empty() {
         rapport.noter(format!(
@@ -413,7 +478,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         .collect();
     // Même nombre d'exercices de banc pour chaque langage, toujours les mêmes.
     let mut banc_code = Vec::new();
-    for l in Langage::TOUS {
+    for l in Langage::tous() {
         let du: Vec<Exercice> = banc_tous
             .iter()
             .filter(|e| e.langage == l)
@@ -461,7 +526,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         let mut model = charger(&base)?;
         // Expert de code en service pour chaque langage (il s'exerce avec, et progresse).
         let mut adaptateurs: HashMap<Langage, LlamaLoraAdapter> = HashMap::new();
-        for l in Langage::TOUS {
+        for l in Langage::tous() {
             if let Some(e) = registre.expert(l.domaine()) {
                 if e.statut == Statut::Actif && e.base == nom_base {
                     let v = e.courante().expect("expert actif sans version");
@@ -928,6 +993,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                         .iter()
                         .map(|m| m.to_string())
                         .collect()
+                    } else if let Some(l) = Langage::du_domaine(&domaine) {
+                        let mut m: Vec<String> =
+                            l.etiquettes().iter().map(|e| e.to_string()).collect();
+                        m.push(l.nom().to_lowercase());
+                        m.dedup();
+                        m
                     } else {
                         domaine.split('-').map(String::from).collect()
                     };

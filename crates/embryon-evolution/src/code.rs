@@ -31,36 +31,154 @@ pub const DOMAINE_PYTHON: &str = "code-python";
 /// Domaine du savoir-faire « programmer en Rust ».
 pub const DOMAINE_RUST: &str = "code-rust";
 
-/// Langage d'un exercice.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Langage d'un exercice : Python et Rust sont connus d'office ; les autres sont
+/// **appris** par Embryon (voir [`crate::langages`]) et enregistrés à l'exécution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Langage {
     #[default]
     Python,
     Rust,
+    /// Langage appris (identifiant de sa recette, ex. `javascript`, `go`).
+    Appris(&'static str),
+}
+
+/// Ce qu'on sait d'un langage appris (chaînes gardées pour toute la vie du programme :
+/// il y en a peu, une par langage).
+#[derive(Debug, Clone, Copy)]
+struct Info {
+    id: &'static str,
+    nom: &'static str,
+    domaine: &'static str,
+    systeme: &'static str,
+    alias: &'static [&'static str],
+}
+
+static APPRIS: std::sync::Mutex<Vec<Info>> = std::sync::Mutex::new(Vec::new());
+
+fn info(id: &str) -> Option<Info> {
+    APPRIS
+        .lock()
+        .expect("langages appris")
+        .iter()
+        .find(|i| i.id == id)
+        .copied()
+}
+
+fn garder(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
 }
 
 impl Langage {
-    pub const TOUS: [Langage; 2] = [Langage::Python, Langage::Rust];
+    /// Enregistre (ou retrouve) un langage appris.
+    pub fn appris(id: &str, nom: &str, alias: &[String]) -> Langage {
+        let id = id.trim().to_lowercase();
+        match id.as_str() {
+            "python" => return Langage::Python,
+            "rust" => return Langage::Rust,
+            _ => {}
+        }
+        let mut v = APPRIS.lock().expect("langages appris");
+        if let Some(i) = v.iter().find(|i| i.id == id) {
+            return Langage::Appris(i.id);
+        }
+        let nom = if nom.trim().is_empty() {
+            id.clone()
+        } else {
+            nom.trim().to_owned()
+        };
+        let i = Info {
+            id: garder(id.clone()),
+            domaine: garder(format!("code-{id}")),
+            systeme: garder(format!(
+                "Tu es Embryon, un excellent programmeur. Réponds par un seul bloc de code {nom} \
+                 complet (```{id} … ```) contenant la fonction demandée (et ses imports), sans \
+                 programme principal et sans explication autour. N'utilise que la bibliothèque \
+                 standard."
+            )),
+            nom: garder(nom),
+            alias: Box::leak(
+                alias
+                    .iter()
+                    .map(|a| garder(a.trim().to_lowercase()))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ),
+        };
+        v.push(i);
+        Langage::Appris(i.id)
+    }
+
+    /// Langage d'après son identifiant (`python`, `rust` ou un langage appris).
+    pub fn depuis_id(id: &str) -> Option<Langage> {
+        match id {
+            "python" => Some(Langage::Python),
+            "rust" => Some(Langage::Rust),
+            _ => info(id).map(|i| Langage::Appris(i.id)),
+        }
+    }
+
+    /// Tous les langages connus en ce moment (d'office + appris).
+    pub fn tous() -> Vec<Langage> {
+        let mut v = vec![Langage::Python, Langage::Rust];
+        v.extend(
+            APPRIS
+                .lock()
+                .expect("langages appris")
+                .iter()
+                .map(|i| Langage::Appris(i.id)),
+        );
+        v
+    }
+
+    /// Identifiant (aussi étiquette des blocs de code Markdown).
+    pub fn id(self) -> &'static str {
+        match self {
+            Langage::Python => "python",
+            Langage::Rust => "rust",
+            Langage::Appris(id) => id,
+        }
+    }
+
+    /// Nom lisible.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Langage::Python => "Python",
+            Langage::Rust => "Rust",
+            Langage::Appris(id) => info(id).map(|i| i.nom).unwrap_or(id),
+        }
+    }
 
     /// Domaine (et expert) correspondant.
     pub fn domaine(self) -> &'static str {
         match self {
             Langage::Python => DOMAINE_PYTHON,
             Langage::Rust => DOMAINE_RUST,
+            Langage::Appris(id) => info(id).map(|i| i.domaine).unwrap_or("code-inconnu"),
         }
     }
 
     /// Langage d'un domaine de code.
     pub fn du_domaine(d: &str) -> Option<Self> {
-        Self::TOUS.into_iter().find(|l| l.domaine() == d)
+        Self::tous().into_iter().find(|l| l.domaine() == d)
     }
 
     /// Étiquette des blocs de code Markdown.
     pub fn bloc(self) -> &'static str {
+        self.id()
+    }
+
+    /// Étiquettes de blocs de code acceptées pour ce langage.
+    pub fn etiquettes(self) -> Vec<&'static str> {
         match self {
-            Langage::Python => "python",
-            Langage::Rust => "rust",
+            Langage::Python => vec!["python", "py", "python3"],
+            Langage::Rust => vec!["rust", "rs"],
+            Langage::Appris(id) => {
+                let mut v = vec![id];
+                if let Some(i) = info(id) {
+                    v.extend(i.alias.iter().copied());
+                }
+                v
+            }
         }
     }
 
@@ -69,7 +187,21 @@ impl Langage {
         match self {
             Langage::Python => SYSTEME_CODE,
             Langage::Rust => SYSTEME_RUST,
+            Langage::Appris(id) => info(id).map(|i| i.systeme).unwrap_or(SYSTEME_CODE),
         }
+    }
+}
+
+impl Serialize for Langage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Langage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let id = String::deserialize(d)?;
+        Ok(Langage::depuis_id(&id).unwrap_or_else(|| Langage::appris(&id, "", &[])))
     }
 }
 
@@ -187,6 +319,13 @@ impl Exercice {
             }
             Genre::Ecrire => {}
         }
+        if let Langage::Appris(id) = self.langage {
+            return format!(
+                "Complète cette fonction {} (renvoie la fonction entière, avec ses imports) :\n\n```{id}\n{}```",
+                self.langage.nom(),
+                self.entete
+            );
+        }
         if self.langage == Langage::Rust {
             return format!(
                 "Complète cette fonction Rust (renvoie la fonction entière, avec ses `use`) :\n\n```rust\n{}```",
@@ -235,6 +374,9 @@ impl Exercice {
         }
         if self.langage == Langage::Rust {
             return self.programme_rust(reponse);
+        }
+        if let Langage::Appris(_) = self.langage {
+            return self.programme_multiple(reponse);
         }
         let mut code = extraire_code(reponse);
         if self.source == Source::HumanEval {
@@ -304,6 +446,44 @@ impl Exercice {
         format!("#![allow(unused, dead_code)]\n{p}")
     }
 
+    /// MultiPL-E, autre langage : l'entête ouvre la fonction, les tests la ferment
+    /// (`}` ou `end`) puis l'appellent. Si la réponse redonne la fonction entière, on
+    /// garde de l'entête ce qui manque (imports) et on retire la fermeture des tests.
+    fn programme_multiple(&self, reponse: &str) -> String {
+        let code = extraire_code(reponse);
+        let lignes: Vec<&str> = self.entete.lines().collect();
+        let i_sig = lignes.iter().rposition(|l| !l.trim().is_empty());
+        let sig = i_sig
+            .map(|i| lignes[i].trim().trim_end_matches('{').trim())
+            .unwrap_or("");
+        let complet = !sig.is_empty() && code.contains(sig);
+        let mut p = String::new();
+        if complet {
+            for l in &lignes[..i_sig.unwrap_or(0)] {
+                let t = l.trim();
+                if !t.is_empty() && !code.lines().any(|c| c.trim() == t) {
+                    p.push_str(l);
+                    p.push('\n');
+                }
+            }
+            p.push_str(&code);
+            p.push('\n');
+            let mut t = self.tests.trim_start();
+            let premiere = t.lines().next().unwrap_or("").trim();
+            if matches!(premiere, "}" | "end" | "};" | "end;") {
+                t = &t[t.find(premiere).unwrap_or(0) + premiere.len()..];
+            }
+            p.push_str(t);
+        } else {
+            p.push_str(&self.entete);
+            p.push_str(&code);
+            p.push('\n');
+            p.push_str(&self.tests);
+        }
+        p.push('\n');
+        p
+    }
+
     /// Invite système de l'exercice.
     pub fn systeme(&self) -> &'static str {
         self.langage.systeme()
@@ -361,10 +541,11 @@ pub fn extraire_code(reponse: &str) -> String {
         let langage = apres[..fin_ligne].trim().to_lowercase();
         let corps = &apres[(fin_ligne + 1).min(apres.len())..];
         let fin = corps.find("```").unwrap_or(corps.len());
-        if matches!(
-            langage.as_str(),
-            "" | "python" | "py" | "python3" | "rust" | "rs"
-        ) {
+        if langage.is_empty()
+            || Langage::tous()
+                .into_iter()
+                .any(|l| l.etiquettes().contains(&langage.as_str()))
+        {
             code = Some(corps[..fin].to_owned());
             break;
         }
@@ -617,6 +798,15 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
                 &std::fs::read_to_string(&f)?,
                 Langage::Rust,
             )?);
+        }
+    }
+    // Langages appris : `multipl-e-<jeu>-<langage>.jsonl` (ex. humaneval-js), rangés
+    // par la recette qui les a téléchargés.
+    for l in Langage::tous() {
+        if let Langage::Appris(id) = l {
+            for f in crate::langages::fichiers_exercices(dossier, id) {
+                v.extend(charger_multiple(&std::fs::read_to_string(&f)?, l)?);
+            }
         }
     }
     let perso = dossier.join("perso.jsonl");

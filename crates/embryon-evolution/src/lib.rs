@@ -10,6 +10,7 @@
 //! - [`aiguilleur`] : quel expert activer pour un message ;
 //! - [`code`] : exercices de programmation (MBPP, HumanEval) jugés par exécution ;
 //! - [`rust`] : Rust compilé en WebAssembly et exécuté dans le bac à sable ;
+//! - [`langages`] : apprendre seule un nouveau langage (recette, accord de Jérémie, essais) ;
 //! - [`comprehension`] : lire du code (prédire la sortie) et retrouver un bug dans un long fichier ;
 //! - [`pratique`] : s'exercer et garder ses solutions qui passent les tests ;
 //! - [`experience`] : juger les réponses non notées d'après la suite de l'échange ;
@@ -29,6 +30,7 @@ pub mod comprehension;
 pub mod entrainement;
 pub mod exemple;
 pub mod experience;
+pub mod langages;
 pub mod modele_base;
 pub mod nuit;
 pub mod pratique;

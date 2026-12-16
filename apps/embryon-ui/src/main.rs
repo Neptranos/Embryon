@@ -333,6 +333,7 @@ fn main() {
                 nav: nav.clone(),
                 perception: cfg.perception.clone(),
                 home: cfg.home.clone(),
+                config: cfg.clone(),
                 python: None,
                 app: handle.clone(),
                 pieces: pieces.clone(),

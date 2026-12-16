@@ -91,6 +91,9 @@ jobs:
             wc -l $d/multipl-e-$cfg.jsonl
           done
           rustup target add wasm32-wasip1
+          # Langage appris (essai) : QuickJS-ng compilé en WebAssembly (MIT).
+          curl -sSL --retry 4 -o /tmp/qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm
+          echo "EMBRYON_QJS_WASI=/tmp/qjs-wasi.wasm" >> "$GITHUB_ENV"
           echo "EMBRYON_EXERCICES=$d" >> "$GITHUB_ENV"
           echo "EMBRYON_EXERCICES_N=5000" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
@@ -443,6 +446,11 @@ jobs:
           & scripts\windows\bac-a-sable.ps1
           & scripts\windows\evolution.ps1
           Add-Content embryon.toml "`n[evolution]`nn_gpu_layers = 0"
+          # Apprendre un langage : la recette d'exemple (JavaScript / QuickJS-ng en WebAssembly)
+          # passe par le même chemin que l'outil d'Embryon (accord donné d'avance ici).
+          ./target/release/embryon.exe langage --installer config/langage-exemple.toml --oui
+          if ($LASTEXITCODE -ne 0) { throw "embryon langage --installer : échec ($LASTEXITCODE)" }
+          ./target/release/embryon.exe langage
           ./target/release/embryon.exe evoluer --sans-entrainement --exercices 6 --banc 6 --duree 60
           if ($LASTEXITCODE -ne 0) { throw "embryon evoluer : échec ($LASTEXITCODE)" }
           ./target/release/embryon.exe experts

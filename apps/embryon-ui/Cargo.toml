@@ -29,6 +29,7 @@ embryon-runtime.workspace = true
 embryon-browser.workspace = true
 embryon-perception.workspace = true
 embryon-sandbox.workspace = true
+embryon-evolution.workspace = true
 embryon-images.workspace = true
 base64.workspace = true
 chrono.workspace = true

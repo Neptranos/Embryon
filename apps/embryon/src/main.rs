@@ -20,6 +20,7 @@ mod ecoute;
 mod essai;
 mod evoluer;
 mod info;
+mod langage;
 mod lora_test;
 mod memoire;
 
@@ -70,6 +71,8 @@ enum Command {
     Evoluer(evoluer::Args),
     /// Liste les experts (et les retire ou revient à une version précédente).
     Experts(evoluer::ExpertsArgs),
+    /// Langages appris seule : liste, installation d'une recette (avec ton accord), essais.
+    Langage(langage::Args),
 }
 
 fn main() -> Result<()> {
@@ -99,6 +102,7 @@ fn main() -> Result<()> {
         Command::Essai(args) => essai::run(&config, args, cli.verbose),
         Command::Evoluer(args) => evoluer::run(&config, args, cli.verbose),
         Command::Experts(args) => evoluer::experts(&config, args),
+        Command::Langage(args) => langage::run(&config, args),
     }
 }
 

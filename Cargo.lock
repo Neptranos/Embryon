@@ -1789,6 +1789,7 @@ dependencies = [
  "flate2",
  "serde",
  "serde_json",
+ "toml 0.8.23",
  "tracing",
 ]
 
@@ -1891,6 +1892,7 @@ dependencies = [
  "chrono",
  "embryon-browser",
  "embryon-core",
+ "embryon-evolution",
  "embryon-images",
  "embryon-llm",
  "embryon-perception",
