@@ -63,9 +63,12 @@ foreach ($cfg in 'humaneval-rs', 'mbpp-rs') {
 }
 
 # Rust → WebAssembly pour le bac à sable.
-$rustup = @("$env:USERPROFILE\.cargo\bin\rustup.exe", 'rustup') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+$rustup = @('rustup', "$env:USERPROFILE\.cargo\bin\rustup.exe") | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
 if ($rustup) {
+    # rustup écrit sa progression sur stderr : avec « Stop », Windows PowerShell 5.1 en ferait une erreur.
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & $rustup target add wasm32-wasip1 2>&1 | Out-Null
+    $ErrorActionPreference = $eap
     if ($LASTEXITCODE -eq 0) { Write-Ok 'Rust : cible wasm32-wasip1 (exercices Rust dans le bac à sable)' }
     else { Write-Host '  ! Rust : cible wasm32-wasip1 non installée (exercices Rust désactivés)' -ForegroundColor DarkYellow }
 } else {

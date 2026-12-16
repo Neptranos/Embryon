@@ -124,8 +124,9 @@ impl Avatar {
         }
     }
 
-    /// Crée les deux fenêtres (au démarrage).
-    pub fn creer_fenetres(&self) -> tauri::Result<()> {
+    /// Crée les deux fenêtres (au démarrage). `webview` : dossier des données WebView2
+    /// (le même que la fenêtre principale, dans le dossier d'Embryon).
+    pub fn creer_fenetres(&self, webview: std::path::PathBuf) -> tauri::Result<()> {
         let taille = self.cfg.taille.max(80) as f64;
         let avatar = tauri::WebviewWindowBuilder::new(
             &self.app,
@@ -143,6 +144,7 @@ impl Avatar {
         .focusable(false)
         .focused(false)
         .visible(false)
+        .data_directory(webview.clone())
         .build()?;
         let _ = avatar.set_ignore_cursor_events(true);
         exclure_des_captures(&avatar);
@@ -163,6 +165,7 @@ impl Avatar {
         .focusable(false)
         .focused(false)
         .visible(false)
+        .data_directory(webview)
         .build()?;
         let _ = scene.set_ignore_cursor_events(true);
         exclure_des_captures(&scene);

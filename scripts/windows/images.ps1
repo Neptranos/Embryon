@@ -89,7 +89,22 @@ Get-FichierHf 'city96/umt5-xxl-encoder-gguf' @('*Q4_K_M.gguf', '*Q5_K_M.gguf', '
 if ($VerifierSeulement) { return }
 
 # FFmpeg : sd-cli s'en sert pour lire les vidéos MP4 (trouvé dans le PATH).
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+if ($ModePortable) {
+    # Mode portable : FFmpeg (build « essentials » de gyan.dev, celle de winget) dans donnees\outils\ffmpeg.
+    $ff = Join-Path $PortableDir 'outils\ffmpeg'
+    if (-not (Test-Path (Join-Path $ff 'bin\ffmpeg.exe'))) {
+        Write-Etape 'Téléchargement de FFmpeg (portable)…'
+        $z = Join-Path $env:TEMP 'ffmpeg.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $z
+        $x = Join-Path $env:TEMP 'ffmpeg-x'
+        Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
+        Expand-Archive -Path $z -DestinationPath $x -Force
+        Move-Item (Get-ChildItem $x -Directory | Select-Object -First 1).FullName $ff
+        Remove-Item -Recurse -Force $x, $z
+    }
+    $env:Path = "$(Join-Path $ff 'bin');$env:Path"
+    Write-Ok 'FFmpeg portable'
+} elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     Write-Etape 'Installation de FFmpeg (lecture des vidéos MP4)…'
     winget install --id Gyan.FFmpeg --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
     Update-Path

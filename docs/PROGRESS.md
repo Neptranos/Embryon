@@ -12,6 +12,37 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
   sur la RX 6900 XT viendront du job `gpu-6900xt` dès qu'il aura lancé `INSTALLER.cmd` puis `RUNNER-GPU.cmd`
   (runner auto-hébergé ; job actif seulement si la variable de dépôt `GPU_RUNNER` = 1).
 
+## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
+
+Installation **portable** dans `L:\Embryon` (règle de Jérémie : rien en dehors de ce dossier) :
+dossier `donnees\` = EMBRYON_HOME, outils (CMake 4.5.1, Ninja 1.13.2, libclang 23.1.7, Strawberry Perl
+5.42.3.1, kit Vulkan 1.4.363.1 en copie simple, Rust 1.100.1, FFmpeg, GitHub CLI), TEMP, modèles (~48 Go).
+Compilation Fabric + Embryon : 19 min. Clé GitHub dans le coffre Windows (choix de Jérémie).
+Matériel constaté : **Windows ne voit que 8 Go de RAM** (1 barrette, 2667 MHz) ; ~5,5 Go de VRAM pris par
+d'autres programmes (dwm 2 Go, appli ProtonVPN 1,3 Go, Radeon Software, Brave).
+
+| Test | Résultat |
+|---|---|
+| Cœur 26B-A4B UD-Q3_K_XL, contexte 8K | **38-39 tokens/s** écrits, ~3 000-3 300 tokens/s lus, 14,9 Go de VRAM (après correctif : avant, contexte impossible à créer) |
+| Cœur, contexte 32K | déborde en mémoire partagée (291 t/s lus, 25,6 t/s écrits) tant que les autres programmes gardent 5,5 Go |
+| Réflexe E4B Q8_0, 8K | 42 tokens/s écrits, 1 681 lus, 5,4 Go |
+| `embryon essai --reflex` (mémoire, image, souvenirs, outils, pause GPU) | **7/7 réussis** (61 tokens/s) |
+| `lora-test` E2B Vulkan | **échec** : la perte passe à NaN dès le 2e pas (indépendant du lr, de -fa, des modules ; aussi avec -ngl 0) ; lancé par `embryon`, l'outil meurt en 0xc0000409 au 1er pas, lancé seul il va au bout (adaptateur NaN) |
+| `lora-test` cœur 26B | échec : `GGML_ASSERT(ctx->mem_buffer != NULL)` (RAM de 8 Go insuffisante) |
+| `ecoute` Qwen3-ASR sur `eveil.wav` | échec : « Et mais toi Henri, quelle heure est-il » (ressemblance 0,33) |
+
+Correctifs poussés : mode portable (scripts, fenêtres WebView2 dans EMBRYON_HOME, runner), cache SWA
+limité à sa fenêtre + KV q8_0 (`engine.rs`), `evolution.ps1` (rustup sur stderr), CI sans censure en pause
+(Jérémie garde Gemma 4 d'origine, 16/12).
+
+**Reprise exacte** :
+1. Rouvrir la fenêtre de suivi : `L:\Embryon\donnees\suivi.ps1` ; série de tests : `donnees\tests-carte.ps1`.
+2. LoRA NaN : en cours, une sonde `-ngl 0 --no-op-offload` (processeur pur) a donné une perte normale au
+   1er pas ; vérifier si le NaN vient du backend Vulkan (pas 3 et suivants), puis tester un modèle F16/BF16
+   ou une autre version de QVAC Fabric ; comprendre le 0xc0000409 sous `embryon lora-test`.
+3. Puis : VOIX.cmd, EMBRYON.cmd (avatar, fenêtre), runner GPU (tâche planifiée, choix fait).
+4. Jérémie : vérifier la 2e barrette de RAM / XMP ; fermer l'appli ProtonVPN pendant les tests.
+
 ## Phase 1 — Fondations
 
 | Élément | État |
