@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
@@ -75,10 +75,21 @@ impl Default for SessionOptions {
 
 impl SessionOptions {
     pub(crate) fn to_params(&self) -> LlamaContextParams {
+        // ------------------------------------------------------------------
+        //  Mémoire du contexte (mesuré sur la RX 6900 XT, 16/12) :
+        //  - swa_full(false) : les couches à fenêtre glissante de Gemma 4 ne
+        //    gardent que leur fenêtre (1024) au lieu de tout le contexte
+        //    (8K : ~1,6 Go économisés). Sans effet sur Embryon, qui ne fait
+        //    qu'ajouter à la conversation, la vider ou la sauver en entier.
+        //  - cache KV en q8_0 (moitié moins de VRAM, perte négligeable).
+        // ------------------------------------------------------------------
         let mut p = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(self.n_ctx))
             .with_n_batch(self.n_batch)
-            .with_n_ubatch(self.n_batch);
+            .with_n_ubatch(self.n_batch)
+            .with_swa_full(false)
+            .with_type_k(KvCacheType::Q8_0)
+            .with_type_v(KvCacheType::Q8_0);
         if self.n_threads > 0 {
             p = p
                 .with_n_threads(self.n_threads)
