@@ -11,8 +11,9 @@
 #                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
 #                  (l'entraînement sur Lavapipe, des heures pour 8 exemples, a été retiré :
 #                  le Vulkan réel est vérifié par le job gpu-6900xt) ;
-#                  test complet : entraînement + vérification des réponses (processeur).
-#                  Long (1 à 3 h) : lancé seulement si le message de commit contient [lora],
+#                  vérifie seulement que les outils d'entraînement se compilent et démarrent
+#                  (le moteur processeur de QVAC Fabric ne sait pas entraîner Gemma 4).
+#                  Long (compilation ~40 min) : lancé seulement si le message de commit contient [lora],
 #                  ou à la main (onglet Actions → CI → Run workflow).
 # - essai-agent  : phase 2 de bout en bout sur processeur (bge-m3 + Gemma 4 E2B) :
 #                  mémoire par le sens, agent complet, souvenirs d'une conversation à l'autre.
@@ -246,10 +247,19 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora
-      - name: Test LoRA complet (processeur) avec vérification des réponses
+      - name: Outils d'entraînement présents et utilisables
+        # L'entraînement lui-même ne peut pas tourner ici : le moteur processeur de QVAC Fabric
+        # n'a pas l'opération OUT_PROD nécessaire au gradient de l'attention de Gemma 4
+        # (« unable to assign a backend for tensor (grad for kq_soft_max) »), et Lavapipe
+        # met des heures. L'entraînement en Vulkan est vérifié par le job gpu-6900xt.
         shell: pwsh
         run: |
-          ./target/release/embryon.exe lora-test --ngl 0
+          $bin = "$env:EMBRYON_HOME\outils\qvac-fabric\bin"
+          foreach ($exe in 'llama-finetune-lora.exe', 'llama-export-lora.exe') {
+            if (-not (Test-Path "$bin\$exe")) { throw "$exe manquant" }
+          }
+          & "$bin\llama-finetune-lora.exe" --help | Select-String -Pattern 'lora-rank|assistant-loss-only' | Select-Object -First 2
+          if (-not $?) { throw 'llama-finetune-lora ne démarre pas' }
       - name: Rapports
         if: always()
         shell: pwsh
