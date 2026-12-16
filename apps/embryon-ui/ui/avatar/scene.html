@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Embryon — scène</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+      font: 15px/1.4 "Segoe UI", system-ui, sans-serif; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #bulle { position: fixed; max-width: 320px; padding: 10px 14px; border-radius: 16px;
+      background: rgba(18, 20, 28, 0.82); color: #fff8e8; box-shadow: 0 0 24px rgba(255, 236, 190, 0.35);
+      opacity: 0; transition: opacity .4s; pointer-events: none; }
+    #bulle.visible { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="toile"></canvas>
+  <div id="bulle"></div>
+  <script src="scene.js"></script>
+</body>
+</html>

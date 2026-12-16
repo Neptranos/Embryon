@@ -773,3 +773,17 @@ listen("navigateur", ({ payload: ev }) => {
       break;
   }
 });
+
+// ---------------------------------------------------------------- avatar
+// La lumière qui flotte sur le bureau : ✨ la montre ou la range.
+async function afficherBoutonAvatar(visible) {
+  $("btn-avatar").classList.toggle("actif", visible);
+  $("btn-avatar").title = visible
+    ? "Ranger la lumière d'Embryon (elle ne regarde plus l'écran)"
+    : "Montrer la lumière d'Embryon sur le bureau";
+}
+invoke("avatar_visible").then(afficherBoutonAvatar).catch(() => {});
+$("btn-avatar").addEventListener("click", async () => {
+  const visible = !$("btn-avatar").classList.contains("actif");
+  afficherBoutonAvatar(await invoke("avatar_afficher", { visible }));
+});

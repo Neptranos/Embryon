@@ -90,6 +90,7 @@ actif = true                 # la lumière flotte sur le bureau dès l'ouverture
 peau = "lumiere"             # apparence : dossier apps/embryon-ui/ui/avatar/peaux/<peau>/
 taille = 220                 # côté de sa fenêtre (pixels)
 coin = "bas-droite"          # où elle se repose
+regarder_ecran = true        # interrupteur de l'écran allumé au démarrage (elle le regarde par périodes)
 curiosite = 0.5              # 0 = sage, 1 = très curieuse
 regard_eveil_s = [60, 240]   # elle regarde l'écran pendant une durée tirée entre ces bornes…
 regard_veille_s = [180, 900] # …puis se met en « veille de l'écran » pendant une durée tirée ici

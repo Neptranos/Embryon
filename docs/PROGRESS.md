@@ -232,6 +232,36 @@ force un autre choix. À faire si E4B : déléguer à E4B + expert les messages 
 - Windows : compiler llama.cpp avec **Ninja** (MSBuild lance l'install de vulkan-shaders-gen trop tôt).
 - Pas d'entraînement LoRA sur Lavapipe (des heures) ni sur processeur (non pris en charge par QVAC Fabric).
 
+## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
+
+Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de
+lumière « divine », dont on ne voit pas la source ; la forme ne change jamais, seuls la taille, l'éclat
+et la couleur varient très légèrement selon son état. Aperçu : `docs/images/avatar-lumiere.png`.
+
+| Élément | État |
+|---|---|
+| **Comportement** `crates/embryon-avatar` (sans fenêtre ni système, réutilisable sur le Pixel) : coin de repos (ou là où Jérémie l'a posée, 15 min) quand il travaille ; flânerie le long des bords et approche du curseur quand il ne fait rien (selon `curiosite`) ; reste sur place et s'anime quand elle parle, réfléchit, écoute ; file à côté de ce qu'elle montre sans le cacher ; s'assoupit coffre fermé ou après 10 min sans personne | fait, testé |
+| **Lumière qui change très peu** : éclat, taille (0,94 à 1,06), chaleur de la couleur (blanc bleuté ↔ or), envie (curiosité éveillée qui retombe en une minute), lissés sur ~1,5 s | fait, testé |
+| **Regard sur l'écran par périodes** (`regard.rs`) : éveil 1-4 min (une image toutes les 6 s, en mémoire vive) puis « veille de l'écran » 3-15 min ; vignette 32 × 18 comparée à la précédente (aucun calcul du modèle) ; fenêtres privées jamais regardées (mots de passe, banque, navigation privée…) ; réveil du regard quand Jérémie lui parle | fait, testé |
+| **Coup d'œil réfléchi** : seulement si l'écran a vraiment changé, l'agent est libre, Jérémie ne lui a pas écrit depuis 1 min, au plus 6 par heure et 4 min d'écart ; l'image part au modèle dans une **session à part** (`Request::CoupDOeil`, 4096 jetons, la conversation n'est pas touchée) ; réponse JSON (intérêt, phrase, cadre) ; elle ne parle que si l'intérêt dépasse un seuil (plus bas si elle est curieuse) | fait, testé (logique) ; essai réel sur le PC |
+| **Montrer** : cadres `box_2d` natifs de Gemma 4 ([y1, x1, y2, x2] sur 0-1000) ramenés aux pixels de l'écran ; outil `montrer` pour l'agent (après `regarder_ecran`) ; la lumière se place à côté et la scène éclaire la zone (halo + faisceau) 10 s. **Rien n'est cliqué ni lancé** : le module n'en a pas les moyens | fait, testé (conversion) |
+| **Fenêtres** (`apps/embryon-ui/src/avatar.rs`) : « avatar » (petite, transparente, toujours devant, hors barre des tâches, ne prend pas le focus) et « scene » (tout l'écran, traversée par les clics, montrée seulement pour éclairer ou afficher une bulle). Les clics traversent l'avatar sauf sur la lumière : clic = ouvrir Embryon, glisser = la poser ailleurs. Invisibles dans les captures (`WDA_EXCLUDEFROMCAPTURE`). Inactivité lue par `GetLastInputInfo`. Bouton ✨ dans la fenêtre pour la montrer ou la ranger | fait, compile (Linux) ; Windows à vérifier en CI |
+| **Remarque suivie** : si elle vient de dire quelque chose d'elle-même, le message suivant de Jérémie le rappelle au modèle (5 min), pour qu'il puisse répondre « oui, montre-moi » | fait |
+| **Peaux** (`apps/embryon-ui/ui/avatar/peaux/<nom>/peau.js`, contrat dans `ui/avatar/LISEZMOI.md`) : peau `lumiere` en Canvas 2D (halo, rayons lents, poussières, cœur flou, contre-jour discret pour les fonds clairs) | fait |
+| Réglages `[avatar]` (`config/embryon.example.toml`) ; `regarder_ecran = true` allume l'interrupteur de l'écran au démarrage (voyant visible, un clic le coupe) | fait |
+
+**Pixel 8a (phase 7), prévu sans être développé** : le cerveau (`embryon-avatar`) se compile pour Android
+tel quel ; la peau se dessine dans une WebView superposée (permission « afficher par-dessus les autres
+applis », comme les bulles de discussion) ; le regard sur l'écran passe par MediaProjection (accord de
+Jérémie à chaque session, exigé par Android) ; la caméra frontale remplacera la webcam absente du PC.
+
+**Prochaine étape exacte (phase 6)** :
+1. CI Windows verte (fenêtres transparentes, API Windows).
+2. Sur le PC de Jérémie : `EMBRYON.cmd` ; vérifier que la lumière flotte, que les clics passent au travers,
+   qu'elle regarde l'écran par périodes (voyant de l'écran), et régler `curiosite` / `coups_d_oeil_par_heure`.
+3. Pistes : suivre Jérémie des yeux quand une caméra existe (détection de visage légère) ; voix pour ses
+   remarques quand le micro est allumé ; plusieurs écrans.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -270,3 +300,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : phase 4 : outils Gemma 4, navigateur intégré WebView2 + Shields de Brave, perception, validations, journal.
 - 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.
 - 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
+- 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.

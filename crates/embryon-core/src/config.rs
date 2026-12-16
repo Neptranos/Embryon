@@ -229,6 +229,9 @@ pub struct AvatarConfig {
     pub taille: u32,
     /// Coin où elle se repose : bas-droite, bas-gauche, haut-droite, haut-gauche.
     pub coin: String,
+    /// Allumer l'interrupteur de l'écran au démarrage, pour qu'elle le regarde par
+    /// périodes (son voyant le montre ; un clic le coupe).
+    pub regarder_ecran: bool,
     /// Curiosité, de 0 (sage) à 1 (très curieuse) : flâneries, coups d'œil, remarques.
     pub curiosite: f32,
     /// Périodes où elle regarde l'écran : durée tirée entre ces bornes (secondes).
@@ -255,6 +258,7 @@ impl Default for AvatarConfig {
             peau: "lumiere".into(),
             taille: 220,
             coin: "bas-droite".into(),
+            regarder_ecran: true,
             curiosite: 0.5,
             regard_eveil_s: [60, 240],
             regard_veille_s: [180, 900],

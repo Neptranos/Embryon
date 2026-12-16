@@ -1,0 +1,682 @@
+//! Avatar (phase 6) : la lumière qui flotte sur le bureau.
+//!
+//! Deux fenêtres transparentes, toujours au premier plan, absentes de la barre des
+//! tâches et invisibles dans les captures d'écran :
+//! - « avatar » : petite, elle porte la lumière et suit les décisions du cerveau
+//!   (`embryon-avatar`). Les clics la traversent, sauf sur la lumière elle-même :
+//!   un clic ouvre la fenêtre d'Embryon, un glisser la déplace ;
+//! - « scene » : tout l'écran, toujours traversée par les clics, montrée seulement
+//!   pour éclairer ce qu'elle montre et afficher ses bulles.
+//!
+//! Un fil fait tourner le cerveau ~30 fois par seconde. Quand l'interrupteur de
+//! l'écran est allumé, elle regarde l'écran **par périodes** (images en mémoire vive,
+//! jamais écrites), compare chaque image à la précédente, et seulement quand quelque
+//! chose a changé et que son budget de curiosité le permet, demande au modèle un
+//! coup d'œil réfléchi (session à part : la conversation n'en garde rien).
+//!
+//! Elle ne lance rien, ne clique rien, ne tape rien : ce module n'en a pas les moyens.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use embryon_avatar::hasard::Hasard;
+use embryon_avatar::{pointage, regard};
+use embryon_avatar::{
+    Activite, Cerveau, Cible, Curiosite, CycleEcran, Entrees, Rect, Sortie, Vec2,
+};
+use embryon_avatar::{Expression, Vignette};
+use embryon_core::config::PerceptionConfig;
+use embryon_core::AvatarConfig;
+use embryon_perception::{Capteur, Capteurs};
+use embryon_runtime::agent::{AgentHandle, Event, Request};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl};
+
+/// Une remarque de l'avatar reste connue du modèle pendant ce temps.
+const REMARQUE_S: f64 = 300.0;
+/// Après un message de Jérémie, pas de coup d'œil pendant ce temps.
+const CALME_APRES_MESSAGE_S: f64 = 60.0;
+
+struct Etat {
+    cerveau: Cerveau,
+    cycle: CycleEcran,
+    curiosite: Curiosite,
+    activite: Activite,
+    activite_fin: Option<f64>,
+    eveillee: bool,
+    /// Décalage curseur → centre pendant que Jérémie la tient.
+    saisie: Option<Vec2>,
+    visible: bool,
+    dernier_message: f64,
+    attente_coup: Option<f64>,
+    remarque: Option<(String, f64)>,
+    /// Écran principal entier (pixels physiques), pour placer ce qu'elle montre.
+    ecran: Rect,
+    echelle: f32,
+    derniere_sortie: Option<Sortie>,
+    /// Repli quand l'inactivité ne peut pas être lue au système.
+    dernier_curseur: Option<(Vec2, f64)>,
+}
+
+/// L'avatar.
+pub struct Avatar {
+    cfg: AvatarConfig,
+    perception: PerceptionConfig,
+    app: AppHandle,
+    capteurs: Arc<Capteurs>,
+    agent: OnceLock<AgentHandle>,
+    t0: Instant,
+    etat: Mutex<Etat>,
+    capture_en_cours: AtomicBool,
+}
+
+impl Avatar {
+    pub fn new(
+        cfg: AvatarConfig,
+        perception: PerceptionConfig,
+        app: AppHandle,
+        capteurs: Arc<Capteurs>,
+    ) -> Arc<Self> {
+        let etat = Etat {
+            cerveau: Cerveau::new(&cfg, Hasard::depuis_horloge()),
+            cycle: CycleEcran::new(&cfg, Hasard::depuis_horloge()),
+            curiosite: Curiosite::new(&cfg),
+            activite: Activite::Libre,
+            activite_fin: None,
+            eveillee: false,
+            saisie: None,
+            visible: cfg.actif,
+            dernier_message: f64::NEG_INFINITY,
+            attente_coup: None,
+            remarque: None,
+            ecran: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+            echelle: 1.0,
+            derniere_sortie: None,
+            dernier_curseur: None,
+        };
+        Arc::new(Self {
+            cfg,
+            perception,
+            app,
+            capteurs,
+            agent: OnceLock::new(),
+            t0: Instant::now(),
+            etat: Mutex::new(etat),
+            capture_en_cours: AtomicBool::new(false),
+        })
+    }
+
+    pub fn set_agent(&self, a: AgentHandle) {
+        let _ = self.agent.set(a);
+    }
+
+    fn t(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    fn journal(&self, detail: String) {
+        if let Some(a) = self.agent.get() {
+            a.send(Request::Journal {
+                genre: "avatar".into(),
+                detail,
+            });
+        }
+    }
+
+    /// Crée les deux fenêtres (au démarrage).
+    pub fn creer_fenetres(&self) -> tauri::Result<()> {
+        let taille = self.cfg.taille.max(80) as f64;
+        let avatar = tauri::WebviewWindowBuilder::new(
+            &self.app,
+            "avatar",
+            WebviewUrl::App("avatar/avatar.html".into()),
+        )
+        .title("Embryon")
+        .inner_size(taille, taille)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .build()?;
+        let _ = avatar.set_ignore_cursor_events(true);
+        exclure_des_captures(&avatar);
+
+        let scene = tauri::WebviewWindowBuilder::new(
+            &self.app,
+            "scene",
+            WebviewUrl::App("avatar/scene.html".into()),
+        )
+        .title("Embryon — scène")
+        .inner_size(800.0, 600.0)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .build()?;
+        let _ = scene.set_ignore_cursor_events(true);
+        exclure_des_captures(&scene);
+        Ok(())
+    }
+
+    /// Démarre le fil du cerveau.
+    pub fn demarrer(self: &Arc<Self>) {
+        let moi = self.clone();
+        std::thread::Builder::new()
+            .name("embryon-avatar".into())
+            .spawn(move || moi.boucle())
+            .expect("fil de l'avatar");
+    }
+
+    // ------------------------------------------------------------ événements
+
+    /// Événement de l'agent. Renvoie `false` s'il ne doit pas aller à la page.
+    pub fn evenement_agent(self: &Arc<Self>, ev: &Event) -> bool {
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        match ev {
+            Event::Unlocked { .. } => e.eveillee = true,
+            Event::Closed { .. } => e.eveillee = false,
+            Event::Token { .. } => {
+                e.activite = Activite::Parle;
+                e.activite_fin = Some(t + 1.5);
+            }
+            Event::ToolCall { .. } | Event::Progress { .. } => {
+                if e.eveillee {
+                    e.activite = Activite::Reflechit;
+                    e.activite_fin = Some(t + 30.0);
+                }
+            }
+            Event::Answer { .. } | Event::Error { .. } => {
+                e.activite_fin = Some(t + 1.0);
+            }
+            Event::CoupDOeil { reponse } => {
+                e.attente_coup = None;
+                let reponse = reponse.clone();
+                drop(e);
+                self.reponse_coup_d_oeil(&reponse);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Événement de la voix (écoute, veille).
+    pub fn evenement_voix(&self, genre: &str) {
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        match genre {
+            "eveillee" => {
+                e.activite = Activite::Ecoute;
+                e.activite_fin = Some(t + 60.0);
+                e.cycle.reveiller(t);
+            }
+            "requete" => {
+                e.dernier_message = t;
+                e.activite = Activite::Reflechit;
+                e.activite_fin = Some(t + 30.0);
+            }
+            "en_veille" | "arretee" if e.activite == Activite::Ecoute => {
+                e.activite_fin = Some(t);
+            }
+            _ => {}
+        }
+    }
+
+    /// Jérémie envoie un message : elle se tourne vers lui. Renvoie la note à joindre
+    /// au message si elle vient de lui dire quelque chose d'elle-même.
+    pub fn message_envoye(&self) -> Option<String> {
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        e.dernier_message = t;
+        e.activite = Activite::Reflechit;
+        e.activite_fin = Some(t + 30.0);
+        e.cycle.reveiller(t);
+        let r = e.remarque.take()?;
+        (t - r.1 < REMARQUE_S).then(|| {
+            format!(
+                "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)\n",
+                r.0
+            )
+        })
+    }
+
+    /// Outil « montrer » : éclaire une zone vue dans la dernière capture de l'écran.
+    pub fn montrer(&self, cadre: &[f64], libelle: &str) -> anyhow::Result<()> {
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        if !e.visible {
+            anyhow::bail!("ton avatar est caché : Jérémie l'a rangé");
+        }
+        let zone = pointage::depuis_box_2d(cadre, e.ecran).ok_or_else(|| {
+            anyhow::anyhow!("cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000")
+        })?;
+        e.cerveau.montrer(
+            Cible {
+                zone,
+                libelle: libelle.to_string(),
+            },
+            t,
+            10.0,
+        );
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ gestes
+
+    pub fn saisir(&self) {
+        let t = self.t();
+        let curseur = self.app.cursor_position().ok();
+        let mut e = self.etat.lock().unwrap();
+        if let (Some(c), Some(p)) = (curseur, e.cerveau.position()) {
+            let c = Vec2::new(c.x as f32, c.y as f32);
+            e.saisie = Some(p - c);
+            e.cerveau.saisir(true, Some(p), t);
+        }
+    }
+
+    pub fn lacher(&self) {
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        e.saisie = None;
+        let p = e.cerveau.position();
+        e.cerveau.saisir(false, p, t);
+    }
+
+    pub fn clic(&self) {
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+
+    pub fn afficher(&self, visible: bool) -> bool {
+        self.etat.lock().unwrap().visible = visible;
+        for l in ["avatar", "scene"] {
+            if let Some(w) = self.app.get_webview_window(l) {
+                if !visible || l == "avatar" {
+                    let _ = if visible { w.show() } else { w.hide() };
+                }
+            }
+        }
+        self.journal(format!(
+            "avatar {}",
+            if visible { "montré" } else { "rangé" }
+        ));
+        visible
+    }
+
+    pub fn visible(&self) -> bool {
+        self.etat.lock().unwrap().visible
+    }
+
+    // ------------------------------------------------------------ boucle
+
+    fn boucle(self: Arc<Self>) {
+        let mut montree = false;
+        let mut ignore: Option<bool> = None;
+        let mut position: Option<(i32, i32)> = None;
+        let mut scene_visible = false;
+        let rayon_css = self.cfg.taille.max(80) as f32 * 0.2;
+        loop {
+            let tenue = self.etat.lock().unwrap().saisie.is_some();
+            std::thread::sleep(Duration::from_millis(if tenue { 15 } else { 33 }));
+            let (Some(w), Some(scene)) = (
+                self.app.get_webview_window("avatar"),
+                self.app.get_webview_window("scene"),
+            ) else {
+                continue;
+            };
+            let visible = self.etat.lock().unwrap().visible;
+            if !visible {
+                montree = false;
+                scene_visible = false;
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            let Ok(Some(mon)) = self.app.primary_monitor() else {
+                continue;
+            };
+            let echelle = mon.scale_factor() as f32;
+            let wa = mon.work_area();
+            let travail = Rect::new(
+                wa.position.x as f32,
+                wa.position.y as f32,
+                wa.size.width as f32,
+                wa.size.height as f32,
+            );
+            let ecran = Rect::new(
+                mon.position().x as f32,
+                mon.position().y as f32,
+                mon.size().width as f32,
+                mon.size().height as f32,
+            );
+            let curseur = self
+                .app
+                .cursor_position()
+                .ok()
+                .map(|p| Vec2::new(p.x as f32, p.y as f32));
+            let ecran_allume = self.capteurs.est_allume(Capteur::Ecran);
+            let t = self.t();
+
+            // Décisions, sous le verrou ; les fenêtres sont touchées après.
+            let (sortie, demi, rayon, tenue, capturer) = {
+                let mut e = self.etat.lock().unwrap();
+                e.ecran = ecran;
+                e.echelle = echelle;
+                if e.activite_fin.is_some_and(|f| t >= f) {
+                    e.activite = Activite::Libre;
+                    e.activite_fin = None;
+                }
+                if e.attente_coup.is_some_and(|a| t - a > 180.0) {
+                    e.attente_coup = None;
+                }
+                let inactif = inactivite_s().unwrap_or_else(|| {
+                    // Repli : seul le curseur dit s'il est là.
+                    match (curseur, e.dernier_curseur) {
+                        (Some(c), Some((p, _))) if c.distance(p) > 1.0 => {
+                            e.dernier_curseur = Some((c, t));
+                            0.0
+                        }
+                        (Some(c), None) => {
+                            e.dernier_curseur = Some((c, t));
+                            0.0
+                        }
+                        (_, Some((_, d))) => (t - d) as f32,
+                        _ => 0.0,
+                    }
+                });
+                if let (Some(d), Some(c)) = (e.saisie, curseur) {
+                    e.cerveau.suivre(travail.borner(c + d, 0.0));
+                }
+                let regarde = ecran_allume && e.eveillee && e.cycle.eveillee();
+                let entrees = Entrees {
+                    t,
+                    ecran: travail,
+                    echelle,
+                    curseur,
+                    inactif_s: inactif,
+                    activite: e.activite,
+                    eveillee: e.eveillee,
+                    regarde_ecran: regarde,
+                    presence: false,
+                };
+                let sortie = e.cerveau.pas(&entrees);
+                let permis = ecran_allume && e.eveillee && sortie.expression != Expression::Dort;
+                let capturer = e.cycle.avancer(t, permis);
+                if !regarde {
+                    e.curiosite.oublier();
+                }
+                e.derniere_sortie = Some(sortie.clone());
+                (
+                    sortie,
+                    e.cerveau.demi_fenetre(echelle),
+                    e.cerveau.rayon(echelle),
+                    e.saisie.is_some(),
+                    capturer,
+                )
+            };
+
+            if capturer && !self.capture_en_cours.swap(true, Ordering::SeqCst) {
+                let moi = self.clone();
+                std::thread::spawn(move || {
+                    moi.regarder_l_ecran();
+                    moi.capture_en_cours.store(false, Ordering::SeqCst);
+                });
+            }
+
+            // Fenêtre de l'avatar : position, clics qui traversent, état pour la peau.
+            let p = (
+                (sortie.centre.x - demi).round() as i32,
+                (sortie.centre.y - demi).round() as i32,
+            );
+            if position != Some(p) {
+                let _ = w.set_position(PhysicalPosition::new(p.0, p.1));
+                position = Some(p);
+            }
+            if !montree {
+                let _ = w.show();
+                montree = true;
+            }
+            let dedans =
+                tenue || curseur.is_some_and(|c| c.distance(sortie.centre) <= rayon * 1.15);
+            if ignore != Some(!dedans) {
+                let _ = w.set_ignore_cursor_events(!dedans);
+                ignore = Some(!dedans);
+            }
+            let _ = self.app.emit_to(
+                "avatar",
+                "avatar",
+                json!({
+                    "peau": self.cfg.peau,
+                    "expression": sortie.expression,
+                    "regard": sortie.regard,
+                    "eclat": sortie.eclat,
+                    "echelle": sortie.echelle,
+                    "chaleur": sortie.chaleur,
+                    "envie": sortie.envie,
+                    "vitesse": sortie.vitesse * (1.0 / echelle),
+                    "rayon": rayon_css,
+                }),
+            );
+
+            // Scène : seulement pour montrer ou parler.
+            let besoin = sortie.cible.is_some() || sortie.bulle.is_some();
+            if besoin != scene_visible {
+                if besoin {
+                    let _ =
+                        scene.set_position(PhysicalPosition::new(ecran.x as i32, ecran.y as i32));
+                    let _ = scene.set_size(PhysicalSize::new(ecran.l as u32, ecran.h as u32));
+                    let _ = scene.set_ignore_cursor_events(true);
+                    let _ = scene.show();
+                } else {
+                    let _ = scene.hide();
+                }
+                scene_visible = besoin;
+            }
+            if besoin {
+                let css = |x: f32, y: f32| json!({"x": (x - ecran.x) / echelle, "y": (y - ecran.y) / echelle});
+                let cible = sortie.cible.as_ref().map(|c| {
+                    json!({
+                        "x": (c.zone.x - ecran.x) / echelle,
+                        "y": (c.zone.y - ecran.y) / echelle,
+                        "l": c.zone.l / echelle,
+                        "h": c.zone.h / echelle,
+                        "libelle": c.libelle,
+                    })
+                });
+                let _ = self.app.emit_to(
+                    "scene",
+                    "scene",
+                    json!({
+                        "centre": css(sortie.centre.x, sortie.centre.y),
+                        "rayon": rayon_css,
+                        "cible": cible,
+                        "bulle": sortie.bulle,
+                    }),
+                );
+            }
+        }
+    }
+
+    /// Une image de l'écran : comparée à la précédente, et coup d'œil réfléchi si la
+    /// curiosité le justifie. L'image reste en mémoire vive.
+    fn regarder_l_ecran(self: &Arc<Self>) {
+        if let Some((programme, titre)) = embryon_perception::ecran::fenetre_active() {
+            if regard::fenetre_privee(&self.cfg, &programme, &titre) {
+                self.etat.lock().unwrap().curiosite.oublier();
+                return;
+            }
+        }
+        let image = {
+            let _u = self.capteurs.utiliser_ponctuel(Capteur::Ecran);
+            match embryon_perception::ecran::capturer_image(None) {
+                Ok(i) => i,
+                Err(e) => {
+                    tracing::debug!("avatar : capture impossible : {e:#}");
+                    return;
+                }
+            }
+        };
+        let (l, h) = (128, 72);
+        let Some(v) = Vignette::depuis_rgba(l, h, &image.apercu(l as u32, h as u32)) else {
+            return;
+        };
+        let t = self.t();
+        let (diff, coup) = {
+            let mut e = self.etat.lock().unwrap();
+            let disponible = self.agent.get().is_some()
+                && e.activite == Activite::Libre
+                && e.attente_coup.is_none()
+                && t - e.dernier_message > CALME_APRES_MESSAGE_S;
+            let (diff, zone, coup) = e.curiosite.observer(t, v, disponible);
+            if diff >= self.cfg.seuil_changement * 0.5 {
+                e.cerveau.intriguer(diff * 3.0);
+                if let Some((zx, zy)) = zone {
+                    let p = Vec2::new(e.ecran.x + zx * e.ecran.l, e.ecran.y + zy * e.ecran.h);
+                    e.cerveau.regarder_vers(p, t, 2.5);
+                }
+            }
+            if coup {
+                e.attente_coup = Some(t);
+            }
+            (diff, coup)
+        };
+        if !coup {
+            return;
+        }
+        let jpeg = match image.jpeg(
+            self.perception.taille_max_image,
+            self.perception.qualite_jpeg,
+        ) {
+            Ok(j) => j,
+            Err(e) => {
+                tracing::debug!("avatar : JPEG : {e:#}");
+                self.etat.lock().unwrap().attente_coup = None;
+                return;
+            }
+        };
+        if let Some(a) = self.agent.get() {
+            a.send(Request::CoupDOeil {
+                image: jpeg,
+                consigne: pointage::consigne_coup_d_oeil(self.cfg.curiosite, ""),
+            });
+            self.journal(format!(
+                "coup d'œil sur l'écran (changement {:.0} %)",
+                diff * 100.0
+            ));
+        }
+    }
+
+    fn reponse_coup_d_oeil(&self, reponse: &str) {
+        let Some(i) = pointage::lire_impression(reponse) else {
+            return;
+        };
+        let t = self.t();
+        let mut e = self.etat.lock().unwrap();
+        e.cerveau.intriguer(i.interet as f32 / 10.0);
+        if !pointage::merite_d_etre_dit(&i, self.cfg.curiosite) {
+            return;
+        }
+        e.cerveau.dire(i.dire.clone(), t);
+        e.remarque = Some((i.dire.clone(), t));
+        if !i.montrer.is_empty() {
+            if let Some(zone) = i
+                .box_2d
+                .as_deref()
+                .and_then(|b| pointage::depuis_box_2d(b, e.ecran))
+            {
+                e.cerveau.montrer(
+                    Cible {
+                        zone,
+                        libelle: i.montrer.clone(),
+                    },
+                    t,
+                    8.0,
+                );
+            }
+        }
+        drop(e);
+        self.journal(format!("remarque (intérêt {}) : {}", i.interet, i.dire));
+    }
+}
+
+/// Secondes depuis la dernière action au clavier ou à la souris (tout le système).
+#[cfg(windows)]
+fn inactivite_s() -> Option<f32> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY : structure initialisée avec sa taille, comme l'exige l'API.
+    let ok = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+    if !ok {
+        return None;
+    }
+    // SAFETY : fonction sans argument.
+    let maintenant = unsafe { GetTickCount() };
+    Some(maintenant.wrapping_sub(info.dwTime) as f32 / 1000.0)
+}
+
+#[cfg(not(windows))]
+fn inactivite_s() -> Option<f32> {
+    None
+}
+
+/// Les fenêtres de l'avatar n'apparaissent pas dans les captures d'écran (ni les
+/// siennes, ni celles des autres programmes).
+#[cfg(windows)]
+fn exclure_des_captures(w: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+    if let Ok(h) = w.hwnd() {
+        // SAFETY : poignée valide de la fenêtre qui vient d'être créée.
+        let _ = unsafe { SetWindowDisplayAffinity(HWND(h.0 as _), WDA_EXCLUDEFROMCAPTURE) };
+    }
+}
+
+#[cfg(not(windows))]
+fn exclure_des_captures(_w: &tauri::WebviewWindow) {}
+
+// ------------------------------------------------------------------ commandes
+
+#[tauri::command]
+pub fn avatar_saisir(avatar: tauri::State<'_, Arc<Avatar>>) {
+    avatar.saisir();
+}
+
+#[tauri::command]
+pub fn avatar_lacher(avatar: tauri::State<'_, Arc<Avatar>>) {
+    avatar.lacher();
+}
+
+#[tauri::command]
+pub fn avatar_clic(avatar: tauri::State<'_, Arc<Avatar>>) {
+    avatar.clic();
+}
+
+#[tauri::command]
+pub fn avatar_afficher(avatar: tauri::State<'_, Arc<Avatar>>, visible: bool) -> bool {
+    avatar.afficher(visible)
+}
+
+#[tauri::command]
+pub fn avatar_visible(avatar: tauri::State<'_, Arc<Avatar>>) -> bool {
+    avatar.visible()
+}

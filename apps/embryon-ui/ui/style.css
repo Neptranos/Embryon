@@ -119,3 +119,4 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 #btn-vision.actif { background: #2b5f45; color: #fff; box-shadow: 0 0 8px #4cd28a; }
 .image-creee img, .image-creee video { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 6px; }
 .image-creee a { font-size: 12px; }
+#btn-avatar.actif { background: #5f5530; color: #fff; box-shadow: 0 0 10px #ffe9a8; }

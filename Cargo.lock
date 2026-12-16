@@ -1964,6 +1964,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "embryon-avatar",
  "embryon-browser",
  "embryon-core",
  "embryon-evolution",
