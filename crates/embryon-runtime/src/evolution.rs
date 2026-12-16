@@ -766,16 +766,16 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 total.apres_correction += b.apres_correction;
                 total.echecs += b.echecs;
                 (s.progres)(&format!(
-                    "Exercices de code {:?} : {} réussis sur {} tentés",
-                    l,
+                    "Exercices de code {} : {} réussis sur {} tentés",
+                    l.nom(),
                     total.reussis(),
                     total.tentes
                 ));
             }
             rapport.noter(format!(
-                "Exercices de code {:?} : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
+                "Exercices de code {} : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
                  {} après correction de l'erreur, {} échecs → {} nouvelles solutions vérifiées.",
-                l,
+                l.nom(),
                 total.tentes,
                 total.premier_coup,
                 total.apres_essais,
@@ -917,8 +917,8 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 };
                 let m = mesurer(&mut g, &juge, &python, s.progres, "mesure du jour")?;
                 rapport.noter(format!(
-                    "Mesure du jour {:?}{} : code {:.1} % ({} exercices), perte générale {:.3}.",
-                    l,
+                    "Mesure du jour {}{} : code {:.1} % ({} exercices), perte générale {:.3}.",
+                    l.nom(),
                     if avec { " (avec son expert)" } else { "" },
                     m.score * 100.0,
                     m.n,
