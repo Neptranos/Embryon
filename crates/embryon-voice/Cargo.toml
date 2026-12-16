@@ -1,0 +1,18 @@
+[package]
+name = "embryon-voice"
+description = "Voix d'Embryon : micro, détection de parole, mot d'éveil."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Capture du micro (WASAPI sous Windows ; ALSA sous Linux, qui demande libasound2-dev).
+micro = ["dep:cpal"]
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+unicode-normalization = "0.1"
+cpal = { version = "0.18", optional = true }

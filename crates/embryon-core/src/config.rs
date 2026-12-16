@@ -1,0 +1,306 @@
+//! Configuration d'Embryon (fichier TOML).
+//!
+//! Ordre de recherche du fichier :
+//! 1. le chemin passé avec `--config` ;
+//! 2. la variable d'environnement `EMBRYON_CONFIG` ;
+//! 3. `embryon.toml` dans le dossier courant ;
+//! 4. `%APPDATA%\Embryon\embryon.toml` (Windows).
+//!
+//! Si aucun fichier n'existe, les valeurs par défaut sont utilisées : elles
+//! correspondent aux modèles téléchargés par `scripts/windows/installer.ps1`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Un modèle GGUF et ses réglages de chargement.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ModelSpec {
+    /// Fichier GGUF, relatif à `models_dir` ou absolu.
+    pub file: PathBuf,
+    /// Nombre de couches envoyées au GPU (999 = toutes).
+    pub n_gpu_layers: u32,
+    /// Taille du contexte en tokens.
+    pub n_ctx: u32,
+    /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
+    /// (utile si le modèle ne tient pas entièrement sur la carte).
+    pub moe_on_cpu: bool,
+    /// Projecteur d'images (`mmproj`) : permet au modèle de lire des images.
+    pub mmproj: Option<PathBuf>,
+}
+
+impl Default for ModelSpec {
+    fn default() -> Self {
+        Self {
+            file: PathBuf::new(),
+            n_gpu_layers: 999,
+            n_ctx: 8192,
+            moe_on_cpu: false,
+            mmproj: None,
+        }
+    }
+}
+
+/// Réglages de l'entraînement LoRA (outils QVAC Fabric en Vulkan).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TrainingConfig {
+    /// Dossier contenant `llama-finetune-lora.exe` (compilé par le script d'installation).
+    pub fabric_bin_dir: PathBuf,
+    /// Modèle de base pour les experts LoRA entraînés en local.
+    pub base_model: PathBuf,
+    /// Dossier où ranger les adaptateurs LoRA produits.
+    pub adapters_dir: PathBuf,
+}
+
+impl Default for TrainingConfig {
+    fn default() -> Self {
+        let home = default_home();
+        Self {
+            fabric_bin_dir: home.join("outils").join("qvac-fabric").join("bin"),
+            base_model: PathBuf::from("gemma-4-E2B-it-Q8_0.gguf"),
+            adapters_dir: home.join("experts"),
+        }
+    }
+}
+
+/// Réglages de la mémoire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MemoryConfig {
+    /// Modèle d'embeddings (recherche par le sens).
+    pub embedding_model: PathBuf,
+    /// Nombre de souvenirs rappelés à chaque message.
+    pub recall: usize,
+    /// Distance cosinus maximale pour qu'un souvenir soit jugé pertinent (0 = identique, 2 = opposé).
+    pub max_distance: f64,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            embedding_model: PathBuf::from("bge-m3-Q8_0.gguf"),
+            recall: 6,
+            max_distance: 0.6,
+        }
+    }
+}
+
+/// Réglages de la voix (phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Modèle de reconnaissance vocale (Qwen3-ASR, via llama.cpp).
+    pub asr_model: PathBuf,
+    /// Son projecteur audio.
+    pub asr_mmproj: PathBuf,
+    /// Langue imposée à la transcription (nom anglais : « French »), vide = détection automatique.
+    pub language: String,
+    /// Phrase d'éveil.
+    pub wake_phrase: String,
+    /// Seuil de ressemblance (0 à 1) entre ce qui est entendu et la phrase d'éveil.
+    pub wake_threshold: f32,
+    /// Silence (ms) qui termine une phrase.
+    pub end_silence_ms: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            asr_model: PathBuf::from("Qwen3-ASR-0.6B-Q8_0.gguf"),
+            asr_mmproj: PathBuf::from("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"),
+            language: "French".into(),
+            wake_phrase: "Réveille-toi Embryon".into(),
+            wake_threshold: 0.75,
+            end_silence_ms: 800,
+        }
+    }
+}
+
+/// Configuration complète.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// Dossier racine des données d'Embryon.
+    pub home: PathBuf,
+    /// Dossier des modèles GGUF.
+    pub models_dir: PathBuf,
+    /// Cœur MoE (Gemma 4 26B-A4B).
+    pub core: ModelSpec,
+    /// Modèle réflexe (Gemma 4 E4B).
+    pub reflex: ModelSpec,
+    /// Entraînement des experts.
+    pub training: TrainingConfig,
+    /// Mémoire.
+    pub memory: MemoryConfig,
+    /// Voix.
+    pub voice: VoiceConfig,
+    /// Invite système utilisée sans coffre (`--sans-memoire`) ; avec le coffre, c'est la charte.
+    pub system_prompt: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let home = default_home();
+        Self {
+            models_dir: std::env::var_os("EMBRYON_MODELES")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("modeles")),
+            core: ModelSpec {
+                file: PathBuf::from("gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"),
+                mmproj: Some(PathBuf::from("mmproj-gemma-4-26B-A4B-it-F16.gguf")),
+                n_ctx: 8192,
+                ..ModelSpec::default()
+            },
+            reflex: ModelSpec {
+                file: PathBuf::from("gemma-4-E4B-it-Q8_0.gguf"),
+                mmproj: Some(PathBuf::from("mmproj-gemma-4-E4B-it-F16.gguf")),
+                n_ctx: 8192,
+                ..ModelSpec::default()
+            },
+            training: TrainingConfig::default(),
+            memory: MemoryConfig::default(),
+            voice: VoiceConfig::default(),
+            system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
+            home,
+        }
+    }
+}
+
+/// Dossier racine par défaut : `%LOCALAPPDATA%\Embryon` sous Windows,
+/// `~/.local/share/Embryon` sous Linux. Surchargé par `EMBRYON_HOME`.
+/// Les scripts Windows (`scripts/windows/commun.ps1`) utilisent le même chemin.
+pub fn default_home() -> PathBuf {
+    if let Some(p) = std::env::var_os("EMBRYON_HOME") {
+        return PathBuf::from(p);
+    }
+    directories::BaseDirs::new()
+        .map(|d| d.data_local_dir().join("Embryon"))
+        .unwrap_or_else(|| PathBuf::from("embryon-data"))
+}
+
+/// Fichier de configuration utilisateur : `%APPDATA%\Embryon\embryon.toml`.
+pub fn user_config_file() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.config_dir().join("Embryon").join("embryon.toml"))
+}
+
+impl Config {
+    /// Charge la configuration selon l'ordre de recherche documenté plus haut.
+    pub fn load(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>)> {
+        let candidates: Vec<PathBuf> = explicit
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(std::env::var_os("EMBRYON_CONFIG").map(PathBuf::from))
+            .chain(std::iter::once(PathBuf::from("embryon.toml")))
+            .chain(user_config_file())
+            .collect();
+
+        if let Some(path) = explicit {
+            if !path.exists() {
+                anyhow::bail!("fichier de configuration introuvable : {}", path.display());
+            }
+        }
+
+        for path in candidates {
+            if path.is_file() {
+                let cfg = Self::from_file(&path)?;
+                return Ok((cfg, Some(path)));
+            }
+        }
+        Ok((Self::default(), None))
+    }
+
+    /// Lit un fichier TOML ; les clés absentes prennent leur valeur par défaut.
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("lecture de {}", path.display()))?;
+        Self::from_toml(&text).with_context(|| format!("analyse de {}", path.display()))
+    }
+
+    /// Analyse un texte TOML. Les valeurs fournies sont fusionnées sur les
+    /// valeurs par défaut, table par table : `[core] n_ctx = 4096` garde le
+    /// fichier de modèle par défaut du cœur.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        let user: toml::Table = toml::from_str(text)?;
+        let mut merged = toml::Table::try_from(Self::default())?;
+        merge(&mut merged, user);
+        Ok(merged.try_into()?)
+    }
+
+    /// Chemin complet d'un fichier de modèle.
+    pub fn model_path(&self, file: &Path) -> PathBuf {
+        if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            self.models_dir.join(file)
+        }
+    }
+
+    /// Dossier du coffre chiffré (mémoire, charte, experts personnels).
+    pub fn vault_dir(&self) -> PathBuf {
+        self.home.join("coffre")
+    }
+
+    /// Chemin complet de l'exécutable d'entraînement LoRA.
+    pub fn finetune_exe(&self) -> PathBuf {
+        let name = if cfg!(windows) {
+            "llama-finetune-lora.exe"
+        } else {
+            "llama-finetune-lora"
+        };
+        self.training.fabric_bin_dir.join(name)
+    }
+}
+
+fn merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(key, v);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_toml_keeps_defaults() {
+        let cfg = Config::from_toml(
+            r#"
+            models_dir = "D:/modeles"
+            [core]
+            n_ctx = 4096
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.models_dir, PathBuf::from("D:/modeles"));
+        assert_eq!(cfg.core.n_ctx, 4096);
+        assert_eq!(cfg.core.n_gpu_layers, 999);
+        assert_eq!(cfg.core.file, Config::default().core.file);
+        assert_eq!(cfg.reflex, Config::default().reflex);
+    }
+
+    #[test]
+    fn relative_model_path_is_under_models_dir() {
+        let cfg = Config {
+            models_dir: PathBuf::from("m"),
+            ..Config::default()
+        };
+        assert_eq!(
+            cfg.model_path(Path::new("a.gguf")),
+            PathBuf::from("m").join("a.gguf")
+        );
+    }
+
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../../../config/embryon.example.toml");
+        Config::from_toml(text).unwrap();
+    }
+}

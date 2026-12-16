@@ -1,0 +1,14 @@
+[package]
+name = "embryon-core"
+description = "Noyau commun d'Embryon : configuration, chemins, charte."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+toml.workspace = true
+directories.workspace = true
+tracing.workspace = true

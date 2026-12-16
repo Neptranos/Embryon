@@ -1,0 +1,6 @@
+//! Logique d'Embryon partagée par la ligne de commande et l'interface.
+
+pub mod agent;
+pub mod docs;
+pub mod index;
+pub mod souvenirs;
