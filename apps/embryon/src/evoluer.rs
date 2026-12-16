@@ -7,7 +7,7 @@ use anyhow::Result;
 use embryon_core::Config;
 use embryon_evolution::registre::{Registre, Statut};
 use embryon_llm::Engine;
-use embryon_runtime::evolution::{seance, Seance};
+use embryon_runtime::evolution::{seance_nuit, Seance};
 
 use crate::coffre;
 
@@ -56,7 +56,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     let engine = Engine::new(verbose)?;
     let arret = AtomicBool::new(false);
     let progres = |m: &str| eprintln!("… {m}");
-    let r = seance(&Seance {
+    let r = seance_nuit(&Seance {
         cfg: &cfg,
         engine: &engine,
         memoire: memoire.as_ref(),
@@ -65,6 +65,8 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         sans_entrainement: args.sans_entrainement,
         exercices: args.exercices,
         banc_code: args.banc,
+        base: None,
+        duree: None,
     })?;
     println!();
     for l in &r.lignes {

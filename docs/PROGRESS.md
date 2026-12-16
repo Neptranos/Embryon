@@ -212,7 +212,18 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 sinon le réflexe E4B. Le job GPU lance d'abord `lora-test` sur le cœur (`--ctx 256 --rank 8`) ; s'il
 réussit, il écrit le témoin `experts/coeur-entrainable.txt` et `Config::evolution_base` choisit le cœur
 (les experts servent alors dans chaque discussion). Sinon : E4B (puis E2B s'il manque). `[evolution] base`
-force un autre choix. À faire si E4B : déléguer à E4B + expert les messages où il bat le cœur au banc.
+force un autre choix.
+
+**Second niveau (décidé par Jérémie le 2026-12-16 : il existe dans tous les cas)** : Gemma 4 E4B a ses
+propres experts, dans un registre à part (`experts/second-niveau/`), entraînés chaque nuit à partir des
+mêmes exemples vérifiés (`Config::evolution_bases` : cœur s'il est entraînable, 60 % du temps, puis E4B).
+Après sa séance, le second niveau mesure chacun de ses experts contre le cœur (avec l'expert du cœur
+pour ce sujet s'il en a un) au même banc, et l'écrit dans `registre.delegations` (re-mesuré à chaque
+nouvelle version ou tous les 7 jours). Dans la discussion, l'aiguilleur choisit parmi les experts du cœur
+et ceux d'E4B qui le battent d'au moins 2 points : pour ces sujets, E4B + expert répond à la place du
+cœur (12 derniers messages de la conversation, charte sans outils ; pas pour une image), et l'échange est
+montré au cœur au message suivant. E4B tourne sur le processeur par défaut (`[evolution] delegation_ngl
+= 0`, la carte est prise par le cœur). Sous la réponse : « expert (second niveau E4B) ».
 
 **Prochaine étape exacte (phase 5)** :
 1. CI : vérifier `rust-linux` (1138 exercices), `perception-windows` (exercices dans le bac à sable),

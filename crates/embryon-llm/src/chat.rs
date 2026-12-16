@@ -81,7 +81,7 @@ pub fn render_gemma4(turns: &[Turn], add_generation_prompt: bool) -> String {
 }
 
 /// Statistiques d'une réponse.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct GenStats {
     /// Tokens du message lu.
     pub prompt_tokens: usize,

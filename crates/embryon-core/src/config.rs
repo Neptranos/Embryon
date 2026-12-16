@@ -113,6 +113,9 @@ pub struct EvolutionConfig {
     pub veille: bool,
     /// Nombre maximal de sujets par nuit.
     pub veille_sujets: usize,
+    /// Couches d'E4B (second niveau) sur la carte graphique quand il répond à la place
+    /// du cœur. 0 = processeur : le cœur occupe déjà la carte (16 Go).
+    pub delegation_ngl: u32,
 }
 
 impl Default for EvolutionConfig {
@@ -138,6 +141,7 @@ impl Default for EvolutionConfig {
             fichier_fonctions: 16,
             veille: true,
             veille_sujets: 3,
+            delegation_ngl: 0,
         }
     }
 }
@@ -428,6 +432,44 @@ impl Config {
     }
 
     /// Fichier témoin : un expert LoRA a pu être entraîné et vérifié sur le cœur.
+    /// Modèles de base sur lesquels Embryon entraîne des experts, dans l'ordre :
+    /// le cœur s'il sait s'entraîner (premier niveau), puis E4B (second niveau, présent
+    /// dans tous les cas, décision de Jérémie du 2026-12-16). `[evolution] base` force
+    /// un seul modèle.
+    pub fn evolution_bases(&self) -> Vec<PathBuf> {
+        if !self.evolution.base.as_os_str().is_empty() {
+            return vec![self.model_path(&self.evolution.base)];
+        }
+        let mut v = Vec::new();
+        let coeur = self.model_path(&self.core.file);
+        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+            v.push(coeur);
+        }
+        let reflexe = self.model_path(&self.reflex.file);
+        if reflexe.is_file() {
+            v.push(reflexe);
+        }
+        if v.is_empty() {
+            v.push(self.model_path(&self.training.base_model));
+        }
+        v
+    }
+
+    /// Le modèle du second niveau (E4B).
+    pub fn second_niveau(&self) -> PathBuf {
+        self.model_path(&self.reflex.file)
+    }
+
+    /// Dossier des experts d'un modèle de base : le second niveau (E4B) a son propre
+    /// registre, à côté de celui du cœur.
+    pub fn dossier_experts(&self, base: &Path) -> PathBuf {
+        if base == self.second_niveau() {
+            self.training.adapters_dir.join("second-niveau")
+        } else {
+            self.training.adapters_dir.clone()
+        }
+    }
+
     pub fn temoin_lora_coeur(&self) -> PathBuf {
         self.training.adapters_dir.join("coeur-entrainable.txt")
     }
@@ -491,5 +533,32 @@ mod tests {
     fn example_config_parses() {
         let text = include_str!("../../../config/embryon.example.toml");
         Config::from_toml(text).unwrap();
+    }
+
+    #[test]
+    fn niveaux_des_experts() {
+        let d = std::env::temp_dir().join(format!("embryon-niveaux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("experts")).unwrap();
+        let mut cfg = Config {
+            models_dir: d.clone(),
+            ..Default::default()
+        };
+        cfg.training.adapters_dir = d.join("experts");
+        let coeur = cfg.model_path(&cfg.core.file);
+        let e4b = cfg.second_niveau();
+        std::fs::write(&coeur, b"x").unwrap();
+        std::fs::write(&e4b, b"x").unwrap();
+        // Cœur pas (encore) entraînable : E4B seul.
+        assert_eq!(cfg.evolution_bases(), vec![e4b.clone()]);
+        std::fs::write(cfg.temoin_lora_coeur(), b"ok").unwrap();
+        // Cœur entraînable : les deux niveaux, le second toujours présent.
+        assert_eq!(cfg.evolution_bases(), vec![coeur.clone(), e4b.clone()]);
+        assert_eq!(cfg.dossier_experts(&coeur), d.join("experts"));
+        assert_eq!(
+            cfg.dossier_experts(&e4b),
+            d.join("experts").join("second-niveau")
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
