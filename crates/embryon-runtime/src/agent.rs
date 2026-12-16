@@ -261,6 +261,8 @@ fn run(
             .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned()),
         chrono::Local::now().format("%d/%m/%Y")
     );
+    // Le second niveau répond sans outils : la charte seule.
+    let system_simple = system.clone();
     if let Some(t) = tools.as_ref() {
         system.push_str("\n\n");
         system.push_str(&t.consignes());
@@ -327,7 +329,30 @@ fn run(
             premier = false;
         }
         // Experts actifs faits pour ce modèle (créés par l'évolution autonome).
-        let mut registre = Registre::charger(&cfg.training.adapters_dir).unwrap_or_default();
+        let dossier_experts = cfg.dossier_experts(&path);
+        let mut registre = Registre::charger(&dossier_experts).unwrap_or_default();
+        // Second niveau (E4B + ses experts) : les sujets où il bat le cœur au banc.
+        let chemin2 = cfg.second_niveau();
+        let nom2 = chemin2
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let delegables: Vec<embryon_evolution::Expert> = if path != chemin2 && chemin2.is_file() {
+            let r2 = Registre::charger(&cfg.dossier_experts(&chemin2)).unwrap_or_default();
+            r2.actifs(&nom2)
+                .filter(|e| {
+                    r2.delegations
+                        .get(&e.domaine)
+                        .is_some_and(|d| d.expert == e.id && d.deleguer())
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut second: Option<(embryon_llm::Model<'_>, Vec<(String, LlamaLoraAdapter)>)> = None;
+        // Échanges auxquels le second niveau a répondu, à montrer au cœur ensuite.
+        let mut deleguees: Vec<(String, String)> = Vec::new();
         let mut experts: Vec<(String, LlamaLoraAdapter)> = Vec::new();
         for e in registre.actifs(&nom_modele) {
             if let Some(v) = e.courante() {
@@ -413,10 +438,20 @@ fn run(
                                 let _ = memory.add_experience(&q, &r, &text, sig as i64);
                             }
                             // L'aiguilleur choisit l'expert (ou aucun) pour ce message.
-                            let choix =
-                                aiguilleur.choisir(registre.actifs(&nom_modele), &text, None);
+                            let choix = aiguilleur.choisir(
+                                registre.actifs(&nom_modele).chain(delegables.iter()),
+                                &text,
+                                None,
+                            );
+                            // Sujet où E4B + son expert bat le cœur : délégué (pas pour une image).
+                            let delegue: Option<String> = choix
+                                .as_ref()
+                                .filter(|_| image.is_none())
+                                .filter(|c| delegables.iter().any(|e| e.id == c.expert))
+                                .map(|c| c.expert.clone());
                             let voulu = choix
                                 .as_ref()
+                                .filter(|_| delegue.is_none())
                                 .and_then(|c| experts.iter().position(|(id, _)| *id == c.expert));
                             if voulu != expert_actif {
                                 match voulu {
@@ -429,10 +464,13 @@ fn run(
                                 }
                                 expert_actif = voulu;
                             }
-                            let expert = voulu.map(|i| experts[i].0.clone());
-                            if let Some(id) = &expert {
-                                registre.compter_utilisation(id, &aujourdhui());
-                                let _ = registre.sauver(&cfg.training.adapters_dir);
+                            let expert = match &delegue {
+                                Some(id) => Some(format!("{id} (second niveau E4B)")),
+                                None => voulu.map(|i| experts[i].0.clone()),
+                            };
+                            if let Some(i) = voulu {
+                                registre.compter_utilisation(&experts[i].0, &aujourdhui());
+                                let _ = registre.sauver(&dossier_experts);
                             }
                             let found = souvenirs::recall(cfg, &memory, embedder.as_mut(), &text)?;
                             let extracts = docs::recall(
@@ -459,18 +497,101 @@ fn run(
                                     text: piece.to_owned(),
                                 })
                             };
-                            let (mut answer, mut stats) = match &image {
-                                Some(bytes) => {
-                                    load_vision(&mut vision)?;
-                                    session.ask_with_images(
-                                        vision.as_mut().expect("chargé juste avant"),
-                                        &[ImageInput::Bytes(bytes)],
-                                        &prompt,
-                                        1024,
-                                        on_token,
-                                    )?
+                            if delegue.is_none() && !deleguees.is_empty() {
+                                let mut avant = String::from(
+                                    "[Échanges précédents auxquels ton second niveau (E4B + un \
+                                     expert) a répondu à ta place : considère que c'est toi]\n",
+                                );
+                                for (q, r) in deleguees.drain(..) {
+                                    avant.push_str(&format!("Jérémie : {q}\nEmbryon : {r}\n"));
                                 }
-                                None => session.ask(&prompt, 1024, on_token)?,
+                                prompt = format!("{avant}\n{prompt}");
+                            }
+                            let (mut answer, mut stats) = if let Some(id) = &delegue {
+                                if second.is_none() {
+                                    emit(Event::Progress {
+                                        message: "Chargement de mon second niveau (E4B)…".into(),
+                                    });
+                                    let mut m2 = engine.load(
+                                        &chemin2,
+                                        &LoadOptions {
+                                            n_gpu_layers: cfg.evolution.delegation_ngl,
+                                            moe_on_cpu: false,
+                                        },
+                                    )?;
+                                    let mut a2 = Vec::new();
+                                    for e in &delegables {
+                                        if let Some(v) = e.courante() {
+                                            a2.push((e.id.clone(), m2.load_lora(&v.adaptateur)?));
+                                        }
+                                    }
+                                    second = Some((m2, a2));
+                                }
+                                let (m2, a2) = second.as_mut().expect("chargé ci-dessus");
+                                let mut s2 = m2.chat(
+                                    &SessionOptions {
+                                        n_ctx: 8192,
+                                        ..SessionOptions::default()
+                                    },
+                                    &system_simple,
+                                    1.0,
+                                )?;
+                                if let Some((_, a)) = a2.iter_mut().find(|(i, _)| i == id) {
+                                    s2.set_lora(a, 1.0)?;
+                                }
+                                let mut tours: Vec<embryon_llm::Turn> = memory
+                                    .messages(conversation)?
+                                    .into_iter()
+                                    .rev()
+                                    .take(12)
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .filter(|m| m.role == "user" || m.role == "assistant")
+                                    .map(|m| embryon_llm::Turn {
+                                        role: if m.role == "user" {
+                                            embryon_llm::Role::User
+                                        } else {
+                                            embryon_llm::Role::Assistant
+                                        },
+                                        content: m.content,
+                                    })
+                                    .collect();
+                                // Gemma attend une alternance qui commence par l'utilisateur.
+                                while tours
+                                    .first()
+                                    .is_some_and(|t| t.role != embryon_llm::Role::User)
+                                {
+                                    tours.remove(0);
+                                }
+                                tours.push(embryon_llm::Turn {
+                                    role: embryon_llm::Role::User,
+                                    content: prompt.clone(),
+                                });
+                                let debut = Instant::now();
+                                let a = s2.ask_conversation(&tours, 1024)?;
+                                emit(Event::Token { text: a.clone() });
+                                deleguees.push((text.clone(), a.clone()));
+                                let stats = embryon_llm::GenStats {
+                                    gen_tps: a.split_whitespace().count() as f64
+                                        / debut.elapsed().as_secs_f64().max(0.001),
+                                    ..Default::default()
+                                };
+                                (a, stats)
+                            } else {
+                                match &image {
+                                    Some(bytes) => {
+                                        load_vision(&mut vision)?;
+                                        session.ask_with_images(
+                                            vision.as_mut().expect("chargé juste avant"),
+                                            &[ImageInput::Bytes(bytes)],
+                                            &prompt,
+                                            1024,
+                                            on_token,
+                                        )?
+                                    }
+                                    None => session.ask(&prompt, 1024, on_token)?,
+                                }
                             };
                             // Appels d'outils : exécuter, rendre le résultat, laisser le modèle continuer.
                             let mut etapes = 0;
@@ -709,6 +830,7 @@ fn run(
                     }
                 }
             }
+            drop(second.take());
             drop(model);
             emit(Event::Info {
                 message: "Je profite du calme pour m'entraîner (code, ce que tu m'as appris)… \
@@ -717,7 +839,7 @@ fn run(
             });
             arret.store(false, Ordering::SeqCst);
             let progres = |m: &str| tracing::info!("évolution : {m}");
-            let r = crate::evolution::seance(&crate::evolution::Seance {
+            let r = crate::evolution::seance_nuit(&crate::evolution::Seance {
                 cfg,
                 engine: &engine,
                 memoire: Some(&memory),
@@ -726,6 +848,8 @@ fn run(
                 sans_entrainement: false,
                 exercices: None,
                 banc_code: None,
+                base: None,
+                duree: None,
             });
             let _ = memory.set_meta("evolution_derniere", &aujourdhui());
             match r {
@@ -750,6 +874,7 @@ fn run(
             return Ok(());
         }
         // Carte graphique libérée : le modèle est déchargé pendant les travaux.
+        drop(second.take());
         drop(model);
         emit(Event::Progress {
             message: "Carte graphique libérée pour la création…".into(),

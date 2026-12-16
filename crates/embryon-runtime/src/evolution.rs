@@ -81,6 +81,10 @@ pub struct Seance<'a> {
     /// Remplace le nombre d'exercices et la taille du banc de la configuration.
     pub exercices: Option<usize>,
     pub banc_code: Option<usize>,
+    /// Modèle de base de cette séance (sinon le premier de `Config::evolution_bases`).
+    pub base: Option<PathBuf>,
+    /// Durée maximale (sinon `[evolution] duree_max_min`).
+    pub duree: Option<Duration>,
 }
 
 /// Compte rendu d'une séance.
@@ -165,6 +169,46 @@ impl Generateur for Gen<'_, '_> {
 }
 
 // ------------------------------------------------------------- outils
+
+fn jours_avant(n: i64) -> String {
+    (chrono::Local::now() - chrono::Duration::days(n))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// Séance de la nuit sur tous les niveaux : le cœur s'il sait s'entraîner (60 % du
+/// temps), puis le second niveau E4B (le reste), qui se compare au cœur.
+pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
+    let bases = s.cfg.evolution_bases();
+    let total = s
+        .duree
+        .unwrap_or(Duration::from_secs(s.cfg.evolution.duree_max_min * 60));
+    let debut = Instant::now();
+    let mut tout = Rapport::default();
+    let n = bases.len();
+    for (i, b) in bases.into_iter().enumerate() {
+        if s.arret.load(Ordering::Relaxed) {
+            break;
+        }
+        let reste = total.saturating_sub(debut.elapsed());
+        let part = if i + 1 == n {
+            reste
+        } else {
+            total.mul_f64(0.6).min(reste)
+        };
+        let r = seance(&Seance {
+            base: Some(b),
+            duree: Some(part),
+            ..*s
+        })?;
+        tout.lignes.extend(r.lignes);
+        if !tout.resume.is_empty() {
+            tout.resume.push(' ');
+        }
+        tout.resume.push_str(&r.resume);
+    }
+    Ok(tout)
+}
 
 fn dossier_experts(cfg: &Config) -> PathBuf {
     cfg.training.adapters_dir.clone()
@@ -608,6 +652,9 @@ pub fn comparer_coeurs(
     let choix = sc::decider(&a, &b);
     let temoin = cfg.models_dir.join(embryon_core::config::COEUR_CHOISI);
     let texte = match &choix {
+        Choix::Decensuree(r) if !cfg.evolution.sans_censure => format!(
+            "{r} (mesure seulement : [evolution] sans_censure = false, le cœur reste la version normale)"
+        ),
         Choix::Decensuree(r) => {
             std::fs::write(&temoin, format!("{}\n", nom_fichier(&candidat)))?;
             r.clone()
@@ -671,11 +718,19 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     let cfg = s.cfg;
     let ev = &cfg.evolution;
     let debut = Instant::now();
-    let limite = Duration::from_secs(ev.duree_max_min * 60);
+    let limite = s
+        .duree
+        .unwrap_or(Duration::from_secs(ev.duree_max_min * 60));
     let temps_restant = || limite.saturating_sub(debut.elapsed());
-    let dossier = dossier_experts(cfg);
+    let base = s
+        .base
+        .clone()
+        .unwrap_or_else(|| cfg.evolution_bases().remove(0));
+    // Exemples vérifiés et rappels : communs aux deux niveaux ; registre, adaptateurs et
+    // rapports : propres à chaque niveau.
+    let racine = dossier_experts(cfg);
+    let dossier = cfg.dossier_experts(&base);
     std::fs::create_dir_all(&dossier)?;
-    let base = cfg.evolution_base();
     if !base.is_file() {
         bail!(
             "modèle de base des experts introuvable : {}\n→ lance INSTALLER.cmd",
@@ -808,13 +863,13 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 expert: None,
                 n_ctx,
             };
-            rappels_tous = rappels(&dossier, &base, &mut gen, s.progres)?;
+            rappels_tous = rappels(&racine, &base, &mut gen, s.progres)?;
         }
 
         // Les exercices de la séance sont partagés entre les langages.
         let par_langage = s.exercices.unwrap_or(ev.exercices) / langages.len().max(1);
         for &l in &langages {
-            let fichier_code = fichier_exemples(&dossier, l);
+            let fichier_code = fichier_exemples(&racine, l);
             let deja: HashSet<String> = lire_exemples(&fichier_code)?
                 .into_iter()
                 .map(|e| e.origine)
@@ -1033,7 +1088,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             }
             (b, a)
         });
-    let tous = exemples_par_domaine(&dossier, s.memoire)?;
+    let tous = exemples_par_domaine(&racine, s.memoire)?;
     let seuils = Seuils {
         creation: ev.seuil_creation,
         affinage: ev.seuil_affinage,
@@ -1317,6 +1372,117 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             }
         }
         registre.sauver(&dossier)?;
+    }
+
+    // Second niveau : comparer chaque expert d'E4B au cœur, au même banc.
+    let coeur = cfg.model_path(&cfg.core.file);
+    if base == cfg.second_niveau()
+        && base != coeur
+        && coeur.is_file()
+        && !s.arret.load(Ordering::Relaxed)
+    {
+        let a_mesurer: Vec<(String, String, PathBuf)> = registre
+            .actifs(&nom_base)
+            .filter(|e| {
+                registre.delegations.get(&e.domaine).is_none_or(|d| {
+                    d.date.as_str() < e.courante().map(|v| v.date.as_str()).unwrap_or("")
+                        || d.date.as_str() < jours_avant(7).as_str()
+                })
+            })
+            .filter_map(|e| {
+                Some((
+                    e.id.clone(),
+                    e.domaine.clone(),
+                    e.courante()?.adaptateur.clone(),
+                ))
+            })
+            .collect();
+        for (id, domaine, adaptateur) in a_mesurer {
+            if s.arret.load(Ordering::Relaxed) || temps_restant() < Duration::from_secs(20 * 60) {
+                break;
+            }
+            let banc_perso: Vec<Exemple> = if Langage::du_domaine(&domaine).is_some() {
+                Vec::new()
+            } else {
+                tous.get(&domaine)
+                    .map(|v| v.iter().filter(|e| au_banc(e)).cloned().collect())
+                    .unwrap_or_default()
+            };
+            let juge = Juge {
+                domaine: &domaine,
+                banc_code: &banc_code,
+                banc_perso: &banc_perso,
+                rappels_banc: &rappels_banc,
+            };
+            let r: Result<(Mesure, Mesure)> = (|| {
+                let m2 = {
+                    let mut model = charger(&base)?;
+                    let mut a = model.load_lora(&adaptateur)?;
+                    let mut g = Gen {
+                        model: &model,
+                        expert: Some(&mut a),
+                        n_ctx,
+                    };
+                    mesurer(&mut g, &juge, &python, s.progres, "second niveau")?
+                };
+                let m1 = {
+                    let model = s.engine.load(
+                        &coeur,
+                        &LoadOptions {
+                            n_gpu_layers: cfg.core.n_gpu_layers,
+                            moe_on_cpu: cfg.core.moe_on_cpu,
+                        },
+                    )?;
+                    let mut model = model;
+                    // Le cœur avec son propre expert du domaine, s'il en a un.
+                    let reg1 = Registre::charger(&racine).unwrap_or_default();
+                    let mut a1 = match reg1
+                        .actifs(&nom_fichier(&coeur))
+                        .find(|e| e.domaine == domaine)
+                        .and_then(|e| e.courante())
+                    {
+                        Some(v) if v.adaptateur.is_file() => Some(model.load_lora(&v.adaptateur)?),
+                        _ => None,
+                    };
+                    let mut g = Gen {
+                        model: &model,
+                        expert: a1.as_mut(),
+                        n_ctx,
+                    };
+                    mesurer(&mut g, &juge, &python, s.progres, "cœur")?
+                };
+                Ok((m1, m2))
+            })();
+            match r {
+                Ok((m1, m2)) => {
+                    let d = embryon_evolution::registre::Delegation {
+                        expert: id.clone(),
+                        score_second: m2.score,
+                        score_coeur: m1.score,
+                        n: m2.n,
+                        date: aujourdhui(),
+                    };
+                    rapport.noter(format!(
+                        "Second niveau {domaine} : E4B + {id} {:.3} contre cœur {:.3} → {}",
+                        d.score_second,
+                        d.score_coeur,
+                        if d.deleguer() {
+                            "DÉLÉGUÉ à E4B"
+                        } else {
+                            "le cœur garde la main"
+                        }
+                    ));
+                    registre.noter(format!(
+                        "délégation {domaine} : {:.3} contre {:.3} ({})",
+                        d.score_second,
+                        d.score_coeur,
+                        if d.deleguer() { "E4B" } else { "cœur" }
+                    ));
+                    registre.delegations.insert(domaine.clone(), d);
+                }
+                Err(e) => rapport.noter(format!("Comparaison au cœur ({domaine}) : {e:#}")),
+            }
+        }
     }
 
     registre.sauver(&dossier)?;

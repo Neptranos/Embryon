@@ -88,9 +88,39 @@ impl Expert {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Registre {
     pub experts: Vec<Expert>,
+    /// Second niveau (E4B + ses experts) : par domaine, la dernière comparaison avec le
+    /// cœur au même banc. Seulement dans le registre du second niveau.
+    #[serde(default)]
+    pub delegations: std::collections::BTreeMap<String, Delegation>,
     /// Journal des décisions (« 2026-12-17 03:10 code-python v3 gardé : 0.52 → 0.56 »).
     #[serde(default)]
     pub journal: Vec<String>,
+}
+
+/// Comparaison, sur un domaine, du second niveau (E4B + son expert) et du cœur (avec
+/// son propre expert s'il en a un), au même banc.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Delegation {
+    /// Expert du second niveau.
+    pub expert: String,
+    /// Score d'E4B + expert.
+    pub score_second: f64,
+    /// Score du cœur (+ son expert du domaine s'il en a un).
+    pub score_coeur: f64,
+    /// Exercices ou exemples du banc.
+    pub n: usize,
+    pub date: String,
+}
+
+impl Delegation {
+    /// Marge exigée pour déléguer : le second niveau doit battre le cœur d'au moins 2
+    /// points (le cœur reste le choix par défaut, il voit tout le contexte et les outils).
+    pub const MARGE: f64 = 0.02;
+
+    /// Le second niveau gagne-t-il ?
+    pub fn deleguer(&self) -> bool {
+        self.n > 0 && self.score_second >= self.score_coeur + Self::MARGE
+    }
 }
 
 /// Nombre maximal de lignes gardées dans le journal du registre.
@@ -298,5 +328,27 @@ mod tests {
         let relu = Registre::charger(&d).unwrap();
         assert_eq!(relu, r);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delegation_avec_marge() {
+        let d = |a: f64, b: f64, n: usize| Delegation {
+            expert: "code-python".into(),
+            score_second: a,
+            score_coeur: b,
+            n,
+            date: "2026-12-16".into(),
+        };
+        assert!(d(0.62, 0.58, 40).deleguer());
+        assert!(!d(0.59, 0.58, 40).deleguer());
+        assert!(!d(0.9, 0.1, 0).deleguer());
+        let mut r = Registre::default();
+        r.delegations.insert("code-python".into(), d(0.7, 0.5, 10));
+        let j = serde_json::to_string(&r).unwrap();
+        let r2: Registre = serde_json::from_str(&j).unwrap();
+        assert!(r2.delegations["code-python"].deleguer());
+        // Ancien registre sans délégations : lu quand même.
+        let vieux: Registre = serde_json::from_str(r#"{"experts": []}"#).unwrap();
+        assert!(vieux.delegations.is_empty());
     }
 }

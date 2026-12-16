@@ -202,7 +202,7 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 | **Se documenter sur des sources libres** (audit) : pendant la veille et les tâches, les pages lues sur des sources libres (Wikipédia et projets Wikimedia, MDN, docs Python et Rust, arXiv, Gutenberg, Read the Docs, OpenStreetMap) sont rangées en entier dans la base de savoir, avec adresse et licence | fait, testé (reconnaissance des sources) |
 | **Générer une application** (`projets.rs`, audit) : outils `ecrire_projet` (plusieurs fichiers, dans `projets/<nom>` seulement, chemins contrôlés) et `tester_projet` (Python à plat avec imports entre fichiers, Rust `main.rs` + modules compilé en WebAssembly, ou langage appris) ; elle corrige jusqu'à ce que ses tests passent | fait, testé (écriture, Rust multi-fichiers ; Python multi-fichiers en CI Windows) |
 | Charte : ajout de « curieuse », « autonome », « juste » (demandes du 1er message) | fait |
-| **Sans censure** (décision de Jérémie du 2026-12-16) : `scripts/windows/sans-censure.ps1` télécharge une version décensurée du cœur (Heretic de llmfan46 puis Huihui abliterated, quantifiées i1-Q3_K_M par mradermacher, même taille que l'originale ; le projecteur d'images de l'original reste valable) ; `embryon sans-censure --candidat X` compare au même banc (code pass@1, refus sur 12 demandes légales délicates) ; décensurée gardée si elle perd ≤ 3 points en code et ne refuse pas plus (témoin `modeles/coeur-choisi.txt`, appliqué au démarrage sauf cœur choisi à la main) ; sinon originale. Charte : « franc-parler, sans censure » dans tous les cas ; identité « tu es Embryon, Gemma 4 n'est que ton modèle de base » | fait, testé (règle, refus) ; comparaison réelle : job GPU |
+| **Sans censure : en pause** (Jérémie, 2026-12-16 au soir : « on garde la version normale avec la censure standard pour le moment ») : rien n'est téléchargé ni changé d'office ; le cœur reste Gemma 4 normal, charte sans « franc-parler ». Reste disponible à la main : `scripts/windows/sans-censure.ps1` puis `embryon sans-censure --candidat X` mesure les deux (code, refus) ; le cœur décensuré n'est adopté que si `[evolution] sans_censure = true` (faux par défaut). Retiré du job GPU | outil manuel, désactivé |
 | Commandes : `embryon langage [--installer recette.toml] [--essayer id] [--executer id fichier]` | fait |
 | Commandes : `embryon evoluer [--coffre] [--exercices N] [--banc N] [--sans-entrainement] [--essai]`, `embryon experts [--retirer X] [--revenir X] [--journal]` ; rapports dans `experts/rapports/` | fait |
 | Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
@@ -212,7 +212,18 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 sinon le réflexe E4B. Le job GPU lance d'abord `lora-test` sur le cœur (`--ctx 256 --rank 8`) ; s'il
 réussit, il écrit le témoin `experts/coeur-entrainable.txt` et `Config::evolution_base` choisit le cœur
 (les experts servent alors dans chaque discussion). Sinon : E4B (puis E2B s'il manque). `[evolution] base`
-force un autre choix. À faire si E4B : déléguer à E4B + expert les messages où il bat le cœur au banc.
+force un autre choix.
+
+**Second niveau (décidé par Jérémie le 2026-12-16 : il existe dans tous les cas)** : Gemma 4 E4B a ses
+propres experts, dans un registre à part (`experts/second-niveau/`), entraînés chaque nuit à partir des
+mêmes exemples vérifiés (`Config::evolution_bases` : cœur s'il est entraînable, 60 % du temps, puis E4B).
+Après sa séance, le second niveau mesure chacun de ses experts contre le cœur (avec l'expert du cœur
+pour ce sujet s'il en a un) au même banc, et l'écrit dans `registre.delegations` (re-mesuré à chaque
+nouvelle version ou tous les 7 jours). Dans la discussion, l'aiguilleur choisit parmi les experts du cœur
+et ceux d'E4B qui le battent d'au moins 2 points : pour ces sujets, E4B + expert répond à la place du
+cœur (12 derniers messages de la conversation, charte sans outils ; pas pour une image), et l'échange est
+montré au cœur au message suivant. E4B tourne sur le processeur par défaut (`[evolution] delegation_ngl
+= 0`, la carte est prise par le cœur). Sous la réponse : « expert (second niveau E4B) ».
 
 **Prochaine étape exacte (phase 5)** :
 1. CI : vérifier `rust-linux` (1138 exercices), `perception-windows` (exercices dans le bac à sable),
