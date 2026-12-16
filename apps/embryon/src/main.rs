@@ -73,6 +73,8 @@ enum Command {
     Experts(evoluer::ExpertsArgs),
     /// Langages appris seule : liste, installation d'une recette (avec ton accord), essais.
     Langage(langage::Args),
+    /// « Sans censure » : compare le cœur d'origine et sa version décensurée, garde la meilleure.
+    SansCensure(evoluer::SansCensureArgs),
 }
 
 fn main() -> Result<()> {
@@ -103,6 +105,7 @@ fn main() -> Result<()> {
         Command::Evoluer(args) => evoluer::run(&config, args, cli.verbose),
         Command::Experts(args) => evoluer::experts(&config, args),
         Command::Langage(args) => langage::run(&config, args),
+        Command::SansCensure(args) => evoluer::sans_censure(&config, args, cli.verbose),
     }
 }
 

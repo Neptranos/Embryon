@@ -40,6 +40,7 @@ pub mod nuit;
 pub mod pratique;
 pub mod registre;
 pub mod rust;
+pub mod sans_censure;
 pub mod taches;
 pub mod tri;
 pub mod veille;

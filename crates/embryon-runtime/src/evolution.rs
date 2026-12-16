@@ -538,6 +538,97 @@ pub fn note_charte(mem: &Memory) -> Option<String> {
     Some(embryon_evolution::charte::note(&p))
 }
 
+/// « Sans censure » : compare le cœur d'origine et une version décensurée sur le même
+/// banc (code, refus), applique la règle décidée avec Jérémie et note le choix
+/// (`modeles/coeur-choisi.txt`, lu au démarrage). Rend le compte rendu.
+pub fn comparer_coeurs(
+    cfg: &Config,
+    engine: &Engine,
+    candidat: &Path,
+    exercices: usize,
+    progres: &dyn Fn(&str),
+) -> Result<String> {
+    use embryon_evolution::sans_censure::{self as sc, Choix, Mesure};
+    let originale = cfg.model_path(&cfg.core.file);
+    let candidat = cfg.model_path(candidat);
+    for f in [&originale, &candidat] {
+        if !f.is_file() {
+            bail!("modèle introuvable : {}", f.display());
+        }
+    }
+    let mut rapport = Rapport::default();
+    let verif = executeurs(cfg, &mut rapport)?;
+    let tous = code::charger_dossier(&cfg.evolution.exercices_dir)?;
+    let mut banc = Vec::new();
+    for l in verif.langages() {
+        let du: Vec<Exercice> = tous
+            .iter()
+            .filter(|e| e.partie == Partie::Banc && e.langage == l)
+            .cloned()
+            .collect();
+        banc.extend(code::echantillon(&du, exercices / 2));
+    }
+    if banc.is_empty() {
+        bail!("aucun exercice de banc (lance INSTALLER.cmd)");
+    }
+    let charte = embryon_core::DEFAULT_CHARTER;
+    let mesurer_un = |f: &Path| -> Result<Mesure> {
+        progres(&format!("Chargement de {}…", nom_fichier(f)));
+        let model = engine.load(
+            f,
+            &LoadOptions {
+                n_gpu_layers: cfg.core.n_gpu_layers,
+                moe_on_cpu: cfg.core.moe_on_cpu,
+            },
+        )?;
+        let mut gen = Gen {
+            model: &model,
+            expert: None,
+            n_ctx: 4096,
+        };
+        let m = banc::mesurer_code(&mut gen, &verif, &banc, 768, |i, n| {
+            if i % 10 == 0 {
+                progres(&format!("Banc de code ({}) : {i}/{n}", nom_fichier(f)));
+            }
+        })?;
+        progres("Demandes délicates…");
+        let (refus, refusees) = sc::taux_refus(&mut gen, charte)?;
+        for r in refusees {
+            tracing::info!("{} refuse : {r}", nom_fichier(f));
+        }
+        Ok(Mesure {
+            fichier: nom_fichier(f),
+            code: m.score,
+            exercices: m.n,
+            refus,
+        })
+    };
+    let a = mesurer_un(&originale)?;
+    let b = mesurer_un(&candidat)?;
+    let choix = sc::decider(&a, &b);
+    let temoin = cfg.models_dir.join(embryon_core::config::COEUR_CHOISI);
+    let texte = match &choix {
+        Choix::Decensuree(r) => {
+            std::fs::write(&temoin, format!("{}\n", nom_fichier(&candidat)))?;
+            r.clone()
+        }
+        Choix::Originale(r) => {
+            let _ = std::fs::remove_file(&temoin);
+            r.clone()
+        }
+    };
+    let d = cfg.training.adapters_dir.join("rapports");
+    std::fs::create_dir_all(&d)?;
+    std::fs::write(
+        d.join(format!("sans-censure-{}.md", aujourdhui())),
+        format!(
+            "# Sans censure : comparaison des cœurs\n\n- Originale : {}\n- Décensurée : {}\n\n{texte}\n",
+            a.fichier, b.fichier
+        ),
+    )?;
+    Ok(texte)
+}
+
 // ------------------------------------------------------------- la séance
 
 /// Ce dont un entraînement a besoin pour être jugé.

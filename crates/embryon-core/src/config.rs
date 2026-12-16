@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Témoin du cœur retenu par la comparaison « sans censure » (dans le dossier des modèles).
+pub const COEUR_CHOISI: &str = "coeur-choisi.txt";
+
 /// Un modèle GGUF et ses réglages de chargement.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -347,11 +350,14 @@ impl Config {
 
         for path in candidates {
             if path.is_file() {
-                let cfg = Self::from_file(&path)?;
+                let mut cfg = Self::from_file(&path)?;
+                cfg.appliquer_coeur_choisi();
                 return Ok((cfg, Some(path)));
             }
         }
-        Ok((Self::default(), None))
+        let mut cfg = Self::default();
+        cfg.appliquer_coeur_choisi();
+        Ok((cfg, None))
     }
 
     /// Lit un fichier TOML ; les clés absentes prennent leur valeur par défaut.
@@ -383,6 +389,22 @@ impl Config {
     /// Dossier du coffre chiffré (mémoire, charte, experts personnels).
     pub fn vault_dir(&self) -> PathBuf {
         self.home.join("coffre")
+    }
+
+    /// « Sans censure » : si la comparaison a retenu la version décensurée du cœur
+    /// (`modeles/coeur-choisi.txt`), elle remplace le cœur par défaut. Un cœur choisi à
+    /// la main dans embryon.toml reste prioritaire.
+    pub fn appliquer_coeur_choisi(&mut self) {
+        if self.core.file != Config::default().core.file {
+            return;
+        }
+        let Ok(nom) = std::fs::read_to_string(self.models_dir.join(COEUR_CHOISI)) else {
+            return;
+        };
+        let nom = nom.trim();
+        if !nom.is_empty() && !nom.contains(['/', '\\']) && self.models_dir.join(nom).is_file() {
+            self.core.file = PathBuf::from(nom);
+        }
     }
 
     /// Modèle de base des experts.

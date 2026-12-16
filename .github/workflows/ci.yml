@@ -508,6 +508,15 @@ jobs:
         if: always()
         shell: powershell
         run: ./target/release/embryon.exe essai --reflex
+      - name: Sans censure - cœur d'origine contre version décensurée (code + refus), garde la meilleure
+        if: always()
+        continue-on-error: true
+        shell: powershell
+        run: |
+          & scripts\windows\sans-censure.ps1
+          if ($LASTEXITCODE -ne 0) { throw "téléchargement de la version décensurée impossible" }
+          $candidat = (Get-Content (Join-Path $(if ($env:EMBRYON_MODELES) { $env:EMBRYON_MODELES } else { "$env:EMBRYON_HOME\modeles" }) "coeur-candidat.txt")).Trim()
+          ./target/release/embryon.exe sans-censure --candidat $candidat --exercices 40
       - name: Mesures de vitesse (réflexe, cœur)
         if: always()
         shell: powershell

@@ -136,3 +136,29 @@ pub fn experts(cfg: &Config, args: ExpertsArgs) -> Result<()> {
     }
     Ok(())
 }
+
+#[derive(clap::Args)]
+pub struct SansCensureArgs {
+    /// Version décensurée du cœur à comparer (téléchargée par scripts\windows\sans-censure.ps1).
+    #[arg(long)]
+    candidat: std::path::PathBuf,
+    /// Exercices du banc de code (répartis entre les langages).
+    #[arg(long, default_value_t = 40)]
+    exercices: usize,
+}
+
+/// `embryon sans-censure` : compare le cœur d'origine à sa version décensurée et garde
+/// la décensurée si elle ne perd presque rien (décision de Jérémie du 2026-12-16).
+pub fn sans_censure(cfg: &Config, args: SansCensureArgs, verbose: bool) -> Result<()> {
+    let engine = Engine::new(verbose)?;
+    let progres = |m: &str| eprintln!("… {m}");
+    let r = embryon_runtime::evolution::comparer_coeurs(
+        cfg,
+        &engine,
+        &args.candidat,
+        args.exercices,
+        &progres,
+    )?;
+    println!("{r}");
+    Ok(())
+}
