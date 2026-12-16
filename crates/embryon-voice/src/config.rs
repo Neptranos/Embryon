@@ -1,0 +1,292 @@
+//! Réglages de la voix (section `[voix]` du fichier `embryon.toml`) et
+//! emplacement / téléchargement des modèles vocaux.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Réglages de la voix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Dossier des modèles vocaux (par défaut : `<modèles>/voix`).
+    pub models_dir: PathBuf,
+    /// Phrase de réveil.
+    pub wake_phrase: String,
+    /// Similarité phonétique minimale (0 à 1) pour accepter la phrase de réveil.
+    pub wake_threshold: f32,
+    /// Voix de synthèse (Supertonic 3 : 0-4 voix féminines F1-F5, 5-9 masculines M1-M5).
+    /// Par défaut F5 : douce, calme, posée.
+    pub voice: i32,
+    /// Vitesse de parole (1 = normale ; un peu moins pour une voix plus calme).
+    pub speed: f32,
+    /// Étapes de synthèse (plus = meilleure qualité, plus lent).
+    pub tts_steps: i32,
+    /// Fils de calcul pour la reconnaissance et la synthèse.
+    pub threads: i32,
+    /// Score minimal (similarité cosinus) pour reconnaître la voix de l'utilisateur.
+    pub speaker_threshold: f32,
+    /// Secondes sans parole avant de se rendormir.
+    pub idle_timeout_s: f32,
+    /// Couper la parole d'Embryon quand l'utilisateur parle (« barge-in »).
+    pub barge_in: bool,
+    /// Score d'empreinte suffisant pour une interruption (voix mêlées : plus bas).
+    pub barge_in_threshold: f32,
+    /// Durée de parole (secondes) nécessaire pour décider d'une interruption.
+    pub barge_in_s: f32,
+    /// Sensibilité de la détection de parole (0 à 1 ; plus haut = moins sensible).
+    pub vad_threshold: f32,
+    /// Micro à utiliser (début du nom) ; sinon le micro par défaut de Windows.
+    pub input_device: Option<String>,
+    /// Sortie audio à utiliser (début du nom) ; sinon la sortie par défaut.
+    pub output_device: Option<String>,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        let models = std::env::var_os("EMBRYON_MODELES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| embryon_core::config::default_home().join("modeles"));
+        Self {
+            models_dir: models.join("voix"),
+            wake_phrase: "Réveille-toi Embryon".into(),
+            wake_threshold: 0.75,
+            voice: 4,
+            speed: 0.95,
+            tts_steps: 8,
+            threads: 4,
+            speaker_threshold: 0.5,
+            idle_timeout_s: 60.0,
+            barge_in: true,
+            barge_in_threshold: 0.4,
+            barge_in_s: 0.5,
+            vad_threshold: 0.5,
+            input_device: None,
+            output_device: None,
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// Lit la section `[voix]` d'un fichier TOML (valeurs par défaut si absent).
+    pub fn from_file(path: Option<&Path>) -> Result<Self> {
+        let Some(path) = path.filter(|p| p.is_file()) else {
+            return Ok(Self::default());
+        };
+        let text = std::fs::read_to_string(path)?;
+        Self::from_toml(&text).with_context(|| format!("section [voix] de {}", path.display()))
+    }
+
+    /// Analyse la section `[voix]` d'un texte TOML.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            voix: Option<VoiceConfig>,
+        }
+        let f: File = toml_lite(text)?;
+        Ok(f.voix.unwrap_or_default())
+    }
+
+    /// Chemins des modèles.
+    pub fn paths(&self) -> ModelPaths {
+        ModelPaths::new(&self.models_dir)
+    }
+}
+
+fn toml_lite<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    Ok(toml::from_str(text)?)
+}
+
+/// Un modèle vocal à télécharger.
+#[derive(Debug, Clone, Copy)]
+pub struct Download {
+    /// Nom affiché.
+    pub label: &'static str,
+    /// Adresse (versions publiées de sherpa-onnx sur GitHub).
+    pub url: &'static str,
+    /// Fichier ou dossier attendu dans le dossier des modèles vocaux.
+    pub target: &'static str,
+    /// Taille approximative (Mo), pour information.
+    pub size_mb: u32,
+}
+
+/// Dossier de Parakeet TDT 0.6B v3 (reconnaissance vocale, 25 langues européennes dont le français).
+pub const STT_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+/// Dossier de Supertonic 3 (synthèse vocale, 31 langues dont le français ; licence MIT).
+pub const TTS_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+/// Détecteur de parole Silero VAD.
+pub const VAD_FILE: &str = "silero_vad.onnx";
+/// Empreinte vocale (WeSpeaker ResNet34, VoxCeleb ; indépendant de la langue).
+pub const SPEAKER_FILE: &str = "wespeaker_en_voxceleb_resnet34_LM.onnx";
+
+/// Modèles vocaux nécessaires (≈ 800 Mo au total).
+pub const DOWNLOADS: &[Download] = &[
+    Download {
+        label: "détection de parole (Silero VAD)",
+        url: concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download",
+            "/asr-models/silero_vad.onnx"
+        ),
+        target: VAD_FILE,
+        size_mb: 1,
+    },
+    Download {
+        label: "empreinte vocale (WeSpeaker ResNet34)",
+        url: concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download",
+            "/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
+        ),
+        target: SPEAKER_FILE,
+        size_mb: 27,
+    },
+    Download {
+        label: "voix d'Embryon (Supertonic 3)",
+        url: concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download",
+            "/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
+        ),
+        target: TTS_DIR,
+        size_mb: 129,
+    },
+    Download {
+        label: "reconnaissance vocale (Parakeet TDT 0.6B v3)",
+        url: concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download",
+            "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
+        ),
+        target: STT_DIR,
+        size_mb: 460,
+    },
+];
+
+/// Chemins complets des modèles vocaux.
+#[derive(Debug, Clone)]
+pub struct ModelPaths {
+    pub dir: PathBuf,
+}
+
+impl ModelPaths {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+    pub fn vad(&self) -> PathBuf {
+        self.dir.join(VAD_FILE)
+    }
+    pub fn speaker(&self) -> PathBuf {
+        self.dir.join(SPEAKER_FILE)
+    }
+    pub fn stt(&self, file: &str) -> PathBuf {
+        self.dir.join(STT_DIR).join(file)
+    }
+    pub fn tts(&self, file: &str) -> PathBuf {
+        self.dir.join(TTS_DIR).join(file)
+    }
+
+    /// Modèles absents.
+    pub fn missing(&self) -> Vec<&'static Download> {
+        DOWNLOADS
+            .iter()
+            .filter(|d| !self.dir.join(d.target).exists())
+            .collect()
+    }
+
+    /// Télécharge les modèles absents avec `curl` et `tar` (inclus dans Windows 10 et 11).
+    pub fn download_missing(&self, log: &dyn Fn(&str)) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)
+            .with_context(|| format!("création de {}", self.dir.display()))?;
+        for d in self.missing() {
+            log(&format!(
+                "Téléchargement : {} (~{} Mo)…",
+                d.label, d.size_mb
+            ));
+            let file = d.url.rsplit('/').next().unwrap_or(d.target);
+            let dest = self.dir.join(format!("{file}.part"));
+            run(Command::new(system_tool("curl"))
+                .args([
+                    "-L",
+                    "--fail",
+                    "--retry",
+                    "4",
+                    "--retry-delay",
+                    "3",
+                    "-sS",
+                    "-o",
+                ])
+                .arg(&dest)
+                .arg(d.url))
+            .with_context(|| format!("téléchargement de {}", d.url))?;
+            if file.ends_with(".tar.bz2") {
+                run(Command::new("tar")
+                    .arg("-xjf")
+                    .arg(&dest)
+                    .arg("-C")
+                    .arg(&self.dir))
+                .with_context(|| format!("décompression de {file}"))?;
+                std::fs::remove_file(&dest).ok();
+            } else {
+                std::fs::rename(&dest, self.dir.join(d.target))?;
+            }
+            if !self.dir.join(d.target).exists() {
+                bail!("{} introuvable après téléchargement", d.target);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sous Windows, les `curl.exe` et `tar.exe` du système (System32) : un autre
+/// `tar` dans le PATH (celui de Git, par exemple) ne sait pas toujours lire le bzip2.
+fn system_tool(name: &str) -> PathBuf {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let p = PathBuf::from(root)
+            .join("System32")
+            .join(format!("{name}.exe"));
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from(name)
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
+    let st = cmd
+        .status()
+        .with_context(|| format!("lancement de {cmd:?}"))?;
+    if !st.success() {
+        bail!("{cmd:?} a échoué ({st})");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_voix() {
+        let c =
+            VoiceConfig::from_toml("[core]\nn_ctx = 4\n[voix]\nvoice = 0\nspeed = 1.1\n").unwrap();
+        assert_eq!(c.voice, 0);
+        assert_eq!(c.speed, 1.1);
+        assert_eq!(c.wake_phrase, "Réveille-toi Embryon");
+        let d = VoiceConfig::from_toml("[core]\nn_ctx = 4\n").unwrap();
+        assert_eq!(d, VoiceConfig::default());
+    }
+
+    #[test]
+    fn adresses_coherentes() {
+        for d in DOWNLOADS {
+            assert!(d
+                .url
+                .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
+            let file = d.url.rsplit('/').next().unwrap();
+            assert!(file.starts_with(d.target), "{file} / {}", d.target);
+        }
+    }
+}

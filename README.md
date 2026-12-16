@@ -15,6 +15,8 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
 3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
 4. Double-clic sur **`EMBRYON.cmd`** : ouvre la fenêtre de discussion (coffre, souvenirs, images).
 5. Facultatif, **`RUNNER-GPU.cmd`** : ton PC exécute alors tout seul les tests GPU envoyés par GitHub à chaque modification.
+6. Double-clic sur **`VOIX.cmd`** : conversation vocale (« Réveille-toi Embryon »). La première fois, il télécharge
+   les modèles vocaux (~620 Mo) et te fait lire 5 phrases pour reconnaître ta voix.
 
 Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
 

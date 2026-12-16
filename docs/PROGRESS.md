@@ -46,7 +46,37 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, **réussi en CI** (2026-12-15 : mémoire 4/5, souvenirs retenus puis rappelés ; E2B processeur 11 tokens/s) |
 | Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
 
-## Phase 3 — Voix
+## Prochaine étape exacte
+
+1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
+   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
+2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
+3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
+   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
+   vérifie seulement que les outils se compilent et démarrent.
+4. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
+
+## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
+
+Développée en parallèle des phases 1-2, dans sa propre bibliothèque `crates/embryon-voice` et son
+programme `apps/embryon-voix` (double-clic : `VOIX.cmd`). Tout hors ligne, sur le processeur :
+le GPU reste au cœur Gemma 4.
+
+| Élément | État |
+|---|---|
+| Moteur : sherpa-onnx 2.0.4 (ONNX Runtime), en DLL (voir « Choix ») | fait |
+| Écoute : Silero VAD + Parakeet TDT 0.6B v3 (25 langues dont le français, ponctuation) | fait, testé : 0 % d'erreur sur les phrases test, ~0,1 s de calcul par seconde de parole |
+| Voix : Supertonic 3 (MIT), voix féminine douce **F5** par défaut, phrase par phrase pendant que le modèle écrit | fait, ~0,3 s de calcul par seconde de parole |
+| Réveil « Réveille-toi Embryon » : reconnu dans la transcription (comparaison phonétique tolérante), demande dans la même phrase acceptée | fait, testé |
+| Mise en veille (« dors », « mets-toi en veille », « au revoir »…) et après 60 s d'inactivité | fait, testé |
+| Empreinte vocale : WeSpeaker ResNet34, 5 phrases à lire, stockée chiffrée dans le coffre (`meta` `empreinte_vocale`) ; voix étrangères ignorées et non transcrites | fait ; test : utilisateur 0,80, autre voix 0,15, seuil 0,5 |
+| Annulation d'écho : WebRTC AEC3 en Rust pur (`sonora`), référence = ce que joue le haut-parleur | fait ; test : −33 à −45 dB |
+| Interruption (barge-in) : fenêtre de 1,5 s jugée toutes les 0,25 s par l'empreinte, seuil 0,4 | fait ; test voix mêlées (écho à −10 dB) : 1,7 à 2,4 s |
+| Conversation duplex avec l'agent (`embryon-voix converser`, mémoire et charte comprises) | fait, non testé avec micro réel |
+| `embryon-voix auto-test` : scénario complet sans micro (voix de synthèse) | fait ; job CI `voix-windows` |
+| Déverrouillage : **décidé par Jérémie (2026-12-15) : mot de passe au démarrage, puis la voix** (déjà le fonctionnement de `converser`) | fait |
+
+### Variante par llama.cpp (Qwen3-ASR, `embryon ecoute`), apportée par le fil des phases 1-2
 
 Constat clé (2026-12-15) : le llama.cpp embarqué par `llama-cpp-2` 0.1.161 sait **entendre** (Qwen3-ASR,
 Gemma 4 E2B/E4B audio) et **parler** (Qwen3-TTS, Pocket TTS : API expérimentale `mtmd_gen_audio_*` /
@@ -60,20 +90,20 @@ exécutable entrent en conflit.
 | Micro (cpal/WASAPI), rééchantillonnage, détection de parole par l'énergie (`crates/embryon-voice`) | fait, testé (signaux synthétiques) |
 | Phrase d'éveil « Réveille-toi Embryon » : transcription + ressemblance sans accents (`wake.rs`) | fait, testé |
 | `embryon ecoute [fichier] [--toujours] [--attendre-eveil]` ; `data/essai/eveil.wav` (espeak-ng) | fait |
-| Voix de synthèse (Qwen3-TTS 0.6B/1.7B en français, ou Pocket TTS français) | à faire |
-| Voix dans l'agent et la fenêtre (micro ↔ réponse parlée) | à faire |
-| Verrou par empreinte vocale | à faire |
 
-## Prochaine étape exacte
+Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix complète ; Qwen3-ASR
+(GPU, même ggml que le cœur) reste une alternative à comparer sur le PC de Jérémie. Les modules légers
+`vad`, `wake`, `resample`, `micro` de cette variante vivent dans `crates/embryon-voice` (sans moteurs).
 
-1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
-   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
-2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
-3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
-   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
-   vérifie seulement que les outils se compilent et démarrent.
-4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
-   `asr.rs`, `ecoute.rs` ici.
+**Prochaine étape exacte (voix)** :
+1. ~~Vérifier le job CI `voix-windows` après la fusion de Ninja/AVX2~~ : fait, toute la CI de la PR #2 est verte
+   (bd1f4f6, 2026-12-15) et la PR est fusionnable.
+2. Sur le PC de Jérémie : `VOIX.cmd` (modèles, empreinte, conversation) ; régler `speaker_threshold`,
+   `barge_in_threshold` et le délai d'interruption avec son vrai micro.
+3. Fenêtre Tauri (bouton micro, voyant d'écoute) : pris en charge par le fil phase 4 (PR #3) avec
+   `VoiceSession` d'embryon-voice tel quel.
+4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
+   processeur chauffe en veille, voix personnalisée.
 
 ## Points de vigilance CI
 
@@ -102,6 +132,13 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - Lavapipe est ignoré par défaut par llama.cpp : en CI, `GGML_VK_VISIBLE_DEVICES=0`.
 - SQLCipher compilé avec OpenSSL embarqué (`rusqlite` feature `bundled-sqlcipher-vendored-openssl`) :
   sous Windows il faut Strawberry Perl (`OPENSSL_SRC_PERL`), installé par `INSTALLER.cmd`.
+- Voix : sherpa-onnx est pris en bibliothèques partagées (DLL copiées à côté de l'exécutable). En
+  statique, sous Windows il est compilé en /MT (Rust et llama.cpp en /MD), et sous Linux ses copies de
+  la bibliothèque C++ (std::regex) entrent en conflit avec llama.cpp et font planter le programme.
+  Les tests Windows ont besoin de `target\release` dans le PATH.
+- Voix : le réveil n'utilise pas de modèle de mot d'éveil (il n'en existe pas de libre en français) :
+  détection de parole + transcription Parakeet + comparaison phonétique. Aucun entraînement, aucun
+  enregistrement nécessaire.
 - Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
   garde le cache KV valide d'un tour à l'autre.
 
