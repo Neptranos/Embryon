@@ -105,6 +105,11 @@ pub struct EvolutionConfig {
     pub n_gpu_layers: u32,
     /// Fonctions réunies dans un fichier « retrouver le bug » (compréhension de code long).
     pub fichier_fonctions: usize,
+    /// Veille de nuit : se renseigner sur les sujets nouveaux de la journée (lecture
+    /// seule sur le web), fiche rangée dans la base de savoir.
+    pub veille: bool,
+    /// Nombre maximal de sujets par nuit.
+    pub veille_sujets: usize,
 }
 
 impl Default for EvolutionConfig {
@@ -128,6 +133,8 @@ impl Default for EvolutionConfig {
             marge: 0.01,
             n_gpu_layers: 999,
             fichier_fonctions: 16,
+            veille: true,
+            veille_sujets: 3,
         }
     }
 }

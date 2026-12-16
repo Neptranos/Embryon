@@ -50,6 +50,8 @@ seuil_affinage = 20          # nouveaux exemples pour affiner un expert
 entrainements_max = 3
 marge = 0.01                 # gain minimal au banc pour garder une version
 n_gpu_layers = 999
+veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
+veille_sujets = 3            # sujets au plus par nuit
 
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]

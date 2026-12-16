@@ -7,3 +7,4 @@ pub mod evolution;
 pub mod index;
 pub mod outils;
 pub mod souvenirs;
+pub mod veille;

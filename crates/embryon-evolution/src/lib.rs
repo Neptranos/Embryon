@@ -14,6 +14,7 @@
 //! - [`comprehension`] : lire du code (prédire la sortie) et retrouver un bug dans un long fichier ;
 //! - [`pratique`] : s'exercer et garder ses solutions qui passent les tests ;
 //! - [`experience`] : juger les réponses non notées d'après la suite de l'échange ;
+//! - [`veille`] : se renseigner la nuit sur les sujets nouveaux du jour (curiosité) ;
 //! - [`tri`] : la mémoire du jour → faits (mémoire) ou savoir-faire (exemples) ;
 //! - [`entrainement`] : lancer Fabric, avec anti-oubli (anciens exemples + rappels) ;
 //! - [`banc`] : mesurer avant / après et décider ;
@@ -37,6 +38,7 @@ pub mod pratique;
 pub mod registre;
 pub mod rust;
 pub mod tri;
+pub mod veille;
 
 use anyhow::Result;
 

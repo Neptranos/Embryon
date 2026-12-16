@@ -86,6 +86,21 @@ pub fn add_bytes(
     store(memory, embedder, &key, name, &fingerprint, &text).map(Some)
 }
 
+/// Ajoute (ou remplace) un texte rédigé par Embryon elle-même (fiche de veille…).
+pub fn add_text(
+    memory: &mut Memory,
+    embedder: Option<&mut Embedder<'_>>,
+    key: &str,
+    title: &str,
+    text: &str,
+) -> Result<usize> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    let fingerprint = format!("{}-{:016x}", text.len(), h.finish());
+    store(memory, embedder, key, title, &fingerprint, text)
+}
+
 fn store(
     memory: &mut Memory,
     mut embedder: Option<&mut Embedder<'_>>,

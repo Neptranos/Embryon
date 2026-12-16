@@ -420,6 +420,9 @@ fn run(
                             if let Some(note) = initiative(cfg, &memory, &text) {
                                 prompt.push_str(&note);
                             }
+                            if let Some(note) = crate::veille::note_a_dire(&memory) {
+                                prompt.push_str(&note);
+                            }
                             let on_token = |piece: &str| {
                                 emit(Event::Token {
                                     text: piece.to_owned(),
@@ -623,6 +626,31 @@ fn run(
         }
 
         if evoluer {
+            arret.store(false, Ordering::SeqCst);
+            // Veille (Embryon est curieuse) : modèle encore chargé, navigateur en lecture seule.
+            if cfg.evolution.veille {
+                if let Some(t) = tools.as_mut() {
+                    let progres = |m: &str| tracing::info!("{m}");
+                    match crate::veille::veiller(
+                        cfg,
+                        &model,
+                        &mut memory,
+                        embedder.as_mut(),
+                        t.as_mut(),
+                        arret,
+                        &progres,
+                    ) {
+                        Ok(v) if !v.is_empty() => emit(Event::Info {
+                            message: format!(
+                                "Cette nuit, je me suis renseignée sur : {}.",
+                                v.join(", ")
+                            ),
+                        }),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("veille : {e:#}"),
+                    }
+                }
+            }
             drop(model);
             emit(Event::Info {
                 message: "Je profite du calme pour m'entraîner (code, ce que tu m'as appris)… \
