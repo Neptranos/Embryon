@@ -1,0 +1,19 @@
+[package]
+name = "embryon-medias"
+description = "Lecture des médias par Embryon : documents bureautiques (Word, Excel, PowerPoint, OpenDocument, EPUB) et vidéos/audio (images clés, piste son) via FFmpeg."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# Archives des formats bureautiques (Office Open XML, OpenDocument, EPUB).
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# Lecture du XML de ces archives.
+quick-xml = "0.42"
+# Classeurs Excel et OpenDocument (xlsx, xlsm, xlsb, xls, ods).
+calamine = { version = "0.40", default-features = false }
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }

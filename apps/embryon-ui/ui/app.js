@@ -107,6 +107,63 @@ function occupe(oui) {
   $("message").disabled = oui || !pret;
 }
 
+// ---------------------------------------------------------------- frappe en direct
+// Voulu par Jérémie : Embryon voit comment il écrit (hésitations, pauses, passages
+// effacés, reformulations). Mesuré seulement dans ce champ, jamais ailleurs sur le PC ;
+// le résumé part avec le message et reste dans le coffre chiffré.
+let frappe = null;
+let fragmentEnCours = "";
+function nouvelleFrappe() {
+  frappe = { debut: 0, dernier: 0, tapes: 0, pauses: 0, plus_longue_pause_ms: 0, effaces: 0, fragments: [] };
+  fragmentEnCours = "";
+}
+nouvelleFrappe();
+function finirFragment() {
+  const f = fragmentEnCours.trim();
+  if (f.length >= 3 && frappe.fragments.length < 10) frappe.fragments.push(f.slice(0, 120));
+  fragmentEnCours = "";
+}
+let valeurAvant = "";
+$("message").addEventListener("beforeinput", () => { valeurAvant = $("message").value; });
+$("message").addEventListener("input", (e) => {
+  const now = performance.now();
+  const v = $("message").value;
+  if (!frappe.debut) frappe.debut = now;
+  if (frappe.dernier) {
+    const pause = now - frappe.dernier;
+    if (pause > 2000) frappe.pauses++;
+    frappe.plus_longue_pause_ms = Math.max(frappe.plus_longue_pause_ms, Math.round(pause));
+  }
+  frappe.dernier = now;
+  if ((e.inputType || "").startsWith("delete")) {
+    // Ce qui a disparu, entre le début et la fin communs des deux versions.
+    let p = 0;
+    while (p < v.length && p < valeurAvant.length && v[p] === valeurAvant[p]) p++;
+    let s = 0;
+    while (s < v.length - p && s < valeurAvant.length - p && v[v.length - 1 - s] === valeurAvant[valeurAvant.length - 1 - s]) s++;
+    const parti = valeurAvant.slice(p, valeurAvant.length - s);
+    frappe.effaces += parti.length;
+    fragmentEnCours = (e.inputType === "deleteContentBackward" ? parti + fragmentEnCours : fragmentEnCours + parti);
+  } else {
+    finirFragment();
+    frappe.tapes += (e.data || "").length || 1;
+  }
+});
+function resumeFrappe() {
+  finirFragment();
+  if (!frappe.debut) return null;
+  const r = {
+    duree_ms: Math.round(performance.now() - frappe.debut),
+    tapes: frappe.tapes,
+    pauses: frappe.pauses,
+    plus_longue_pause_ms: frappe.plus_longue_pause_ms,
+    effaces: frappe.effaces,
+    fragments: frappe.fragments,
+  };
+  nouvelleFrappe();
+  return r;
+}
+
 $("form-message").addEventListener("submit", (e) => {
   e.preventDefault();
   const texte = $("message").value.trim();
@@ -118,7 +175,10 @@ $("form-message").addEventListener("submit", (e) => {
     b.appendChild(img);
   }
   b.appendChild(document.createTextNode((visionActive && !imageJointe ? "👁 " : "") + (texte || "Décris cette image.")));
-  envoyer({ type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null });
+  invoke("agent_send", {
+    request: { type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null },
+    frappe: resumeFrappe(),
+  });
   $("message").value = "";
   ajusterHauteur();
   retirerImage();
@@ -149,14 +209,15 @@ async function joindreImage(f) {
 $("fichier-image").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  if (f.type.startsWith("video/")) await joindreVideo(f);
-  else await joindreImage(f);
+  if (f.type.startsWith("video/") || f.type.startsWith("audio/")) await joindreVideo(f);
+  else if (f.type.startsWith("image/")) await joindreImage(f);
+  else if (EXT_DOCS.test(f.name)) await ajouterDocument(f);
   e.target.value = "";
 });
 
 // Glisser-déposer : une image est jointe au prochain message ; un texte, du code
 // ou un PDF est ajouté à la base de savoir chiffrée.
-const EXT_DOCS = /\.(pdf|txt|md|markdown|rst|csv|json|toml|ya?ml|xml|html?|rs|py|kt|java|c|h|cpp|hpp|cs|js|ts|go|sh|ps1|sql|tex|log|ini|cfg)$/i;
+const EXT_DOCS = /\.(pdf|docx|docm|pptx|odt|odp|epub|xlsx|xlsm|xlsb|xls|ods|txt|md|markdown|rst|csv|json|toml|ya?ml|xml|html?|rs|py|kt|java|c|h|cpp|hpp|cs|js|ts|go|sh|ps1|sql|tex|log|ini|cfg)$/i;
 document.addEventListener("dragover", (e) => {
   e.preventDefault();
   document.body.classList.toggle("depot", pret);
@@ -171,17 +232,20 @@ document.addEventListener("drop", async (e) => {
   for (const f of e.dataTransfer.files) {
     if (f.type.startsWith("image/")) {
       await joindreImage(f);
-    } else if (f.type.startsWith("video/")) {
+    } else if (f.type.startsWith("video/") || f.type.startsWith("audio/")) {
       await joindreVideo(f);
     } else if (EXT_DOCS.test(f.name)) {
-      bulle("info", `Lecture de « ${f.name} »…`);
-      const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
-      envoyer({ type: "add_document", name: f.name, bytes: octets });
+      await ajouterDocument(f);
     } else {
       bulle("info", `« ${f.name} » : type de fichier non pris en charge.`);
     }
   }
 });
+async function ajouterDocument(f) {
+  bulle("info", `Lecture de « ${f.name} »…`);
+  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  envoyer({ type: "add_document", name: f.name, bytes: octets });
+}
 function retirerImage() {
   imageJointe = null;
   $("piece-jointe").hidden = true;
@@ -354,6 +418,7 @@ const NOMS_OUTILS = {
   regarder_ecran: () => "Je regarde ton écran",
   regarder_camera: () => "Je regarde par la caméra",
   lister_accessoires: () => "Je regarde les appareils branchés",
+  comprendre_media: () => "Je regarde et j'écoute le média joint",
   ecouter_sons: () => "J'écoute les sons autour de moi",
   decouvrir_appareils: () => "Je cherche les appareils autour de moi",
   appareil_http: () => "J'interroge un appareil du réseau local",
@@ -495,7 +560,9 @@ listen("creation", ({ payload: c }) => {
 async function joindreVideo(f) {
   const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
   await invoke("joindre_video", { octets, nom: f.name });
-  bulle("info", "🎞 Vidéo jointe : « " + f.name + " ». Dis à Embryon comment la modifier.");
+  const son = f.type.startsWith("audio/");
+  bulle("info", (son ? "🎵 Son joint : « " : "🎞 Vidéo jointe : « ") + f.name +
+    (son ? " ». Embryon peut l'écouter et le résumer." : " ». Embryon peut la regarder, la résumer ou la modifier."));
 }
 
 listen("accessoires", ({ payload: c }) => {

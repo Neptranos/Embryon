@@ -243,6 +243,8 @@ pub struct Outils {
     pub pieces: PiecesPartagees,
     /// Créations à lancer après la réponse, carte graphique libérée.
     pub travaux: Vec<TravailGpu>,
+    /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
+    pub voix_cfg: embryon_voice::VoiceConfig,
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -317,6 +319,9 @@ impl Outils {
     fn run(&mut self, call: &ToolCall) -> Result<ToolOutput> {
         if let Some(r) = self.appareil(call) {
             return r;
+        }
+        if call.name == "comprendre_media" {
+            return self.comprendre_media(call);
         }
         let p = &self.perception;
         Ok(match call.name.as_str() {
@@ -716,6 +721,7 @@ impl ToolBox for Outils {
             ),
         ];
         v.extend(crate::appareils::specs());
+        v.push(crate::medias::spec());
         v
     }
 
@@ -735,6 +741,13 @@ impl ToolBox for Outils {
          4. Donne les adresses des pages d'où viennent tes informations.\n"
             .to_string()
             + crate::appareils::CONSIGNES
+            + "\nHumeur : un message peut finir par des indices sur l'état de Jérémie (écrit, \
+               frappe, ton de la voix), mesurés par rapport à ses habitudes. Sers-t'en pour \
+               adapter ton ton et ta longueur, avec tact ; ne lui attribue jamais une émotion \
+               comme une certitude et ne lui récite pas ces indices. Si une image de la caméra \
+               est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
+               montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
+               bienveillant."
     }
 
     fn travaux_gpu(&mut self) -> Vec<TravailGpu> {

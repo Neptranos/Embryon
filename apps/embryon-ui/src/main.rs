@@ -12,6 +12,8 @@
 mod appareils;
 mod creation;
 mod hello;
+mod humeur;
+mod medias;
 mod outils;
 mod sons;
 mod vision;
@@ -36,7 +38,9 @@ fn agent_send(
     voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
     pieces: tauri::State<'_, creation::PiecesPartagees>,
+    humeur: tauri::State<'_, Arc<humeur::Humeur>>,
     request: Request,
+    frappe: Option<humeur::Frappe>,
 ) {
     let request = match request {
         Request::Send { text, image } => {
@@ -44,6 +48,8 @@ fn agent_send(
             if let Some(i) = &image {
                 pieces.lock().unwrap().image = Some(i.clone());
             }
+            let indices = humeur.indices_ecrit(&text, frappe.as_ref());
+            let text = humeur::annoter(text, &indices);
             let (text, image) = vision.joindre(text, image);
             Request::Send { text, image }
         }
@@ -337,10 +343,18 @@ fn main() {
                 app: handle.clone(),
                 pieces: pieces.clone(),
                 travaux: Vec::new(),
+                voix_cfg: cfg_voix.clone(),
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
-            let voix = Voix::new(cfg_voix, handle.clone(), capteurs.clone(), vision.clone());
+            let humeur = Arc::new(humeur::Humeur::new());
+            let voix = Voix::new(
+                cfg_voix,
+                handle.clone(),
+                capteurs.clone(),
+                vision.clone(),
+                humeur.clone(),
+            );
             let porte = Porte::new();
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {
@@ -350,8 +364,9 @@ fn main() {
             }
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();
+            let humeur_agent = humeur.clone();
             let livrer: hello::Livrer = Arc::new(move |event: Event| {
-                if voix_agent.evenement_agent(&event) {
+                if humeur_agent.evenement_agent(&event) && voix_agent.evenement_agent(&event) {
                     let _ = emit_handle.emit("embryon", &event);
                 }
             });
@@ -375,6 +390,8 @@ fn main() {
             );
             nav.set_agent(agent.clone());
             voix.set_agent(agent.clone());
+            humeur.set_agent(agent.clone());
+            app.manage(humeur);
             app.manage(voix);
             app.manage(vision);
             app.manage(porte);

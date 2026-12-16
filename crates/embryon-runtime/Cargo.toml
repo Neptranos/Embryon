@@ -13,6 +13,7 @@ serde_json.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 pdf-extract.workspace = true
+embryon-medias.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true

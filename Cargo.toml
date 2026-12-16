@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images",
+    "crates/embryon-voice", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-medias",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 
@@ -24,6 +24,7 @@ directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
 embryon-core = { path = "crates/embryon-core" }
+embryon-medias = { path = "crates/embryon-medias" }
 embryon-llm = { path = "crates/embryon-llm" }
 embryon-memory = { path = "crates/embryon-memory" }
 embryon-runtime = { path = "crates/embryon-runtime" }
