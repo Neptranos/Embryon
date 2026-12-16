@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installe Python pour le bac à sable d'Embryon : CPython compilé en WebAssembly (WASI).
 

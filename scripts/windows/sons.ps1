@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installe le modèle de reconnaissance des sons ambiants d'Embryon.
 

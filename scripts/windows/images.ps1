@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installe la création d'images et de vidéos d'Embryon : stable-diffusion.cpp (Vulkan) et ses modèles.
 

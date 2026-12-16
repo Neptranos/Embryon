@@ -82,6 +82,11 @@ jobs:
           EMBRYON_NAVIGATEUR: /usr/bin/google-chrome
           EMBRYON_NAVIGATEUR_NO_SANDBOX: "1"
         run: cargo test --workspace --no-default-features
+      - name: Scripts PowerShell en UTF-8 avec BOM (sinon Windows PowerShell 5.1 abîme les accents)
+        run: |
+          for f in scripts/windows/*.ps1; do
+            [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' ')" = "efbbbf" ] || { echo "::error::$f sans BOM UTF-8"; exit 1; }
+          done
       - name: Seul le navigateur va sur Internet (aucun client HTTP dans les programmes d'Embryon)
         run: |
           for p in embryon embryon-ui embryon-voix; do

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Prépare le lancement de la fenêtre d'Embryon (appelé par EMBRYON.cmd).
 

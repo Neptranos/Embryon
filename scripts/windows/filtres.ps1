@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Télécharge ou rafraîchit les listes de filtres des Shields d'Embryon (bloqueur de pubs et de pisteurs).
 
