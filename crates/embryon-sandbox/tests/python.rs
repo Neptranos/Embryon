@@ -66,3 +66,26 @@ fn python_isole() {
     assert_ne!(r.code, Some(0));
     assert!(r.erreurs.contains("ZeroDivisionError"), "{r:?}");
 }
+
+#[test]
+fn projet_a_plusieurs_fichiers() {
+    let Some(py) = python() else {
+        eprintln!("EMBRYON_PYTHON_WASI absent : essai sauté");
+        return;
+    };
+    let r = py
+        .executer_projet(
+            &[
+                ("outils.py", b"def double(x):\n    return 2 * x\n"),
+                (
+                    "tests.py",
+                    b"import outils\nassert outils.double(21) == 42\nprint('ok')\n",
+                ),
+            ],
+            "tests.py",
+            &Limites::default(),
+        )
+        .unwrap();
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert_eq!(r.sortie.trim(), "ok");
+}

@@ -32,6 +32,29 @@ base_model = "gemma-4-E2B-it-Q8_0.gguf"
 # fabric_bin_dir = 'C:\Users\toi\AppData\Local\Embryon\outils\qvac-fabric\bin'
 # adapters_dir = 'C:\Users\toi\AppData\Local\Embryon\experts'
 
+# Évolution autonome (phase 5) : la nuit, fenêtre ouverte et coffre ouvert, Embryon
+# s'exerce au code, trie ce que tu lui as appris (👍 / 👎), puis crée, affine, fusionne
+# ou retire ses experts LoRA. Une nouvelle version n'est gardée que si elle bat
+# l'ancienne au banc de tests. `embryon evoluer` lance une séance tout de suite.
+[evolution]
+active = true
+# base = "gemma-4-E4B-it-Q8_0.gguf"   # modèle des experts (vide = [training].base_model)
+nuit_debut = 1               # de 1 h…
+nuit_fin = 6                 # … à 6 h
+inactivite_min = 30          # minutes sans message avant de commencer
+duree_max_min = 240
+exercices = 120              # exercices de code par séance
+banc_code = 80               # exercices du banc (mesure avant / après)
+seuil_creation = 40          # exemples vérifiés pour créer un expert
+seuil_affinage = 20          # nouveaux exemples pour affiner un expert
+entrainements_max = 3
+marge = 0.01                 # gain minimal au banc pour garder une version
+n_gpu_layers = 999
+veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
+veille_sujets = 3            # sujets au plus par nuit
+delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
+sans_censure = false         # version normale de Gemma (décision de Jérémie) ; true = autoriser le cœur décensuré
+
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]
 embedding_model = "bge-m3-Q8_0.gguf"

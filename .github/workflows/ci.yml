@@ -76,6 +76,26 @@ jobs:
       - name: Bibliothèques de la fenêtre (Tauri / WebKitGTK)
         run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libasound2-dev
       - run: cargo fmt --all --check
+      - name: Exercices de code (MBPP, HumanEval) pour l'essai des solutions de référence
+        run: |
+          d=/tmp/exercices; mkdir -p $d
+          curl -sSL --retry 4 -o $d/mbpp.jsonl https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl
+          curl -sSL --retry 4 -o $d/HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
+          curl -sSL --retry 4 -o $d/cruxeval.jsonl https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl
+          for cfg in humaneval-rs mbpp-rs; do
+            off=0; : > $d/multipl-e-$cfg.jsonl
+            while :; do
+              curl -sSL --retry 4 "https://datasets-server.huggingface.co/rows?dataset=nuprl/MultiPL-E&config=$cfg&split=test&offset=$off&length=100" -o /tmp/page.json
+              python3 -c "import json,sys;d=json.load(open('/tmp/page.json'));[print(json.dumps({k:r['row'][k] for k in ('name','prompt','tests')})) for r in d['rows']];sys.exit(0 if $off+100<d['num_rows_total'] else 3)" >> $d/multipl-e-$cfg.jsonl && off=$((off+100)) || break
+            done
+            wc -l $d/multipl-e-$cfg.jsonl
+          done
+          rustup target add wasm32-wasip1
+          # Langage appris (essai) : QuickJS-ng compilé en WebAssembly (MIT).
+          curl -sSL --retry 4 -o /tmp/qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm
+          echo "EMBRYON_QJS_WASI=/tmp/qjs-wasi.wasm" >> "$GITHUB_ENV"
+          echo "EMBRYON_EXERCICES=$d" >> "$GITHUB_ENV"
+          echo "EMBRYON_EXERCICES_N=5000" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - name: Tests (dont l'essai du navigateur sur Chrome, même moteur que Brave)
         env:
@@ -202,6 +222,11 @@ jobs:
         run: |
           & scripts\windows\bac-a-sable.ps1
           "EMBRYON_PYTHON_WASI=$env:EMBRYON_HOME\outils\python-wasi" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Exercices de code de l'évolution (comme INSTALLER.cmd)
+        shell: pwsh
+        run: |
+          & scripts\windows\evolution.ps1
+          "EMBRYON_EXERCICES=$env:EMBRYON_HOME\exercices" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
       - name: Modèle des sons ambiants (comme INSTALLER.cmd)
         shell: pwsh
         run: |
@@ -211,7 +236,7 @@ jobs:
         shell: pwsh
         env:
           EMBRYON_TEST_ECRAN: "1"
-        run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -p embryon-sandbox -p embryon-medias -- --nocapture
+        run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -p embryon-sandbox -p embryon-evolution -p embryon-medias -- --nocapture
       - name: La fenêtre compile (sans Vulkan)
         shell: pwsh
         run: cargo build --release -p embryon-ui --no-default-features
@@ -414,6 +439,22 @@ jobs:
         if: always()
         shell: pwsh
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
+      - name: Évolution (processeur) - s'exercer au code, mesure du jour, sans entraînement
+        if: always()
+        shell: pwsh
+        run: |
+          & scripts\windows\bac-a-sable.ps1
+          & scripts\windows\evolution.ps1
+          Add-Content embryon.toml "`n[evolution]`nn_gpu_layers = 0"
+          # Apprendre un langage : la recette d'exemple (JavaScript / QuickJS-ng en WebAssembly)
+          # passe par le même chemin que l'outil d'Embryon (accord donné d'avance ici).
+          ./target/release/embryon.exe langage --installer config/langage-exemple.toml --oui
+          if ($LASTEXITCODE -ne 0) { throw "embryon langage --installer : échec ($LASTEXITCODE)" }
+          ./target/release/embryon.exe langage
+          ./target/release/embryon.exe evoluer --sans-entrainement --exercices 6 --banc 6 --duree 60
+          if ($LASTEXITCODE -ne 0) { throw "embryon evoluer : échec ($LASTEXITCODE)" }
+          ./target/release/embryon.exe experts
+          Get-ChildItem "$env:EMBRYON_HOME\experts\rapports\*.md" | ForEach-Object { Get-Content $_ -Raw | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
 
   # Vrais tests sur la RX 6900 XT de Jérémie (runner auto-hébergé installé par RUNNER-GPU.cmd).
   # Actif seulement quand la variable de dépôt GPU_RUNNER vaut 1 (posée par ce script) ;
@@ -445,6 +486,20 @@ jobs:
       - name: Test LoRA Gemma 4 sur le GPU (Vulkan)
         shell: powershell
         run: ./target/release/embryon.exe lora-test --ngl 999
+      - name: Évolution - un expert LoRA peut-il s'entraîner sur le cœur 26B-A4B (16 Go) ?
+        if: always()
+        continue-on-error: true
+        shell: powershell
+        run: ./target/release/embryon.exe lora-test --model gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf --ctx 256 --rank 8
+        # Réussi : témoin écrit, l'étape suivante entraîne ses experts sur le cœur ; sinon sur E4B.
+      - name: Évolution - cycle complet sur la carte (s'exercer, entraîner l'expert code-python, banc avant/après)
+        if: always()
+        shell: powershell
+        run: |
+          & scripts\windows\bac-a-sable.ps1
+          & scripts\windows\evolution.ps1
+          ./target/release/embryon.exe evoluer --essai --exercices 60 --banc 60 --duree 150
+          ./target/release/embryon.exe experts --journal
       - name: Voix - phrase d'éveil (Qwen3-ASR)
         if: always()
         shell: powershell
@@ -466,6 +521,9 @@ jobs:
           Get-ChildItem "$env:EMBRYON_HOME\experts\tests\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
             Get-Content $_ -Raw | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
+          Get-ChildItem "$env:EMBRYON_HOME\experts\rapports\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-Content $_ -Raw | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
           Get-ChildItem "$env:EMBRYON_HOME\mesures\*.json" -ErrorAction SilentlyContinue | ForEach-Object {
             "### $($_.Name)`n``````json`n$(Get-Content $_ -Raw)`n``````" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
@@ -475,4 +533,7 @@ jobs:
           name: rapports-gpu
           path: |
             ${{ env.EMBRYON_HOME }}\experts\tests\*
+            ${{ env.EMBRYON_HOME }}\experts\rapports\*
+            ${{ env.EMBRYON_HOME }}\experts\*.log
+            ${{ env.EMBRYON_HOME }}\experts\registre.json
             ${{ env.EMBRYON_HOME }}\mesures\*.json

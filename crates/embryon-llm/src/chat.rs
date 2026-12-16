@@ -81,7 +81,7 @@ pub fn render_gemma4(turns: &[Turn], add_generation_prompt: bool) -> String {
 }
 
 /// Statistiques d'une réponse.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct GenStats {
     /// Tokens du message lu.
     pub prompt_tokens: usize,
@@ -185,6 +185,13 @@ impl<'m> ChatSession<'m> {
             .context("activation de l'adaptateur LoRA")
     }
 
+    /// Désactive tout adaptateur LoRA (le modèle de base répond seul).
+    pub fn clear_lora(&mut self, adapter: &mut LlamaLoraAdapter) -> Result<()> {
+        self.ctx
+            .lora_adapter_remove(adapter)
+            .context("retrait de l'adaptateur LoRA")
+    }
+
     /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
     /// même modèle, la même invite système et les mêmes outils).
     pub fn sauver(&self) -> EtatSession {
@@ -214,6 +221,83 @@ impl<'m> ChatSession<'m> {
         self.close_pending = etat.close_pending;
         self.pending_call = None;
         Ok(())
+    }
+
+    /// Rend une conversation déjà écrite (invite système de la session + `history`,
+    /// qui finit par un message de l'utilisateur) et génère la réponse suivante.
+    /// La session est remise à zéro avant.
+    pub fn ask_conversation(&mut self, history: &[Turn], max_tokens: usize) -> Result<String> {
+        self.reset();
+        let text = self.conversation_text(history);
+        Ok(self.eval_text(text, max_tokens, |_| {})?.0)
+    }
+
+    fn conversation_text(&self, history: &[Turn]) -> String {
+        let mut turns = Vec::with_capacity(history.len() + 1);
+        if !self.system.trim().is_empty() {
+            turns.push(Turn {
+                role: Role::System,
+                content: self.system.clone(),
+            });
+        }
+        turns.extend(history.iter().cloned());
+        render_gemma4(&turns, true)
+    }
+
+    /// Perte moyenne par token (log-vraisemblance négative, en nats) de `answer` comme
+    /// réponse du modèle à `history`, fin de tour comprise. Sert au banc de tests :
+    /// plus elle est basse, plus le modèle (avec son expert) trouve cette réponse
+    /// naturelle. La session est remise à zéro avant et après.
+    pub fn perte(&mut self, history: &[Turn], answer: &str) -> Result<f64> {
+        self.reset();
+        let vocab = self.model.vocab();
+        let prompt = vocab.tokenize(self.conversation_text(history).as_bytes(), true, true);
+        let suite = vocab.tokenize(
+            format!("{}{TURN_CLOSE}", answer.trim()).as_bytes(),
+            false,
+            true,
+        );
+        if suite.is_empty() {
+            bail!("réponse vide");
+        }
+        let tous: Vec<_> = prompt.iter().chain(suite.iter()).copied().collect();
+        if tous.len() > self.n_ctx {
+            bail!(
+                "exemple trop long ({} tokens, contexte {})",
+                tous.len(),
+                self.n_ctx
+            );
+        }
+        // Le logit à la position p prédit le token p + 1 : on en a besoin de la
+        // dernière position du prompt jusqu'à l'avant-dernière de la réponse.
+        let premier = prompt.len() - 1;
+        let mut total = 0.0f64;
+        let mut batch = LlamaBatch::new(self.n_batch, 1);
+        for (c, morceau) in tous.chunks(self.n_batch).enumerate() {
+            batch.clear();
+            let debut = c * self.n_batch;
+            let mut voulus = Vec::new();
+            for (i, &tok) in morceau.iter().enumerate() {
+                let pos = debut + i;
+                let logits = pos >= premier && pos + 1 < tous.len();
+                batch.add(tok, pos as i32, &[0], logits)?;
+                if logits {
+                    voulus.push((i as i32, tous[pos + 1]));
+                }
+            }
+            self.ctx
+                .decode(&mut batch)
+                .context("lecture pour la perte")?;
+            for (i, cible) in voulus {
+                let l = self.ctx.get_logits_ith(i);
+                let max = l.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+                let somme: f64 = l.iter().map(|&x| (x as f64 - max).exp()).sum();
+                let lp = l[cible.0 as usize] as f64 - max - somme.ln();
+                total -= lp;
+            }
+        }
+        self.reset();
+        Ok(total / suite.len() as f64)
     }
 
     /// Oublie la conversation (vide le cache KV).

@@ -1,7 +1,12 @@
 //! Logique d'Embryon partagée par la ligne de commande et l'interface.
 
 pub mod agent;
+pub mod apprentissage;
 pub mod docs;
+pub mod evolution;
 pub mod index;
 pub mod outils;
+pub mod outils_agent;
+pub mod projets;
 pub mod souvenirs;
+pub mod veille;

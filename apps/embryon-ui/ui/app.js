@@ -79,6 +79,41 @@ function bulle(classe, texte) {
   return b;
 }
 
+// Avis sur une réponse : 👍 = juste (Embryon pourra l'apprendre), 👎 = fausse, avec la
+// bonne réponse si Jérémie la donne. Seules les réponses notées servent à l'évolution.
+function boutonsAvis(question, reponse) {
+  const z = document.createElement("div");
+  z.className = "avis";
+  const bon = document.createElement("button");
+  bon.textContent = "👍";
+  bon.title = "Réponse juste : Embryon peut l'apprendre";
+  const faux = document.createElement("button");
+  faux.textContent = "👎";
+  faux.title = "Réponse fausse : donner la bonne réponse";
+  const fin = (texte) => { z.textContent = texte; z.classList.add("fait"); };
+  bon.onclick = () => {
+    envoyer({ type: "avis", question, reponse, bon: true, correction: null });
+    fin("👍 noté");
+  };
+  faux.onclick = () => {
+    z.textContent = "";
+    const t = document.createElement("textarea");
+    t.placeholder = "La bonne réponse (facultatif : sans elle, rien n'est appris)";
+    t.rows = 3;
+    const ok = document.createElement("button");
+    ok.textContent = "Envoyer";
+    ok.onclick = () => {
+      const c = t.value.trim();
+      envoyer({ type: "avis", question, reponse, bon: false, correction: c || null });
+      fin(c ? "👎 correction notée" : "👎 noté");
+    };
+    z.append(t, ok);
+    t.focus();
+  };
+  z.append(bon, faux);
+  return z;
+}
+
 // Mise en forme minimale et sûre : blocs de code et `code` en ligne.
 function formater(el, texte) {
   el.textContent = "";
@@ -356,8 +391,10 @@ listen("embryon", ({ payload: ev }) => {
         const rappel = [];
         if (ev.memories_used) rappel.push(ev.memories_used + " souvenir(s)");
         if (ev.extracts_used) rappel.push(ev.extracts_used + " extrait(s)");
+        if (ev.expert) rappel.push("expert " + ev.expert);
         s.textContent = ev.gen_tps.toFixed(1) + " tok/s · contexte " + ev.ctx_used + "/" + ev.ctx_max + (rappel.length ? " · " + rappel.join(", ") : "");
         enCours.appendChild(s);
+        if (ev.question) enCours.appendChild(boutonsAvis(ev.question, ev.text));
       }
       enCours = null;
       occupe(false);

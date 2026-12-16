@@ -194,6 +194,14 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
 
     println!("\n{verdict}");
     println!("Rapport : {}", report_path.display());
+    // Réussi sur le cœur : l'évolution entraînera désormais ses experts sur lui.
+    if passed && base == cfg.model_path(&cfg.core.file) {
+        std::fs::write(
+            cfg.temoin_lora_coeur(),
+            format!("{}\n{}\n", stamp(), report_path.display()),
+        )?;
+        println!("Le cœur s'entraîne sur cette carte : les experts seront créés pour lui.");
+    }
     if !passed {
         std::process::exit(2);
     }

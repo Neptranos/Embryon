@@ -1,0 +1,31 @@
+# Exemple de recette de langage (JavaScript avec QuickJS-ng compilé en WebAssembly).
+# Embryon rédige elle-même ses recettes ; celle-ci sert d'essai en CI :
+#   embryon langage --installer config/langage-exemple.toml
+
+id = "javascript"
+nom = "JavaScript"
+alias = ["js"]
+extension = "js"
+projet = "https://github.com/quickjs-ng/quickjs"
+licence = "MIT"
+prelude = """
+function require(m) {
+  const egal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  return {
+    deepEqual: (a, b) => { if (!egal(a, b)) throw new Error('attendu ' + JSON.stringify(b) + ', obtenu ' + JSON.stringify(a)); },
+    equal: (a, b) => { if (a != b) throw new Error('attendu ' + b + ', obtenu ' + a); },
+  };
+}
+"""
+exercices = ["humaneval-js", "mbpp-js"]
+essai_reussi = "const assert = require('node:assert');\nassert.deepEqual([1, 2], [1, 2]);\n"
+essai_echec = "const assert = require('node:assert');\nassert.deepEqual(1, 2);\n"
+
+[execution]
+mode = "interprete"
+wasm = "qjs-wasi.wasm"
+args = ["{fichier}"]
+
+[[installation]]
+url = "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm"
+fichier = "qjs-wasi.wasm"
