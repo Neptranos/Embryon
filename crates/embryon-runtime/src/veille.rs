@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use embryon_core::Config;
 use embryon_evolution::registre::aujourdhui;
-use embryon_evolution::veille::{self, DejaVus, Sujet};
+use embryon_evolution::veille::{self, DejaVus};
 use embryon_llm::{Embedder, Model, SessionOptions};
 use embryon_memory::Memory;
 
@@ -74,11 +74,7 @@ pub fn veiller(
     memory.set_meta(META_DERNIER, &dernier.to_string())?;
 
     // 2. Se renseigner sur chacun.
-    let permis: Vec<_> = tools
-        .specs()
-        .into_iter()
-        .filter(|t| veille::OUTILS_LECTURE.contains(&t.name.as_str()))
-        .collect();
+    let permis = outils_lecture(tools);
     if permis.is_empty() {
         return Ok(Vec::new());
     }
@@ -93,7 +89,18 @@ pub fn veiller(
                 .into_iter()
                 .map(|m| m.content)
                 .collect();
-        match chercher(model, &opts, tools, &permis, &s, &profil, arret) {
+        let trouve = chercher(
+            model,
+            &opts,
+            tools,
+            &permis,
+            &veille::consigne(&s, &profil),
+            arret,
+        );
+        if let Ok(t) = &trouve {
+            ranger_sources(memory, embedder.as_deref_mut(), &t.sources);
+        }
+        match trouve.map(|t| veille::lire_fiche(&t.reponse)) {
             Ok(Some(fiche)) => {
                 let titre = format!("Veille : {}", s.sujet);
                 let texte = format!("{titre} ({jour})\nPourquoi : {}\n\n{fiche}", s.pourquoi);
@@ -122,19 +129,85 @@ pub fn veiller(
     Ok(faits)
 }
 
-/// Une recherche : le modèle appelle les outils de lecture, puis écrit sa fiche.
-fn chercher(
+/// Outils de lecture offerts par la boîte à outils.
+pub fn outils_lecture(tools: &dyn ToolBox) -> Vec<embryon_llm::ToolSpec> {
+    tools
+        .specs()
+        .into_iter()
+        .filter(|t| veille::OUTILS_LECTURE.contains(&t.name.as_str()))
+        .collect()
+}
+
+/// Page d'une source libre lue pendant une recherche.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub adresse: String,
+    pub titre: String,
+    pub texte: String,
+    pub licence: &'static str,
+}
+
+/// Ce qu'une recherche rapporte.
+#[derive(Debug, Clone, Default)]
+pub struct Trouvaille {
+    pub reponse: String,
+    pub sources: Vec<Source>,
+}
+
+/// Range les pages de sources libres dans la base de savoir (une entrée par adresse).
+pub fn ranger_sources(
+    memory: &mut Memory,
+    mut embedder: Option<&mut Embedder<'_>>,
+    sources: &[Source],
+) {
+    // Plusieurs parties d'une même page : réunies.
+    let mut par_page: Vec<(String, String, String, &str)> = Vec::new();
+    for s in sources {
+        match par_page.iter_mut().find(|p| p.0 == s.adresse) {
+            Some(p) => {
+                if !p.2.contains(&s.texte) {
+                    p.2.push_str("\n\n");
+                    p.2.push_str(&s.texte);
+                }
+            }
+            None => par_page.push((
+                s.adresse.clone(),
+                s.titre.clone(),
+                s.texte.clone(),
+                s.licence,
+            )),
+        }
+    }
+    for (adresse, titre, texte, licence) in par_page {
+        let r = crate::docs::add_text(
+            memory,
+            embedder.as_deref_mut(),
+            &format!("source:{adresse}"),
+            &format!("{titre} ({adresse})"),
+            &format!("Source : {adresse} — licence : {licence}\n\n{texte}"),
+        );
+        match r {
+            Ok(_) => {
+                let _ = memory.journal_add("source", &adresse);
+            }
+            Err(e) => tracing::warn!("source {adresse} non rangée : {e:#}"),
+        }
+    }
+}
+
+/// Une recherche : le modèle appelle les outils de lecture, puis écrit sa réponse finale.
+pub fn chercher(
     model: &Model<'_>,
     opts: &SessionOptions,
     tools: &mut dyn ToolBox,
     permis: &[embryon_llm::ToolSpec],
-    s: &Sujet,
-    profil: &[String],
+    consigne: &str,
     arret: &AtomicBool,
-) -> Result<Option<String>> {
+) -> Result<Trouvaille> {
     let mut session = model.chat(opts, veille::SYSTEME_RECHERCHE, 0.3)?;
     session.set_tools(permis)?;
-    let (mut texte, _) = session.ask(&veille::consigne(s, profil), 1200, |_| {})?;
+    let (mut texte, _) = session.ask(consigne, 1200, |_| {})?;
+    let mut sources = Vec::new();
     let mut etapes = 0;
     while let Some(call) = session.take_tool_call() {
         etapes += 1;
@@ -149,13 +222,38 @@ fn chercher(
         } else {
             tools.call(&call)
         };
+        // Page d'une source libre : gardée pour la base de savoir.
+        if out.ok && matches!(call.name.as_str(), "ouvrir_page" | "lire_page") {
+            let champ = |k: &str| {
+                out.response
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let adresse = champ("adresse");
+            if let Some(licence) = veille::source_libre(&adresse) {
+                let texte = champ("texte");
+                if texte.len() > 200 {
+                    sources.push(Source {
+                        adresse,
+                        titre: champ("titre"),
+                        texte,
+                        licence,
+                    });
+                }
+            }
+        }
         let (suite, _) = session.tool_response(&call.name, &out.response, None, 1200, |_| {})?;
         texte = suite;
         if etapes > ETAPES_MAX + 2 {
             break;
         }
     }
-    Ok(veille::lire_fiche(&texte))
+    Ok(Trouvaille {
+        reponse: texte,
+        sources,
+    })
 }
 
 /// Note du lendemain (une seule fois).

@@ -281,6 +281,20 @@ impl Python {
         })
     }
 
+    /// Exécute un petit projet (plusieurs fichiers à plat dans `/travail`, qui peuvent
+    /// s'importer entre eux) en lançant `entree`.
+    pub fn executer_projet(
+        &self,
+        fichiers: &[(&str, &[u8])],
+        entree: &str,
+        limites: &Limites,
+    ) -> Result<Resultat> {
+        let chemin = format!("/travail/{entree}");
+        // Pas de -I : il retirerait le dossier du script des chemins d'import.
+        self.bac
+            .executer(&["python", "-E", "-s", &chemin], fichiers, limites)
+    }
+
     /// Exécute un script Python.
     pub fn executer(&self, code: &str, limites: &Limites) -> Result<Resultat> {
         self.bac.executer(

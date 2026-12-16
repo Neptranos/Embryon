@@ -15,6 +15,8 @@
 //! - [`pratique`] : s'exercer et garder ses solutions qui passent les tests ;
 //! - [`experience`] : juger les réponses non notées d'après la suite de l'échange ;
 //! - [`veille`] : se renseigner la nuit sur les sujets nouveaux du jour (curiosité) ;
+//! - [`charte`] : proposer soi-même des changements à sa charte (banc, accord, retour arrière) ;
+//! - [`taches`] : tâches de fond et veilles régulières confiées par Jérémie ;
 //! - [`tri`] : la mémoire du jour → faits (mémoire) ou savoir-faire (exemples) ;
 //! - [`entrainement`] : lancer Fabric, avec anti-oubli (anciens exemples + rappels) ;
 //! - [`banc`] : mesurer avant / après et décider ;
@@ -26,6 +28,7 @@
 
 pub mod aiguilleur;
 pub mod banc;
+pub mod charte;
 pub mod code;
 pub mod comprehension;
 pub mod entrainement;
@@ -37,6 +40,7 @@ pub mod nuit;
 pub mod pratique;
 pub mod registre;
 pub mod rust;
+pub mod taches;
 pub mod tri;
 pub mod veille;
 

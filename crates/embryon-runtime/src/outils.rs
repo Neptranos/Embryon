@@ -61,6 +61,11 @@ pub trait ToolBox: Send {
     fn travaux_gpu(&mut self) -> Vec<TravailGpu> {
         Vec::new()
     }
+
+    /// Demande l'accord de Jérémie (carte dans la fenêtre). Sans fenêtre : refusé.
+    fn accord(&self, _categorie: &str, _titre: &str, _detail: &str) -> bool {
+        false
+    }
 }
 
 /// Travail exécuté carte graphique libérée.

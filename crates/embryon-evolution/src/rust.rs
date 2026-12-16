@@ -64,10 +64,39 @@ impl RustWasi {
         bail!("rustc introuvable : Rust n'est pas installé (INSTALLER.cmd l'installe)")
     }
 
-    fn executer_dans(&self, dossier: &Path, programme: &str, limite: Duration) -> Result<Issue> {
+    /// Compile et exécute un petit projet : fichiers à plat, `main.rs` et ses modules
+    /// (`mod x;` → `x.rs`).
+    pub fn executer_projet(&self, fichiers: &[(&str, &str)], limite: Duration) -> Result<Issue> {
+        if !fichiers.iter().any(|(n, _)| *n == "main.rs") {
+            bail!("un projet Rust a besoin de main.rs");
+        }
+        for (n, _) in fichiers {
+            if n.contains(['/', '\\']) || n.starts_with('.') || !n.ends_with(".rs") {
+                bail!("fichier refusé dans un projet Rust à plat : {n}");
+            }
+        }
+        let dossier = self.travail.join(format!(
+            "rs-{}-{}",
+            std::process::id(),
+            COMPTEUR.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dossier)?;
+        let r = self.executer_dans(&dossier, fichiers, limite);
+        let _ = std::fs::remove_dir_all(&dossier);
+        r
+    }
+
+    fn executer_dans(
+        &self,
+        dossier: &Path,
+        fichiers: &[(&str, &str)],
+        limite: Duration,
+    ) -> Result<Issue> {
         let source = dossier.join("main.rs");
         let wasm = dossier.join("main.wasm");
-        std::fs::write(&source, programme)?;
+        for (n, contenu) in fichiers {
+            std::fs::write(dossier.join(n), contenu)?;
+        }
         let mut enfant = Command::new(&self.rustc)
             .args([
                 "--edition",
@@ -156,7 +185,7 @@ impl Verificateur for RustWasi {
             COMPTEUR.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dossier)?;
-        let r = self.executer_dans(&dossier, programme, limite);
+        let r = self.executer_dans(&dossier, &[("main.rs", programme)], limite);
         let _ = std::fs::remove_dir_all(&dossier);
         r
     }
@@ -194,6 +223,29 @@ mod tests {
                 None
             }
         }
+    }
+
+    #[test]
+    fn projet_a_plusieurs_fichiers() {
+        let Some(r) = rust() else { return };
+        let l = Duration::from_secs(20);
+        let ok = r
+            .executer_projet(
+                &[
+                    (
+                        "main.rs",
+                        "mod calcul;\nfn main() { assert_eq!(calcul::double(21), 42); }",
+                    ),
+                    ("calcul.rs", "pub fn double(x: i32) -> i32 { x * 2 }"),
+                ],
+                l,
+            )
+            .unwrap();
+        assert!(ok.reussi, "{}", ok.erreur);
+        assert!(r.executer_projet(&[("lib.rs", "")], l).is_err());
+        assert!(r
+            .executer_projet(&[("main.rs", "fn main(){}"), ("../x.rs", "")], l)
+            .is_err());
     }
 
     #[test]

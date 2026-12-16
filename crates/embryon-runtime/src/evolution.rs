@@ -361,6 +361,183 @@ fn rappels(
     Ok(v)
 }
 
+/// Clé du coffre : proposition de changement de charte en attente (JSON).
+pub const META_CHARTE_PROPOSEE: &str = "charte_proposee";
+/// Clé du coffre : versions précédentes de la charte (JSON).
+pub const META_CHARTE_HISTORIQUE: &str = "charte_historique";
+/// Clé du coffre : la proposition a déjà été dite à Jérémie.
+pub const META_CHARTE_DITE: &str = "charte_proposee_dite";
+
+/// Propose (au plus) un changement de charte, s'il gagne au banc.
+fn reviser_charte(
+    gen: &mut dyn Generateur,
+    mem: &Memory,
+    rappels: &[Exemple],
+    progres: &dyn Fn(&str),
+) -> Result<Option<String>> {
+    use embryon_evolution::charte::{self, Cas, EnAttente, Essai};
+    if mem
+        .meta(META_CHARTE_PROPOSEE)?
+        .is_some_and(|p| !p.is_empty())
+    {
+        return Ok(None); // une proposition attend déjà sa réponse
+    }
+    let lecons: Vec<String> = mem
+        .list_memories(300)?
+        .into_iter()
+        .filter(|m| m.kind == MemoryKind::Correction)
+        .take(15)
+        .map(|m| m.content)
+        .collect();
+    if lecons.len() < 3 {
+        return Ok(None);
+    }
+    // Banc : bonnes réponses vérifiées de la conversation (hors code).
+    let cas: Vec<Cas> = mem
+        .exemples(None)?
+        .into_iter()
+        .filter(|(d, _)| Langage::du_domaine(d).is_none())
+        .filter_map(|(_, j)| serde_json::from_str::<Exemple>(&j).ok())
+        .filter_map(|e| {
+            let u = e.messages.iter().rev().find(|m| m.role == "user")?;
+            let a = e.messages.last().filter(|m| m.role == "assistant")?;
+            Some(Cas {
+                question: u.content.clone(),
+                reponse: a.content.clone(),
+            })
+        })
+        .rev()
+        .take(30)
+        .collect();
+    if cas.len() < 5 {
+        return Ok(None);
+    }
+    let actuelle = mem
+        .meta("charte")?
+        .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
+    progres("Je relis ma charte à la lumière de mes leçons…");
+    let r = gen.repondre(
+        charte::SYSTEME_REVISION,
+        &[Message::user(format!(
+            "Ma charte :\n\n{actuelle}\n\nMes leçons récentes :\n{}",
+            lecons
+                .iter()
+                .map(|l| format!("- {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ))],
+        0.2,
+        400,
+    )?;
+    let Some(p) = charte::lire(&r) else {
+        return Ok(None);
+    };
+    let Some(nouvelle) = charte::appliquer(&actuelle, &p) else {
+        return Ok(None);
+    };
+    progres("Je teste ce changement de charte au banc…");
+    let generales: Vec<Cas> = rappels
+        .iter()
+        .step_by(3)
+        .filter_map(|e| {
+            Some(Cas {
+                question: e.messages.first()?.content.clone(),
+                reponse: e.messages.last()?.content.clone(),
+            })
+        })
+        .collect();
+    let essai = Essai {
+        avant: charte::perte(gen, &actuelle, &cas)?,
+        apres: charte::perte(gen, &nouvelle, &cas)?,
+        general_avant: charte::perte(gen, &actuelle, &generales)?,
+        general_apres: charte::perte(gen, &nouvelle, &generales)?,
+    };
+    let ligne = format!(
+        "Charte : j'ai envisagé de {} (motif : {}). Banc : perte des bonnes réponses {:.3} → {:.3}, \
+         questions générales {:.3} → {:.3}.",
+        p.decrire(),
+        p.motif.trim(),
+        essai.avant,
+        essai.apres,
+        essai.general_avant,
+        essai.general_apres
+    );
+    if !essai.concluant() {
+        return Ok(Some(format!("{ligne} Pas concluant : abandonné.")));
+    }
+    let attente = EnAttente {
+        proposition: p,
+        nouvelle,
+        essai,
+        date: aujourdhui(),
+    };
+    mem.set_meta(META_CHARTE_PROPOSEE, &serde_json::to_string(&attente)?)?;
+    mem.set_meta(META_CHARTE_DITE, "")?;
+    Ok(Some(format!(
+        "{ligne} Concluant : je te le proposerai (rien ne change sans ton accord)."
+    )))
+}
+
+/// Applique la proposition en attente (après l'accord de Jérémie). Rend sa description.
+pub fn appliquer_charte_proposee(mem: &Memory) -> Result<String> {
+    use embryon_evolution::charte::{EnAttente, Historique};
+    let Some(j) = mem.meta(META_CHARTE_PROPOSEE)?.filter(|j| !j.is_empty()) else {
+        bail!("aucun changement de charte en attente");
+    };
+    let p: EnAttente = serde_json::from_str(&j)?;
+    let actuelle = mem
+        .meta("charte")?
+        .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
+    let mut h: Historique = mem
+        .meta(META_CHARTE_HISTORIQUE)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    h.garder(&actuelle, &p.proposition.decrire(), &aujourdhui());
+    mem.set_meta(META_CHARTE_HISTORIQUE, &serde_json::to_string(&h)?)?;
+    mem.set_meta("charte", &p.nouvelle)?;
+    mem.set_meta(META_CHARTE_PROPOSEE, "")?;
+    let _ = mem.journal_add("charte", &p.proposition.decrire());
+    Ok(p.proposition.decrire())
+}
+
+/// Écarte la proposition en attente (Jérémie a refusé).
+pub fn refuser_charte_proposee(mem: &Memory) -> Result<()> {
+    mem.set_meta(META_CHARTE_PROPOSEE, "")?;
+    let _ = mem.journal_add("charte", "proposition refusée");
+    Ok(())
+}
+
+/// Revient à la version précédente de la charte.
+pub fn revenir_charte(mem: &Memory) -> Result<String> {
+    use embryon_evolution::charte::Historique;
+    let mut h: Historique = mem
+        .meta(META_CHARTE_HISTORIQUE)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let Some(v) = h.versions.pop() else {
+        bail!("aucune version précédente de la charte");
+    };
+    mem.set_meta("charte", &v.charte)?;
+    mem.set_meta(META_CHARTE_HISTORIQUE, &serde_json::to_string(&h)?)?;
+    let _ = mem.journal_add("charte", &format!("retour à la version du {}", v.date));
+    Ok(format!("version du {} (avant : {})", v.date, v.motif))
+}
+
+/// Note du lendemain : proposer le changement (une fois).
+pub fn note_charte(mem: &Memory) -> Option<String> {
+    let j = mem
+        .meta(META_CHARTE_PROPOSEE)
+        .ok()
+        .flatten()
+        .filter(|j| !j.is_empty())?;
+    if mem.meta(META_CHARTE_DITE).ok().flatten().as_deref() == Some("1") {
+        return None;
+    }
+    let p: embryon_evolution::charte::EnAttente = serde_json::from_str(&j).ok()?;
+    let _ = mem.set_meta(META_CHARTE_DITE, "1");
+    Some(embryon_evolution::charte::note(&p))
+}
+
 // ------------------------------------------------------------- la séance
 
 /// Ce dont un entraînement a besoin pour être jugé.
@@ -703,6 +880,22 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 ));
                 for e in t.ecartes {
                     rapport.noter(format!("  écarté : {e}"));
+                }
+            }
+        }
+        // 3. Revoir sa charte : proposer un changement tiré des leçons, passé au banc ;
+        //    appliqué seulement avec l'accord de Jérémie.
+        if let Some(mem) = s.memoire {
+            if !s.arret.load(Ordering::Relaxed) {
+                let mut gen = Gen {
+                    model: &model,
+                    expert: None,
+                    n_ctx,
+                };
+                match reviser_charte(&mut gen, mem, &rappels_tous, s.progres) {
+                    Ok(Some(l)) => rapport.noter(l),
+                    Ok(None) => {}
+                    Err(e) => rapport.noter(format!("Révision de la charte : {e:#}")),
                 }
             }
         }

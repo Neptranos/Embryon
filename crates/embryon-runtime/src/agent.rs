@@ -333,7 +333,9 @@ fn run(
             let mut expert_actif: Option<usize> = None;
             let mut session = model.chat(&opts, &system, 1.0)?;
             if let Some(t) = tools.as_ref() {
-                session.set_tools(&t.specs())?;
+                let mut specs = t.specs();
+                specs.extend(crate::outils_agent::specs());
+                session.set_tools(&specs)?;
             }
             if let Some(e) = etat.take() {
                 session.restaurer(&e)?;
@@ -356,6 +358,22 @@ fn run(
                 let req = match rx.recv_timeout(Duration::from_secs(60)) {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
+                        // Tâches de fond confiées par Jérémie, quand il ne parle pas.
+                        if derniere_activite.elapsed() >= Duration::from_secs(5 * 60) {
+                            if let Some(t) = tools.as_mut() {
+                                if let Err(e) = tache_de_fond(
+                                    cfg,
+                                    &model,
+                                    &mut memory,
+                                    embedder.as_mut(),
+                                    t.as_mut(),
+                                    arret,
+                                    emit,
+                                ) {
+                                    tracing::warn!("tâche de fond : {e:#}");
+                                }
+                            }
+                        }
                         if moment_d_evoluer(cfg, &memory, derniere_activite) {
                             evoluer = true;
                             etat = Some(session.sauver());
@@ -423,6 +441,9 @@ fn run(
                             if let Some(note) = crate::veille::note_a_dire(&memory) {
                                 prompt.push_str(&note);
                             }
+                            if let Some(note) = crate::evolution::note_charte(&memory) {
+                                prompt.push_str(&note);
+                            }
                             let on_token = |piece: &str| {
                                 emit(Event::Token {
                                     text: piece.to_owned(),
@@ -453,7 +474,12 @@ fn run(
                                     _ if etapes > MAX_ETAPES => ToolOutput::erreur(
                                         "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
                                     ),
-                                    Some(t) => t.call(&call),
+                                    Some(t) => crate::outils_agent::call(
+                                        &call,
+                                        &memory,
+                                        Some(t.as_ref()),
+                                    )
+                                    .unwrap_or_else(|| t.call(&call)),
                                     None => ToolOutput::erreur("aucun outil disponible"),
                                 };
                                 let _ = memory.journal_add(
@@ -703,6 +729,74 @@ fn run(
             message: "Je reprends ma place sur la carte graphique…".into(),
         });
     }
+}
+
+/// Fait la prochaine tâche de fond due (une à la fois), et ne prévient Jérémie que s'il
+/// y a du nouveau.
+fn tache_de_fond(
+    _cfg: &Config,
+    model: &embryon_llm::Model<'_>,
+    memory: &mut Memory,
+    embedder: Option<&mut embryon_llm::Embedder<'_>>,
+    tools: &mut dyn ToolBox,
+    arret: &AtomicBool,
+    emit: &dyn Fn(Event),
+) -> Result<()> {
+    use embryon_evolution::taches;
+    let maintenant = chrono::Local::now();
+    let mut liste = crate::outils_agent::lire_taches(memory);
+    let Some(t) = liste.due(maintenant) else {
+        return Ok(());
+    };
+    let permis = crate::veille::outils_lecture(tools);
+    if permis.is_empty() {
+        return Ok(());
+    }
+    arret.store(false, Ordering::SeqCst);
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..SessionOptions::default()
+    };
+    let mut embedder = embedder;
+    let trouve =
+        crate::veille::chercher(model, &opts, tools, &permis, &taches::consigne(&t), arret)?;
+    crate::veille::ranger_sources(memory, embedder.as_deref_mut(), &trouve.sources);
+    let r = trouve.reponse;
+    if arret.load(Ordering::SeqCst) {
+        return Ok(()); // interrompue : refaite plus tard
+    }
+    let cr = taches::compte_rendu(&r);
+    if let Some(c) = &cr {
+        emit(Event::Info {
+            message: format!("Tâche n° {} ({}) :\n{c}", t.id, t.consigne),
+        });
+        crate::docs::add_text(
+            memory,
+            embedder,
+            &format!("tache:{}", t.id),
+            &format!("Tâche n° {} : {}", t.id, t.consigne),
+            &format!(
+                "{} — {}\n\n{c}",
+                t.consigne,
+                maintenant.format("%d/%m/%Y %H:%M")
+            ),
+        )?;
+    }
+    let _ = memory.journal_add(
+        "tache",
+        &format!(
+            "n° {} : {}",
+            t.id,
+            if cr.is_some() {
+                "du nouveau"
+            } else {
+                "rien de nouveau"
+            }
+        ),
+    );
+    liste = crate::outils_agent::lire_taches(memory);
+    liste.faite(t.id, cr.as_deref().unwrap_or(""), maintenant);
+    crate::outils_agent::sauver_taches(memory, &liste)
 }
 
 /// Compte les langages de programmation cités dans une demande (ceux qu'Embryon ne

@@ -181,9 +181,56 @@ pub fn note_du_lendemain(sujets: &[String]) -> Option<String> {
     ))
 }
 
+/// Sources libres (licence ouverte ou domaine public) : les pages lues pendant la
+/// veille y sont gardées en entier dans la base de savoir, avec leur adresse.
+pub const SOURCES_LIBRES: &[(&str, &str)] = &[
+    ("wikipedia.org", "CC BY-SA 4.0"),
+    ("wikibooks.org", "CC BY-SA 4.0"),
+    ("wikiversity.org", "CC BY-SA 4.0"),
+    ("wiktionary.org", "CC BY-SA 4.0"),
+    ("wikivoyage.org", "CC BY-SA 4.0"),
+    ("developer.mozilla.org", "CC BY-SA 2.5"),
+    ("docs.python.org", "licence PSF"),
+    ("doc.rust-lang.org", "MIT / Apache-2.0"),
+    ("arxiv.org", "selon l'article (résumé public)"),
+    ("gutenberg.org", "domaine public"),
+    ("readthedocs.io", "selon le projet open source"),
+    ("openstreetmap.org", "ODbL"),
+];
+
+/// Licence d'une adresse si c'est une source libre.
+pub fn source_libre(url: &str) -> Option<&'static str> {
+    let hote = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let hote = hote.rsplit_once('@').map(|(_, h)| h).unwrap_or(&hote);
+    let hote = hote.split(':').next().unwrap_or("");
+    SOURCES_LIBRES
+        .iter()
+        .find(|(d, _)| hote == *d || hote.ends_with(&format!(".{d}")))
+        .map(|(_, l)| *l)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sources_libres() {
+        assert_eq!(
+            source_libre("https://fr.wikipedia.org/wiki/Amplificateur"),
+            Some("CC BY-SA 4.0")
+        );
+        assert!(source_libre("https://docs.python.org/3/").is_some());
+        assert!(source_libre("https://requests.readthedocs.io/en/latest/").is_some());
+        assert_eq!(source_libre("https://wikipedia.org.exemple.com/x"), None);
+        assert_eq!(source_libre("https://exemple.com/?u=wikipedia.org"), None);
+    }
 
     #[test]
     fn sujets_lus_et_filtres() {
