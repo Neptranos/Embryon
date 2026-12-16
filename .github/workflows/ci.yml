@@ -160,6 +160,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: perception
+      - name: sherpa-onnx précompilé (la fenêtre contient la voix)
+        shell: pwsh
+        run: |
+          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
+          if (-not (Test-Path "$d\lib")) {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
+            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
+          }
+          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
       - name: Moteur de test = Edge (Chromium, comme le runtime WebView2 de la fenêtre)
         shell: pwsh
         run: |
