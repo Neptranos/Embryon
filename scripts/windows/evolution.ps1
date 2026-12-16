@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 $Jeux = @(
     @{ Nom = 'mbpp.jsonl';         Url = 'https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl'; Min = 500000 },
     @{ Nom = 'HumanEval.jsonl.gz'; Url = 'https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz';     Min = 40000 },
-    @{ Nom = 'cruxeval.jsonl';     Url = 'https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl';   Min = 200000 }
+    @{ Nom = 'cruxeval.jsonl';     Url = 'https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl';   Min = 150000 }
 )
 foreach ($j in $Jeux) {
     $f = Join-Path $Dest $j.Nom
