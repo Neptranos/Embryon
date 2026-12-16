@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    « Sans censure » : télécharge une version décensurée reconnue du cœur (Gemma 4
+    « Sans censure » (OPTION MANUELLE, désactivée : Jérémie garde la version normale) : télécharge une version décensurée reconnue du cœur (Gemma 4
     26B-A4B, même taille que l'originale, ~13 Go), à comparer ensuite avec
     `embryon sans-censure --candidat <fichier>` (fait par le job GPU).
 

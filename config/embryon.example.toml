@@ -52,6 +52,8 @@ marge = 0.01                 # gain minimal au banc pour garder une version
 n_gpu_layers = 999
 veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
 veille_sujets = 3            # sujets au plus par nuit
+delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
+sans_censure = false         # version normale de Gemma (décision de Jérémie) ; true = autoriser le cœur décensuré
 
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]

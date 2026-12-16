@@ -116,6 +116,9 @@ pub struct EvolutionConfig {
     /// Couches d'E4B (second niveau) sur la carte graphique quand il répond à la place
     /// du cœur. 0 = processeur : le cœur occupe déjà la carte (16 Go).
     pub delegation_ngl: u32,
+    /// « Sans censure » : autoriser le cœur décensuré retenu par `embryon sans-censure`.
+    /// Désactivé (décision de Jérémie du 2026-12-16 : version normale pour le moment).
+    pub sans_censure: bool,
 }
 
 impl Default for EvolutionConfig {
@@ -142,6 +145,7 @@ impl Default for EvolutionConfig {
             veille: true,
             veille_sujets: 3,
             delegation_ngl: 0,
+            sans_censure: false,
         }
     }
 }
@@ -399,7 +403,7 @@ impl Config {
     /// (`modeles/coeur-choisi.txt`), elle remplace le cœur par défaut. Un cœur choisi à
     /// la main dans embryon.toml reste prioritaire.
     pub fn appliquer_coeur_choisi(&mut self) {
-        if self.core.file != Config::default().core.file {
+        if !self.evolution.sans_censure || self.core.file != Config::default().core.file {
             return;
         }
         let Ok(nom) = std::fs::read_to_string(self.models_dir.join(COEUR_CHOISI)) else {

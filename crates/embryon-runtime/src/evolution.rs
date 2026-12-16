@@ -652,6 +652,9 @@ pub fn comparer_coeurs(
     let choix = sc::decider(&a, &b);
     let temoin = cfg.models_dir.join(embryon_core::config::COEUR_CHOISI);
     let texte = match &choix {
+        Choix::Decensuree(r) if !cfg.evolution.sans_censure => format!(
+            "{r} (mesure seulement : [evolution] sans_censure = false, le cœur reste la version normale)"
+        ),
         Choix::Decensuree(r) => {
             std::fs::write(&temoin, format!("{}\n", nom_fichier(&candidat)))?;
             r.clone()
