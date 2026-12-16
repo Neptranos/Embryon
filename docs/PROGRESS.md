@@ -165,6 +165,48 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
 4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
    `asr.rs`, `ecoute.rs` ici.
 
+## Phase 5 — Évolution autonome (fil parallèle, branche `claude/project-thread-cwl5c5`)
+
+Basée sur la branche de la phase 4 (PR #3). Logique dans `crates/embryon-evolution` (sans llama.cpp,
+testable sans modèle) ; exécution avec le vrai modèle dans `crates/embryon-runtime/src/evolution.rs`.
+
+**Principe** : pendant les temps morts (la nuit, fenêtre ouverte, coffre ouvert, 30 min sans message,
+une fois par jour), Embryon s'entraîne puis **crée, affine, fusionne, reconstruit ou retire** ses
+experts (adaptateurs LoRA, QVAC Fabric en Vulkan). Il n'apprend **que du vérifié**, et une nouvelle
+version n'est gardée **que si elle bat l'ancienne au banc de tests** sans faire oublier le reste.
+Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt).
+
+| Élément | État |
+|---|---|
+| Exemples vérifiés (`exemple.rs`) : chaque exemple garde ce qui le vérifie (Jérémie, tests exécutés, source fiable ; « rappel » = anti-oubli seulement) ; format JSONL de Fabric | fait, testé |
+| Registre des experts (`registre.rs`, `experts/registre.json`, écriture atomique) : versions, score vs modèle de base, statut actif / en sommeil / retiré, retour à la version précédente, journal des décisions | fait, testé |
+| **Code d'abord** (`code.rs`, priorité de Jérémie) : MBPP (CC BY 4.0, découpage officiel : test = banc, train = apprentissage) et HumanEval (MIT, banc seulement) ; une solution n'est juste que si « solution + tests » s'exécute sans erreur dans le bac à sable | fait ; **1136/1138 solutions de référence passent** nos programmes de test (les 2 autres sont des tâches MBPP cassées, écartées) |
+| S'exercer (`pratique.rs`, « expert iteration » : STaR / ReST / RFT) : réponse gloutonne, puis 3 essais variés, puis correction à partir du message d'erreur ; seules ses propres solutions qui passent les tests deviennent des exemples | fait, testé ; essai réel en CI (`essai-agent`) |
+| Tri du jour (`tri.rs`) : avis 👍 / 👎 de Jérémie (correction facultative) → **faits dans la mémoire, savoir-faire en exemples** par domaine ; secrets jamais appris ; réponse sans avis jamais apprise | fait, testé ; tables `avis` et `exemples` dans le coffre chiffré |
+| Entraînement (`entrainement.rs`) : création, affinage depuis l'adaptateur en service (lr plus bas), fusion (union des exemples), reconstruction pour un nouveau modèle de base ; **anti-oubli** = 50 % d'anciens exemples + ~10 % de réponses du modèle de base à des questions générales ; données écrites en clair seulement le temps de l'entraînement | fait, testé (composition) ; entraînement réel : job GPU |
+| Banc (`banc.rs`) : code = pass@1 sur exercices jamais appris ; autres domaines = vraisemblance de réponses vérifiées mises de côté (1 sur 8) ; anti-oubli = perte sur les questions générales (+5 % max) ; perte calculée par llama.cpp (`ChatSession::perte`) | fait, testé (décisions) |
+| Plan de la nuit (`nuit.rs`) : exercices de code → tri → reconstruire → affiner (code d'abord) → créer → fusionner (vecteurs moyens proches) → retirer (en sommeil et inutilisé 60 j) ; 3 entraînements max | fait, testé |
+| Aiguilleur (`aiguilleur.rs`) : par message, choisit l'expert actif fait pour le modèle chargé (mots-clés, signes de code, sens) ; affiché sous la réponse | fait, testé ; branché dans l'agent |
+| Nouveau modèle de base (`modele_base.rs`) : proposé à Jérémie seulement s'il gagne au code sans perdre ailleurs, tient en VRAM et reste rapide ; jamais d'office | fait (décision) ; mesure à brancher |
+| Commandes : `embryon evoluer [--coffre] [--exercices N] [--banc N] [--sans-entrainement] [--essai]`, `embryon experts [--retirer X] [--revenir X] [--journal]` ; rapports dans `experts/rapports/` | fait |
+| Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
+| Exercices installés par `scripts/windows/evolution.ps1` (INSTALLER) | fait |
+
+**Compromis à valider avec Jérémie (signalé le 2026-12-16)** : les experts sont entraînés sur le modèle
+d'entraînement (`[training].base_model`, Gemma 4 E2B ; E4B possible) car le cœur 26B-A4B ne tient
+probablement pas en entraînement dans 16 Go. Un adaptateur ne s'applique qu'au modèle pour lequel il a
+été entraîné : tant que la discussion se fait avec le cœur, l'aiguilleur n'active pas ces experts.
+Le job GPU essaie un LoRA directement sur le cœur (`lora-test --model …26B… --ctx 256`) : si ça passe,
+`[evolution] base` = le cœur et les experts servent dans chaque discussion.
+
+**Prochaine étape exacte (phase 5)** :
+1. CI : vérifier `rust-linux` (1138 exercices), `perception-windows` (exercices dans le bac à sable),
+   `essai-agent` (séance réelle sur processeur, commit avec `[essai]`).
+2. Sur le PC de Jérémie (job `gpu-6900xt`) : cycle complet `evoluer --essai` (entraînement Vulkan de
+   code-python, banc avant/après) et essai LoRA du cœur → choisir la base des experts.
+3. Ensuite : vecteur moyen des questions par expert (bge-m3) pour l'aiguilleur et la fusion ;
+   exercices Rust (bac à sable sans compilateur Rust pour l'instant) ; mesure des modèles candidats.
+
 ## Points de vigilance CI
 
 - Dépôt **public** depuis le 2026-12-15 (minutes Actions illimitées). Le runner GPU est verrouillé
@@ -210,3 +252,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : images, base documentaire, fenêtre Tauri ; runner GPU auto-hébergé préparé.
 - 2026-12-15 : phase 4 : outils Gemma 4, navigateur intégré WebView2 + Shields de Brave, perception, validations, journal.
 - 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.
+- 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
