@@ -33,6 +33,7 @@ embryon-evolution.workspace = true
 embryon-images.workspace = true
 base64.workspace = true
 chrono.workspace = true
+embryon-medias.workspace = true
 anyhow.workspace = true
 # Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
 embryon-voice = { workspace = true, features = ["moteurs", "audio", "micro"] }

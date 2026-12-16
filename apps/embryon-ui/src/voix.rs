@@ -65,6 +65,7 @@ pub struct Voix {
     app: AppHandle,
     capteurs: Arc<Capteurs>,
     vision: Arc<VisionDirecte>,
+    humeur: Arc<crate::humeur::Humeur>,
     agent: Mutex<Option<AgentHandle>>,
     etat: Mutex<Etat>,
 }
@@ -75,12 +76,14 @@ impl Voix {
         app: AppHandle,
         capteurs: Arc<Capteurs>,
         vision: Arc<VisionDirecte>,
+        humeur: Arc<crate::humeur::Humeur>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             app,
             capteurs,
             vision,
+            humeur,
             agent: Mutex::new(None),
             etat: Mutex::new(Etat::default()),
         })
@@ -255,10 +258,16 @@ impl Voix {
             },
             VoiceEvent::Awake => EvVoix::Eveillee,
             VoiceEvent::Asleep => EvVoix::EnVeille,
+            VoiceEvent::Prosody(p) => {
+                self.humeur.ton_entendu(p);
+                return;
+            }
             VoiceEvent::Request(texte) => {
                 let Some(agent) = self.agent() else { return };
                 self.etat.lock().unwrap().reponses.push_back(true);
-                let (text, image) = self.vision.joindre(texte.clone(), None);
+                let indices = self.humeur.indices_voix();
+                let text = crate::humeur::annoter(texte.clone(), &indices);
+                let (text, image) = self.vision.joindre(text, None);
                 agent.send(Request::Send { text, image });
                 EvVoix::Requete { texte }
             }

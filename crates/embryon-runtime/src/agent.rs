@@ -71,6 +71,10 @@ pub enum Request {
     /// Lire une valeur réservée du coffre (empreinte vocale…). Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     Meta { key: String },
+    /// Écrire une valeur réservée du coffre (habitudes de Jérémie pour l'humeur…).
+    /// Jamais envoyé par l'interface web.
+    #[serde(skip_deserializing)]
+    SetMeta { key: String, value: String },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -623,6 +627,11 @@ fn run(
                                 key,
                             });
                         }
+                        // Seules les habitudes s'écrivent ainsi (pas l'empreinte ni le reste du coffre).
+                        Request::SetMeta { key, value } if key.starts_with("habitudes_") => {
+                            memory.set_meta(&key, &value)?
+                        }
+                        Request::SetMeta { .. } => {}
                         Request::Quit => return Err(anyhow::anyhow!("__quit__")),
                         Request::Unlock { .. }
                         | Request::Create { .. }

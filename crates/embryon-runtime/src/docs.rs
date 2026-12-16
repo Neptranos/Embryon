@@ -1,4 +1,4 @@
-//! Base documentaire : lecture des fichiers (texte, code, PDF), découpage en
+//! Base documentaire : lecture des fichiers (texte, code, PDF, bureautique, EPUB), découpage en
 //! morceaux, ajout au coffre et recherche d'extraits.
 
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ fn extension(path: &Path) -> String {
 /// Le fichier est-il lisible par la base documentaire (texte, code, PDF) ?
 pub fn is_supported(path: &Path) -> bool {
     let ext = extension(path);
-    ext == "pdf" || TEXT_EXT.contains(&ext.as_str())
+    ext == "pdf" || TEXT_EXT.contains(&ext.as_str()) || embryon_medias::est_document(&ext)
 }
 
 /// Lit le texte d'un fichier (PDF compris).
@@ -62,6 +62,10 @@ pub fn text_from_bytes(name: &Path, bytes: &[u8]) -> Result<String> {
     if extension(name) == "pdf" {
         return pdf_extract::extract_text_from_mem(bytes)
             .map_err(|e| anyhow::anyhow!("PDF illisible (scanné ? essaie /image) : {e}"));
+    }
+    // Word, Excel, PowerPoint, OpenDocument, EPUB.
+    if embryon_medias::est_document(&extension(name)) {
+        return embryon_medias::texte_document(&extension(name), bytes);
     }
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
