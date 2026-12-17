@@ -1,0 +1,12 @@
+[package]
+name = "embryon-avatar"
+description = "Avatar d'Embryon : comportement de la lumière flottante (déplacements, regard sur l'écran par périodes, curiosité, pointage). Sans interface ni système : réutilisable sur le Pixel."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+embryon-core.workspace = true

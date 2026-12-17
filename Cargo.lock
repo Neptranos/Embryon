@@ -1805,6 +1805,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "embryon-avatar"
+version = "0.1.0"
+dependencies = [
+ "embryon-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "embryon-browser"
 version = "0.1.0"
 dependencies = [
@@ -1955,6 +1964,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "embryon-avatar",
  "embryon-browser",
  "embryon-core",
  "embryon-evolution",

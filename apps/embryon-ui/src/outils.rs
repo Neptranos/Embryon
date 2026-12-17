@@ -339,6 +339,32 @@ impl Outils {
                 )
                 .with_image(jpeg)
             }
+            "montrer" => {
+                let cadre: Vec<f64> = call
+                    .args
+                    .get("cadre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                    .filter(|x| !x.is_empty())
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                let libelle = call
+                    .args
+                    .get("libelle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                    Some(a) => match a.montrer(&cadre, libelle) {
+                        Ok(()) => ToolOutput::ok(
+                            format!("montre {libelle}"),
+                            json!({"statut": "ta lumière éclaire cette zone pendant 10 secondes"}),
+                        ),
+                        Err(e) => ToolOutput::erreur(format!("{e:#}")),
+                    },
+                    None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                }
+            }
             "regarder_camera" => {
                 let _u = self.capteur(Capteur::Camera, "regarder par la caméra")?;
                 let jpeg = embryon_perception::camera::photographier(
@@ -741,6 +767,17 @@ impl ToolBox for Outils {
                 vec![],
             ),
             ToolSpec::new(
+                "montrer",
+                "Montre une chose sur l'écran de Jérémie avec ta lumière (ton avatar) : elle va \
+                 à côté et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
+                 donne le cadre de la chose dans cette image, au format box_2d [y1, x1, y2, x2] \
+                 sur une grille de 0 à 1000. Rien n'est cliqué ni lancé.",
+                vec![
+                    p_str("cadre", "Cadre box_2d : \"y1, x1, y2, x2\" (0 à 1000)"),
+                    p_str("libelle", "Ce que tu montres, en quelques mots"),
+                ],
+            ),
+            ToolSpec::new(
                 "regarder_camera",
                 "Prend une photo avec la webcam de Jérémie et te la montre.",
                 vec![],
@@ -945,7 +982,10 @@ impl ToolBox for Outils {
                comme une certitude et ne lui récite pas ces indices. Si une image de la caméra \
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
-               bienveillant."
+               bienveillant.\n\
+               Avatar : sur son bureau, tu es une boule de lumière qui flotte. Pour lui montrer \
+               quelque chose à l'écran (« où est… ? »), utilise l'outil montrer. Ton avatar ne \
+               lance aucun programme et ne clique jamais."
     }
 
     fn travaux_gpu(&mut self) -> Vec<TravailGpu> {

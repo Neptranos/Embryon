@@ -86,3 +86,18 @@ taille_max_image = 1280      # plus grand côté envoyé au modèle
 qualite_jpeg = 80
 camera = 0                   # numéro de la caméra
 vision_directe_s = 2         # vision en direct : image de la caméra rafraîchie toutes les N s
+
+[avatar]
+actif = true                 # la lumière flotte sur le bureau dès l'ouverture
+peau = "lumiere"             # apparence : dossier apps/embryon-ui/ui/avatar/peaux/<peau>/
+taille = 220                 # côté de sa fenêtre (pixels)
+coin = "bas-droite"          # où elle se repose
+regarder_ecran = true        # interrupteur de l'écran allumé au démarrage (elle le regarde par périodes)
+curiosite = 0.5              # 0 = sage, 1 = très curieuse
+regard_eveil_s = [60, 240]   # elle regarde l'écran pendant une durée tirée entre ces bornes…
+regard_veille_s = [180, 900] # …puis se met en « veille de l'écran » pendant une durée tirée ici
+capture_s = 6                # pendant qu'elle regarde : une image toutes les N s (mémoire vive)
+seuil_changement = 0.06      # changement d'écran qui éveille sa curiosité
+coup_d_oeil_min_s = 240      # écart minimal entre deux coups d'œil réfléchis (modèle)
+coups_d_oeil_par_heure = 6
+# fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées

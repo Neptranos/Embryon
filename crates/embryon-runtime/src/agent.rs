@@ -75,6 +75,10 @@ pub enum Request {
     /// Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     SetMeta { key: String, value: String },
+    /// Coup d'œil de l'avatar : l'écran (JPEG) et la consigne, lus dans une session à
+    /// part (la conversation n'en garde rien). Jamais envoyé par l'interface web.
+    #[serde(skip_deserializing)]
+    CoupDOeil { image: Vec<u8>, consigne: String },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -133,6 +137,8 @@ pub enum Event {
     },
     /// Valeur réservée du coffre (réponse à `Request::Meta`, à ne pas transmettre à l'interface web).
     Meta { key: String, value: Option<String> },
+    /// Réponse à un coup d'œil de l'avatar (à ne pas transmettre à la page telle quelle).
+    CoupDOeil { reponse: String },
     /// Information à afficher.
     Info { message: String },
     /// Erreur (l'agent continue).
@@ -215,7 +221,7 @@ fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Op
                     Memory::open(&v).map(|m| (m, None))
                 }),
             Request::Quit => return None,
-            Request::Journal { .. } => continue,
+            Request::Journal { .. } | Request::CoupDOeil { .. } => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
         match result {
@@ -742,6 +748,23 @@ fn run(
                             memory.add_avis(&question, &reponse, bon, c)?;
                         }
                         Request::Evoluer => {}
+                        Request::CoupDOeil { image, consigne } => {
+                            // Session à part, petite : la conversation n'est pas touchée.
+                            load_vision(&mut vision)?;
+                            let o = SessionOptions {
+                                n_ctx: 4096,
+                                ..SessionOptions::default()
+                            };
+                            let mut regard = model.chat(&o, &system, 0.7)?;
+                            let (reponse, _) = regard.ask_with_images(
+                                vision.as_mut().expect("chargé juste avant"),
+                                &[ImageInput::Bytes(&image)],
+                                &consigne,
+                                300,
+                                |_| {},
+                            )?;
+                            emit(Event::CoupDOeil { reponse });
+                        }
                         Request::Meta { key } => {
                             emit(Event::Meta {
                                 value: memory.meta(&key)?,

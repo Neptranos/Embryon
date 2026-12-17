@@ -48,8 +48,108 @@ Write-Host "Étapes  : $($Etapes -join ', ')"
 # ---------------------------------------------------------------------------
 # 1. Prérequis
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 1 bis. Mode portable : outils téléchargés dans donnees\outils (rien dans Windows)
+# ---------------------------------------------------------------------------
+function Get-Archive([string] $Url, [string] $Nom) {
+    $f = Join-Path $env:TEMP $Nom
+    if (-not (Test-Path $f)) {
+        Write-Etape "Téléchargement de $Nom…"
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile "$f.part"
+        Move-Item -Force "$f.part" $f
+    }
+    return $f
+}
+
+function Install-OutilsPortables {
+    $o = Join-Path $PortableDir 'outils'
+    New-Item -ItemType Directory -Force -Path $o | Out-Null
+    $v = $OutilsPortablesVersions
+
+    # --- CMake ---
+    $cmake = Join-Path $o 'cmake'
+    if (Test-Path (Join-Path $cmake 'bin\cmake.exe')) { Write-Ok "CMake portable déjà là" } else {
+        $z = Get-Archive $v.CMake.Url "cmake-$($v.CMake.Version).zip"
+        $x = Join-Path $env:TEMP 'cmake-x'
+        Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
+        Expand-Archive -Path $z -DestinationPath $x -Force
+        Move-Item (Get-ChildItem $x -Directory | Select-Object -First 1).FullName $cmake
+        Remove-Item -Recurse -Force $x, $z
+        Write-Ok "CMake $($v.CMake.Version)"
+    }
+
+    # --- Ninja ---
+    $ninja = Join-Path $o 'ninja'
+    if (Test-Path (Join-Path $ninja 'ninja.exe')) { Write-Ok "Ninja portable déjà là" } else {
+        $z = Get-Archive $v.Ninja.Url "ninja-$($v.Ninja.Version).zip"
+        Expand-Archive -Path $z -DestinationPath $ninja -Force
+        Remove-Item -Force $z
+        Write-Ok "Ninja $($v.Ninja.Version)"
+    }
+
+    # --- LLVM : seulement libclang.dll + en-têtes de clang (pour bindgen) ---
+    $llvm = Join-Path $o 'llvm'
+    if (Test-Path (Join-Path $llvm 'bin\libclang.dll')) { Write-Ok "libclang portable déjà là" } else {
+        $z = Get-Archive $v.LLVM.Url "llvm-$($v.LLVM.Version).tar.xz"
+        $racine = "clang+llvm-$($v.LLVM.Version)-x86_64-pc-windows-msvc"
+        New-Item -ItemType Directory -Force -Path $llvm | Out-Null
+        Write-Etape 'Extraction de libclang (quelques minutes)…'
+        & "$env:SystemRoot\System32\tar.exe" -xf $z -C $llvm --strip-components 1 "$racine/bin/libclang.dll" "$racine/lib/clang"
+        if ($LASTEXITCODE -ne 0) { throw "Extraction de LLVM échouée." }
+        Remove-Item -Force $z
+        Write-Ok "libclang $($v.LLVM.Version)"
+    }
+
+    # --- Strawberry Perl (compilation d'OpenSSL pour la mémoire chiffrée) ---
+    $perl = Join-Path $o 'perl'
+    if (Test-Path (Join-Path $perl 'perl\bin\perl.exe')) { Write-Ok "Perl portable déjà là" } else {
+        $z = Get-Archive $v.Perl.Url "perl-$($v.Perl.Version).zip"
+        Write-Etape 'Extraction de Strawberry Perl…'
+        Expand-Archive -Path $z -DestinationPath $perl -Force
+        Remove-Item -Force $z
+        Write-Ok "Strawberry Perl $($v.Perl.Version)"
+    }
+
+    # --- Kit Vulkan : copie simple (copy_only=1 : ni registre ni variables système) ---
+    $vk = Join-Path $o 'vulkan'
+    if (Test-Path (Join-Path $vk 'Include\vulkan\vulkan.h')) { Write-Ok "Kit Vulkan portable déjà là" } else {
+        $exe = Get-Archive $v.Vulkan.Url "vulkansdk-$($v.Vulkan.Version).exe"
+        Write-Etape "Copie du kit Vulkan $($v.Vulkan.Version)…"
+        $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -ArgumentList @(
+            '--root', "`"$vk`"", '--accept-licenses', '--default-answer', '--confirm-command', 'install', 'copy_only=1')
+        if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $vk 'Include\vulkan\vulkan.h'))) {
+            throw "Copie du kit Vulkan échouée (code $($p.ExitCode))."
+        }
+        Remove-Item -Force $exe
+        Write-Ok "Kit Vulkan $($v.Vulkan.Version)"
+    }
+
+    # --- Rust (rustup sans toucher au PATH de Windows) ---
+    $cargoExe = Join-Path $o 'cargo\bin\cargo.exe'
+    if (Test-Path $cargoExe) { Write-Ok "Rust portable déjà là" } else {
+        $init = Get-Archive $v.Rust.Url 'rustup-init.exe'
+        Write-Etape 'Installation de Rust dans donnees\outils…'
+        & $init -y --no-modify-path --profile minimal --default-toolchain stable --default-host x86_64-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) { throw "rustup-init a échoué (code $LASTEXITCODE)." }
+        Remove-Item -Force $init
+    }
+
+    Set-EnvPortable
+    Write-Ok "Rust : $(rustc --version)"
+    if (-not (Get-VsInstall)) {
+        throw 'Le compilateur C++ de Visual Studio est introuvable. Installe « Visual Studio 2022 Build Tools » (charge de travail C++), puis relance.'
+    }
+    Write-Ok 'Visual Studio C++ présent'
+}
+
 function Install-Prerequis {
     Write-Titre '1/5 Prérequis'
+    if ($ModePortable) {
+        Write-Host "Mode portable : outils rangés dans $PortableDir\outils (rien d'installé dans Windows)."
+        Install-OutilsPortables
+        Install-Complements
+        return
+    }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw "winget est introuvable. Installe « App Installer » depuis le Microsoft Store, puis relance."
     }
@@ -107,7 +207,11 @@ function Install-Prerequis {
     }
     $sdk = Get-VulkanSdk
     if ($sdk) { Write-Ok "Vulkan SDK : $sdk" }
+    Install-Complements
+}
 
+# Compléments communs aux deux modes (filtres, images, bac à sable, sons, exercices).
+function Install-Complements {
     # Navigateur intégré : moteur WebView2 (déjà dans Windows 11) + listes de filtres des Shields de Brave.
     & (Join-Path $PSScriptRoot 'filtres.ps1') -Force
     # Bac à sable : Python compilé en WebAssembly (exécution de code isolée).
@@ -127,7 +231,10 @@ function Install-Fabric {
     $bin = Join-Path $FabricDir 'bin'
     $exe = Join-Path $bin 'llama-finetune-lora.exe'
     $stamp = Join-Path $bin 'commit.txt'
-    if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $FabricCommit)) {
+    # Le tampon contient la version ET l'empreinte des correctifs : si l'un d'eux change, on recompile.
+    $correctifs = @(Get-ChildItem (Join-Path $RepoRoot 'scripts\correctifs') -Filter 'qvac-fabric-*.patch' | Sort-Object Name)
+    $tampon = $FabricCommit + (($correctifs | ForEach-Object { '+' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.Substring(0, 12) }) -join '')
+    if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $tampon)) {
         Write-Ok "Déjà compilé ($FabricCommit)"
         return
     }
@@ -146,6 +253,12 @@ function Install-Fabric {
     if ($LASTEXITCODE -ne 0) { throw 'git fetch a échoué.' }
     git -C $src checkout -q --force FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw 'git checkout a échoué.' }
+    # tanh-amd : sur AMD, tanh() renvoie NaN pour les grandes valeurs et détruit l'expert dès le 1er pas.
+    # format-gemma4 : entraîne avec exactement le format que le modèle voit quand il répond.
+    foreach ($c in $correctifs) {
+        git -C $src apply --ignore-whitespace $c.FullName
+        if ($LASTEXITCODE -ne 0) { throw "Le correctif $($c.Name) ne s'applique pas." }
+    }
 
     $build = Join-Path $FabricDir 'build'
     Write-Etape 'Configuration CMake (Vulkan)…'
@@ -161,7 +274,7 @@ function Install-Fabric {
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Get-ChildItem (Join-Path $build 'bin') -File | Where-Object { $_.Extension -in '.exe', '.dll' } |
         Copy-Item -Destination $bin -Force
-    Set-Content -Path $stamp -Value $FabricCommit -Encoding ASCII
+    Set-Content -Path $stamp -Value $tampon -Encoding ASCII
     if (-not (Test-Path $exe)) { throw "llama-finetune-lora.exe absent après compilation." }
     Write-Ok "Outils installés dans $bin"
 }
@@ -211,6 +324,7 @@ function Invoke-Verif {
 foreach ($e in $Etapes) {
     switch ($e) {
         'prerequis' { Install-Prerequis }
+        'outils'    { if (-not $ModePortable) { throw "L'étape « outils » sert au mode portable (dossier « donnees » à la racine)." }; Install-OutilsPortables }
         'fabric'    { Install-Fabric }
         'modeles'   { Install-Modeles }
         'embryon'   { Install-Embryon }

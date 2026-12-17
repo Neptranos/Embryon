@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Fenêtre principale : événements et commandes d'Embryon uniquement.","local":true,"windows":["main"],"permissions":["core:default"]}}
+{"avatar":{"identifier":"avatar","description":"Fenêtres de l'avatar (lumière et scène) : événements et commandes d'Embryon uniquement.","local":true,"windows":["avatar","scene"],"permissions":["core:default"]},"default":{"identifier":"default","description":"Fenêtre principale : événements et commandes d'Embryon uniquement.","local":true,"windows":["main"],"permissions":["core:default"]}}

@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appareils;
+mod avatar;
 mod creation;
 mod hello;
 mod humeur;
@@ -27,18 +28,20 @@ use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use hello::Porte;
 use outils::{NavHolder, Outils, Place};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Listener, Manager, WindowEvent};
 use vision::VisionDirecte;
 use voix::Voix;
 
 /// Relaie une demande de la page vers l'agent.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn agent_send(
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
     pieces: tauri::State<'_, creation::PiecesPartagees>,
     humeur: tauri::State<'_, Arc<humeur::Humeur>>,
+    avatar: tauri::State<'_, Arc<avatar::Avatar>>,
     request: Request,
     frappe: Option<humeur::Frappe>,
 ) {
@@ -50,6 +53,10 @@ fn agent_send(
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
             let text = humeur::annoter(text, &indices);
+            let text = match avatar.message_envoye() {
+                Some(note) => format!("{note}{text}"),
+                None => text,
+            };
             let (text, image) = vision.joindre(text, image);
             Request::Send { text, image }
         }
@@ -304,6 +311,11 @@ fn surveiller_accessoires(app: tauri::AppHandle, capteurs: Arc<Capteurs>) {
         .expect("fil des accessoires");
 }
 
+/// Dossier des données WebView2 des fenêtres d'Embryon (principale, avatar, scène).
+fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
+    cfg.home.join("fenetre")
+}
+
 fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     tauri::Builder::default()
@@ -313,11 +325,45 @@ fn main() {
                 .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
 
+            // ----------------------------------------------------------------
+            //  Fenêtre principale : créée ici (et non par tauri.conf.json) pour
+            //  ranger les données WebView2 dans le dossier d'Embryon
+            //  (EMBRYON_HOME), pas dans %LOCALAPPDATA%\fr.embryon.app.
+            // ----------------------------------------------------------------
+            if let Some(conf) = app.config().app.windows.iter().find(|w| w.label == "main") {
+                tauri::WebviewWindowBuilder::from_config(&handle, conf)?
+                    .data_directory(dossier_webview(&cfg))
+                    .build()?;
+            }
+
             let capteurs = Capteurs::new();
             {
                 let h = handle.clone();
                 capteurs.set_notifier(move |etats| {
                     let _ = h.emit("capteurs", etats);
+                });
+            }
+            // Avatar : la lumière flottante (phase 6).
+            let avatar = avatar::Avatar::new(
+                cfg.avatar.clone(),
+                cfg.perception.clone(),
+                handle.clone(),
+                capteurs.clone(),
+            );
+            if cfg.avatar.actif && cfg.avatar.regarder_ecran {
+                capteurs.basculer(Capteur::Ecran, true);
+            }
+            if let Err(e) = avatar.creer_fenetres(dossier_webview(&cfg)) {
+                tracing::warn!("avatar : fenêtres impossibles : {e:#}");
+            }
+            {
+                let a = avatar.clone();
+                app.listen("voix", move |ev| {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                        if let Some(genre) = v.get("type").and_then(|t| t.as_str()) {
+                            a.evenement_voix(genre);
+                        }
+                    }
                 });
             }
             let approbations = Approbations::new();
@@ -366,8 +412,12 @@ fn main() {
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();
             let humeur_agent = humeur.clone();
+            let avatar_agent = avatar.clone();
             let livrer: hello::Livrer = Arc::new(move |event: Event| {
-                if humeur_agent.evenement_agent(&event) && voix_agent.evenement_agent(&event) {
+                if avatar_agent.evenement_agent(&event)
+                    && humeur_agent.evenement_agent(&event)
+                    && voix_agent.evenement_agent(&event)
+                {
                     let _ = emit_handle.emit("embryon", &event);
                 }
             });
@@ -392,6 +442,9 @@ fn main() {
             nav.set_agent(agent.clone());
             voix.set_agent(agent.clone());
             humeur.set_agent(agent.clone());
+            avatar.set_agent(agent.clone());
+            avatar.demarrer();
+            app.manage(avatar);
             app.manage(humeur);
             app.manage(voix);
             app.manage(vision);
@@ -409,6 +462,11 @@ fn main() {
             // Fermer la fenêtre = laisser Embryon relire la conversation d'abord.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if window.label() != "main" {
+                    // Les fenêtres de l'avatar ne se ferment pas : on la range.
+                    window.state::<Arc<avatar::Avatar>>().afficher(false);
+                    return;
+                }
                 let _ = window.emit("embryon-fermeture", ());
                 window.state::<Arc<Approbations>>().tout_refuser();
                 window.state::<Arc<Voix>>().arreter();
@@ -430,6 +488,11 @@ fn main() {
             navigateur_retour,
             navigateur_placer,
             navigateur_fermer,
+            avatar::avatar_saisir,
+            avatar::avatar_lacher,
+            avatar::avatar_clic,
+            avatar::avatar_afficher,
+            avatar::avatar_visible,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de la fenêtre Embryon");
