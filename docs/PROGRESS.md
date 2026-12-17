@@ -51,9 +51,13 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 `scripts/correctifs/qvac-fabric-tanh-amd.patch`, appliqué par `installer.ps1`. Pas encore signalé en amont.
 - Avant : E2B et E4B passaient à NaN juste après la 1re perte. Après : E2B 8,63 → 4,79 en 12 pas ; E4B 5,40,
   4,28, 4,29, 4,00, 4,72 (5 pas).
-- `embryon lora-test --epochs 2` (E2B, 474 s) : va au bout, perte 0,289, validation 0,84 / 81 %, mais
-  **critère final échoué (0/3)** : les réponses changent sans donner le mot de passe exact. Essai à 3 passes
-  (valeur par défaut) en cours.
+- **`embryon lora-test` réussi (3/3)** sur E2B, réglages par défaut (3 passes, 694 s) : le mot de passe exact est
+  donné aux trois questions, le modèle de base ne le connaît pas. Validation : perte 0,35, 90 %.
+- Avant cela, deux écarts de format faisaient échouer le test (0/3) alors que l'expert apprenait bien :
+  1. Embryon ouvrait chaque réponse par une pensée vide, ce que le modèle officiel d'E2B et d'E4B ne fait pas.
+     Corrigé dans `chat.rs`, d'après le modèle de conversation du GGUF (0/3 → 1/3 sans réentraîner).
+  2. QVAC Fabric entraînait sans le BOS, et sans la pensée vide du 26B. Corrigé par
+     `scripts/correctifs/qvac-fabric-format-gemma4.patch` (→ 3/3 après réentraînement). La partie 26B n'est pas testée.
 - Le plantage 0xc0000409 ne s'est pas reproduit ; pas expliqué.
 - `test-backend-ops` ne voit pas ce bug : il n'essaie pas de grandes entrées sur GELU_BACK.
 - Cœur 26B : pas retesté après correctif (avant : 1re perte 7,02 en 2 min 12 s).
