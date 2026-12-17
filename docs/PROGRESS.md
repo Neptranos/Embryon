@@ -38,12 +38,23 @@ limité à sa fenêtre + KV q8_0 (`engine.rs`), `evolution.ps1` (rustup sur stde
 **Reprise exacte** :
 1. Rouvrir la fenêtre de suivi : `L:\Embryon\donnees\suivi.ps1` ; série de tests : `donnees\tests-carte.ps1`.
 2. LoRA NaN : **corrigé**, voir « Enquête LoRA » ci-dessous.
-3. Cœur en 32K : même avec 0,9 Go de VRAM libre, 221 t/s lus et 21 t/s écrits (17/12) ; comparer 8K, 12K,
-   16K, 24K et des lots de 256 pour trouver où la vitesse chute, puis fixer le contexte par défaut.
+3. Cœur en 32K : voir les mesures du 17/12 ci-dessous.
 4. Puis : VOIX.cmd, EMBRYON.cmd (avatar, fenêtre), runner GPU (tâche planifiée, choix fait).
 
 **Reprise du 17/12** : le PC a maintenant **16 Go de RAM à 3200 MHz** (2 barrettes vues, XMP actif). Le
 plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit : son entraînement démarre.
+
+**Pause depuis le 17/12 à 14 h 45, reprise prévue mardi 22/12 à 10 h (demande de Jérémie).** Rien ne tourne sur le PC.
+À reprendre dans cet ordre :
+1. Contexte du cœur : pas encore choisi, le défaut reste 8K. Mesures avec la mémoire presque remplie (lus / écrits, t/s) :
+   8K 440 / 38,5 ; 16K 319 / 24,8 puis 160 / 21,7 ; 32K 190 / 30,0. Avec 2 048 tokens lus, de 8K à 32K : 829-883 / 35
+   partout. Avec 512 tokens en 8K : 4 294 / 43. Mesures bruitées : 0 à 0,5 Go de VRAM libre, et d'autres programmes
+   en prenaient (dwm 2,4 Go, Brave 0,75 Go, ProtonVPN 0,37 Go). Piste non vérifiée : débordement de la VRAM.
+   Refaire avec ces programmes fermés, et avec des lots de 256.
+2. Fenêtre et avatar (`EMBRYON.cmd`), en vérifiant que rien ne s'écrit hors de L:.
+3. Voix avec micro (`VOIX.cmd`, il faut Jérémie). Le test sans micro est réussi (17/12) : 0 % d'erreurs de mots,
+   réveil, voix étrangère rejetée, écho et interruption (2,32 s). Échec de Qwen3-ASR sur `eveil.wav` : pas repris.
+4. Runner GPU (`RUNNER-GPU.cmd`, tâche planifiée).
 
 **Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
 grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (premier NaN observé) et
@@ -60,7 +71,9 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
      `scripts/correctifs/qvac-fabric-format-gemma4.patch` (→ 3/3 après réentraînement). La partie 26B n'est pas testée.
 - Le plantage 0xc0000409 ne s'est pas reproduit ; pas expliqué.
 - `test-backend-ops` ne voit pas ce bug : il n'essaie pas de grandes entrées sur GELU_BACK.
-- Cœur 26B : pas retesté après correctif (avant : 1re perte 7,02 en 2 min 12 s).
+- Cœur 26B après correctif : pertes finies (5,71, 4,84, 4,49, 4,05, 4,39), environ 2 min par pas, soit plus d'une
+  heure par passe de 47 exemples (contexte 256, rang 8). `lora-test` complet non lancé sur le cœur : s'il réussit,
+  il crée `coeur-entrainable.txt` et fait du cœur la base des experts, ce qui serait trop lent.
 
 ## Phase 1 — Fondations
 
