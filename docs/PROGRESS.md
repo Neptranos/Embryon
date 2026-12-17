@@ -37,11 +37,33 @@ limité à sa fenêtre + KV q8_0 (`engine.rs`), `evolution.ps1` (rustup sur stde
 
 **Reprise exacte** :
 1. Rouvrir la fenêtre de suivi : `L:\Embryon\donnees\suivi.ps1` ; série de tests : `donnees\tests-carte.ps1`.
-2. LoRA NaN : en cours, une sonde `-ngl 0 --no-op-offload` (processeur pur) a donné une perte normale au
-   1er pas ; vérifier si le NaN vient du backend Vulkan (pas 3 et suivants), puis tester un modèle F16/BF16
-   ou une autre version de QVAC Fabric ; comprendre le 0xc0000409 sous `embryon lora-test`.
-3. Puis : VOIX.cmd, EMBRYON.cmd (avatar, fenêtre), runner GPU (tâche planifiée, choix fait).
-4. Jérémie : vérifier la 2e barrette de RAM / XMP ; fermer l'appli ProtonVPN pendant les tests.
+2. LoRA NaN : voir « Enquête LoRA » ci-dessous.
+3. Cœur en 32K : même avec 0,9 Go de VRAM libre, 221 t/s lus et 21 t/s écrits (17/12) ; comparer 8K, 12K,
+   16K, 24K et des lots de 256 pour trouver où la vitesse chute, puis fixer le contexte par défaut.
+4. Puis : VOIX.cmd, EMBRYON.cmd (avatar, fenêtre), runner GPU (tâche planifiée, choix fait).
+
+**Reprise du 17/12** : le PC a maintenant **16 Go de RAM à 3200 MHz** (2 barrettes vues, XMP actif). Le
+plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit : son entraînement démarre.
+
+**Enquête LoRA (17/12, interrompue par la limite d'utilisation)** — cause pas encore trouvée.
+Sonde : `powershell -ExecutionPolicy Bypass -File L:\Embryon\donnees\tmp\sonde.ps1 -Cas 'base,intdot' -Modele X.gguf`
+(affiche `pas:perte/précision` ; variantes dans le fichier). La perte affichée est une moyenne cumulée.
+- E2B et E4B (Q8_0) : 1re perte normale (8,63 et 5,40), puis NaN et plus aucun mot juste : les poids de
+  l'expert sont abîmés dès la première mise à jour.
+- Même NaN au même pas avec : lr de 1e-6, attn_q seul, flash attention, lots de 64, et chacune de ces
+  optimisations Vulkan coupée : f16, fusion, graph_optimize, async, descripteurs, mmvq, multi_add,
+  narrow_mul_mat, allreduce, envois en série, un nœud par envoi. Une synchronisation ratée est donc peu probable.
+- Seule différence : `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1` donne des pertes finies mais qui montent
+  (8,66, 10,57, 11,20, 11,52) : toujours faux. Avec f16, fusion et graph_optimize coupés en plus, le NaN revient.
+- `test-backend-ops` compilé dans `qvac-fabric\build\bin` : 22 opérations testées sur la carte (OPT_STEP_ADAMW,
+  OUT_PROD, SOFT_MAX_BACK, ROPE_BACK, RMS_NORM_BACK…), aucun échec. MUL_MAT et GET_ROWS pas encore testés.
+- Cœur 26B : 1re perte 7,02 en 2 min 12 s, pas de 2e pas mesuré (NaN ou non : inconnu). Qwen3-4B : 1re perte
+  8,43 en moins de 2 min, pas de 2e pas mesuré non plus.
+- Aucune correction visible en amont depuis notre version (3 commits de documentation au 17/12).
+- À faire, dans l'ordre : (a) Qwen3-4B sur 4 pas (`-Max 600`) : bug propre à Gemma 4 ou général ? (b) variante
+  `cpu` sur 4 pas (~1 min par pas ; options jamais essayées) : Vulkan ou calcul du gradient ? (c) MUL_MAT et
+  GET_ROWS dans `test-backend-ops` ; (d) `lr0` sort en erreur 1, lire `lora-dbg\sonde-lr0.err` ; (e) afficher
+  les gradients du 1er pas dans `ggml-opt.cpp` ; (f) 0xc0000409 sous `embryon lora-test` (pas réexpliqué).
 
 ## Phase 1 — Fondations
 
