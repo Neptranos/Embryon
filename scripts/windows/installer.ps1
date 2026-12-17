@@ -231,7 +231,10 @@ function Install-Fabric {
     $bin = Join-Path $FabricDir 'bin'
     $exe = Join-Path $bin 'llama-finetune-lora.exe'
     $stamp = Join-Path $bin 'commit.txt'
-    if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $FabricCommit)) {
+    # Le tampon contient la version ET l'empreinte du correctif : si l'un des deux change, on recompile.
+    $correctif = Join-Path $RepoRoot 'scripts\correctifs\qvac-fabric-tanh-amd.patch'
+    $tampon = "$FabricCommit+" + (Get-FileHash $correctif -Algorithm SHA256).Hash.Substring(0, 12)
+    if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $tampon)) {
         Write-Ok "Déjà compilé ($FabricCommit)"
         return
     }
@@ -250,6 +253,9 @@ function Install-Fabric {
     if ($LASTEXITCODE -ne 0) { throw 'git fetch a échoué.' }
     git -C $src checkout -q --force FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw 'git checkout a échoué.' }
+    # Correctif AMD : tanh() renvoie NaN pour les grandes valeurs, ce qui détruisait l'expert dès le 1er pas.
+    git -C $src apply --ignore-whitespace $correctif
+    if ($LASTEXITCODE -ne 0) { throw 'Le correctif AMD de QVAC Fabric ne s''applique pas.' }
 
     $build = Join-Path $FabricDir 'build'
     Write-Etape 'Configuration CMake (Vulkan)…'
@@ -265,7 +271,7 @@ function Install-Fabric {
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Get-ChildItem (Join-Path $build 'bin') -File | Where-Object { $_.Extension -in '.exe', '.dll' } |
         Copy-Item -Destination $bin -Force
-    Set-Content -Path $stamp -Value $FabricCommit -Encoding ASCII
+    Set-Content -Path $stamp -Value $tampon -Encoding ASCII
     if (-not (Test-Path $exe)) { throw "llama-finetune-lora.exe absent après compilation." }
     Write-Ok "Outils installés dans $bin"
 }

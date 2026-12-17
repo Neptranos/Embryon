@@ -351,7 +351,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.EMBRYON_HOME }}\outils\qvac-fabric\bin
-          key: qvac-fabric-${{ hashFiles('scripts/windows/commun.ps1') }}
+          key: qvac-fabric-${{ hashFiles('scripts/windows/commun.ps1', 'scripts/correctifs/*.patch') }}
       - name: Cache modèle Gemma 4 E2B
         uses: actions/cache@v4
         with:
