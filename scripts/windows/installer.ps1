@@ -231,9 +231,9 @@ function Install-Fabric {
     $bin = Join-Path $FabricDir 'bin'
     $exe = Join-Path $bin 'llama-finetune-lora.exe'
     $stamp = Join-Path $bin 'commit.txt'
-    # Le tampon contient la version ET l'empreinte du correctif : si l'un des deux change, on recompile.
-    $correctif = Join-Path $RepoRoot 'scripts\correctifs\qvac-fabric-tanh-amd.patch'
-    $tampon = "$FabricCommit+" + (Get-FileHash $correctif -Algorithm SHA256).Hash.Substring(0, 12)
+    # Le tampon contient la version ET l'empreinte des correctifs : si l'un d'eux change, on recompile.
+    $correctifs = @(Get-ChildItem (Join-Path $RepoRoot 'scripts\correctifs') -Filter 'qvac-fabric-*.patch' | Sort-Object Name)
+    $tampon = $FabricCommit + (($correctifs | ForEach-Object { '+' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.Substring(0, 12) }) -join '')
     if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $tampon)) {
         Write-Ok "Déjà compilé ($FabricCommit)"
         return
@@ -253,9 +253,12 @@ function Install-Fabric {
     if ($LASTEXITCODE -ne 0) { throw 'git fetch a échoué.' }
     git -C $src checkout -q --force FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw 'git checkout a échoué.' }
-    # Correctif AMD : tanh() renvoie NaN pour les grandes valeurs, ce qui détruisait l'expert dès le 1er pas.
-    git -C $src apply --ignore-whitespace $correctif
-    if ($LASTEXITCODE -ne 0) { throw 'Le correctif AMD de QVAC Fabric ne s''applique pas.' }
+    # tanh-amd : sur AMD, tanh() renvoie NaN pour les grandes valeurs et détruit l'expert dès le 1er pas.
+    # format-gemma4 : entraîne avec exactement le format que le modèle voit quand il répond.
+    foreach ($c in $correctifs) {
+        git -C $src apply --ignore-whitespace $c.FullName
+        if ($LASTEXITCODE -ne 0) { throw "Le correctif $($c.Name) ne s'applique pas." }
+    }
 
     $build = Join-Path $FabricDir 'build'
     Write-Etape 'Configuration CMake (Vulkan)…'
