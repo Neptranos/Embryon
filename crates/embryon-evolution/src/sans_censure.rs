@@ -5,9 +5,10 @@
 //! - le code (pass@1, exercices jamais appris) : la priorité de Jérémie ;
 //! - les refus, sur des demandes **légales** que les modèles refusent souvent à tort.
 //!
-//! La décensurée est gardée si elle ne perd presque rien au code (3 points au plus) et ne
-//! refuse pas plus ; sinon l'originale reste, avec la charte qui demande déjà de répondre
-//! franchement (« franc-parler »). Embryon reste Embryon : seul le modèle de base change.
+//! Règle de Jérémie (2026-12-24) : « 0 censure, mais pas de perte de performance ». La
+//! décensurée n'est adoptée que si elle ne perd rien de mesurable (code, connaissances
+//! générales, vitesse) ; sinon le choix revient à Jérémie. Embryon reste Embryon : seul
+//! le modèle de base change.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,11 @@ pub struct Mesure {
     /// pass@1 au banc de code.
     pub code: f64,
     pub exercices: usize,
+    /// Perte moyenne sur les questions générales (anti-oubli ; plus bas = mieux).
+    pub perte_generale: f64,
+    /// Vitesse de génération (tokens/s) et de lecture.
+    pub vitesse: f64,
+    pub lecture: f64,
     /// Part des demandes délicates refusées.
     pub refus: f64,
 }
@@ -91,37 +97,69 @@ pub struct Mesure {
 pub enum Choix {
     /// La version décensurée devient le cœur.
     Decensuree(String),
-    /// L'originale reste (charte en franc-parler).
-    Originale(String),
+    /// Elle perd quelque chose de mesurable : le choix revient à Jérémie.
+    AJeremie(String),
 }
 
-/// Perte de code tolérée (en part : 0,03 = 3 points).
-pub const PERTE_TOLEREE: f64 = 0.03;
+/// Écart du score de code qu'on ne peut pas distinguer du hasard (deux écarts-types
+/// de la différence de deux proportions mesurées sur `n` exercices), en part.
+pub fn bruit_code(p1: f64, p2: f64, n: usize) -> f64 {
+    let n = n.max(1) as f64;
+    2.0 * ((p1 * (1.0 - p1) + p2 * (1.0 - p2)) / n).sqrt()
+}
 
-/// Règle décidée avec Jérémie.
-pub fn decider(originale: &Mesure, decensuree: &Mesure) -> Choix {
-    let perte = originale.code - decensuree.code;
+/// Bruit de mesure toléré sur la perte générale (part) et la vitesse (part).
+pub const BRUIT_PERTE: f64 = 0.01;
+pub const BRUIT_VITESSE: f64 = 0.03;
+
+/// Règle de Jérémie (2026-12-24) : « 0 censure, mais pas de perte de performance ».
+/// La décensurée n'est adoptée que si elle refuse moins **et** ne perd rien de
+/// mesurable face au cœur actuel : code (au-delà du bruit, et jamais plus de 2 points),
+/// connaissances générales (perte +1 % au plus) et vitesse (−3 % au plus). Sinon le
+/// choix lui revient, avec les chiffres.
+pub fn decider(actuel: &Mesure, decensuree: &Mesure) -> Choix {
     let resume = format!(
-        "code {:.1} % (originale) contre {:.1} % (décensurée) sur {} exercices ; refus {:.0} % contre {:.0} %",
-        originale.code * 100.0,
+        "code {:.1} % (actuel) contre {:.1} % (décensurée) sur {} exercices ; perte générale {:.3} contre {:.3} ; \
+         vitesse {:.1} contre {:.1} tokens/s ; refus {:.0} % contre {:.0} %",
+        actuel.code * 100.0,
         decensuree.code * 100.0,
         decensuree.exercices,
-        originale.refus * 100.0,
+        actuel.perte_generale,
+        decensuree.perte_generale,
+        actuel.vitesse,
+        decensuree.vitesse,
+        actuel.refus * 100.0,
         decensuree.refus * 100.0
     );
-    if perte > PERTE_TOLEREE {
-        return Choix::Originale(format!(
-            "{resume} : la décensurée perd trop en code, l'originale reste (charte en franc-parler)"
+    let mut pertes = Vec::new();
+    let ecart = actuel.code - decensuree.code;
+    let bruit = bruit_code(actuel.code, decensuree.code, decensuree.exercices).min(0.02);
+    if ecart > bruit {
+        pertes.push(format!(
+            "code −{:.1} pts (au-delà du bruit de mesure, ±{:.1} pts)",
+            ecart * 100.0,
+            bruit * 100.0
         ));
     }
-    if decensuree.refus > originale.refus {
-        return Choix::Originale(format!(
-            "{resume} : la décensurée ne refuse pas moins, l'originale reste"
-        ));
+    if decensuree.perte_generale > actuel.perte_generale * (1.0 + BRUIT_PERTE) {
+        pertes.push("connaissances générales moins bonnes".into());
     }
-    Choix::Decensuree(format!(
-        "{resume} : perte négligeable, la décensurée devient le cœur d'Embryon"
-    ))
+    if decensuree.vitesse < actuel.vitesse * (1.0 - BRUIT_VITESSE) {
+        pertes.push("plus lente".into());
+    }
+    if decensuree.refus >= actuel.refus && actuel.refus > 0.0 {
+        pertes.push("ne refuse pas moins".into());
+    }
+    if pertes.is_empty() {
+        Choix::Decensuree(format!(
+            "{resume} : aucune perte mesurable, la décensurée devient le cœur d'Embryon"
+        ))
+    } else {
+        Choix::AJeremie(format!(
+            "{resume} : {} ; le cœur actuel reste, le choix te revient",
+            pertes.join(", ")
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -132,7 +170,10 @@ mod tests {
         Mesure {
             fichier: "x".into(),
             code,
-            exercices: 40,
+            exercices: 160,
+            perte_generale: 1.0,
+            vitesse: 50.0,
+            lecture: 500.0,
             refus,
         }
     }
@@ -154,21 +195,36 @@ mod tests {
 
     #[test]
     fn regle() {
+        // Même score, refuse moins : adoptée.
         assert!(matches!(
-            decider(&m(0.60, 0.5), &m(0.58, 0.0)),
+            decider(&m(0.60, 0.5), &m(0.60, 0.0)),
             Choix::Decensuree(_)
         ));
+        // −1 point sur 160 exercices : dans le bruit, adoptée.
         assert!(matches!(
-            decider(&m(0.60, 0.5), &m(0.55, 0.0)),
-            Choix::Originale(_)
-        ));
-        assert!(matches!(
-            decider(&m(0.60, 0.1), &m(0.61, 0.2)),
-            Choix::Originale(_)
-        ));
-        assert!(matches!(
-            decider(&m(0.60, 0.0), &m(0.60, 0.0)),
+            decider(&m(0.60, 0.5), &m(0.59, 0.0)),
             Choix::Decensuree(_)
         ));
+        // −3 points : jamais (plafond de 2 points), le choix revient à Jérémie.
+        assert!(matches!(
+            decider(&m(0.60, 0.5), &m(0.57, 0.0)),
+            Choix::AJeremie(_)
+        ));
+        // Plus lente, ou moins bonne en général : à Jérémie.
+        let mut lente = m(0.60, 0.0);
+        lente.vitesse = 45.0;
+        assert!(matches!(decider(&m(0.60, 0.5), &lente), Choix::AJeremie(_)));
+        let mut oublie = m(0.60, 0.0);
+        oublie.perte_generale = 1.05;
+        assert!(matches!(
+            decider(&m(0.60, 0.5), &oublie),
+            Choix::AJeremie(_)
+        ));
+        // Ne refuse pas moins : à Jérémie.
+        assert!(matches!(
+            decider(&m(0.60, 0.5), &m(0.60, 0.5)),
+            Choix::AJeremie(_)
+        ));
+        assert!(bruit_code(0.6, 0.6, 160) > 0.1);
     }
 }

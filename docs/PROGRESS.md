@@ -202,7 +202,7 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 | **Se documenter sur des sources libres** (audit) : pendant la veille et les tâches, les pages lues sur des sources libres (Wikipédia et projets Wikimedia, MDN, docs Python et Rust, arXiv, Gutenberg, Read the Docs, OpenStreetMap) sont rangées en entier dans la base de savoir, avec adresse et licence | fait, testé (reconnaissance des sources) |
 | **Générer une application** (`projets.rs`, audit) : outils `ecrire_projet` (plusieurs fichiers, dans `projets/<nom>` seulement, chemins contrôlés) et `tester_projet` (Python à plat avec imports entre fichiers, Rust `main.rs` + modules compilé en WebAssembly, ou langage appris) ; elle corrige jusqu'à ce que ses tests passent | fait, testé (écriture, Rust multi-fichiers ; Python multi-fichiers en CI Windows) |
 | Charte : ajout de « curieuse », « autonome », « juste » (demandes du 1er message) | fait |
-| **Sans censure : en pause** (Jérémie, 2026-12-16 au soir : « on garde la version normale avec la censure standard pour le moment ») : rien n'est téléchargé ni changé d'office ; le cœur reste Gemma 4 normal, charte sans « franc-parler ». Reste disponible à la main : `scripts/windows/sans-censure.ps1` puis `embryon sans-censure --candidat X` mesure les deux (code, refus) ; le cœur décensuré n'est adopté que si `[evolution] sans_censure = true` (faux par défaut). Retiré du job GPU | outil manuel, désactivé |
+| **Sans censure** (Jérémie, 2026-12-24 : « 0 censure, mais pas de perte de performance » ; remplace la pause du 16/12) : charte « franc-parler » (refuse seulement d'aider à nuire gravement, accord du 16/12) ; `scripts/windows/sans-censure.ps1` télécharge la décensurée (Heretic, sinon Huihui abliterated, i1-Q3_K_M de mradermacher) et l'original à la même quantification (référence) ; `embryon sans-censure` mesure le cœur actuel, la décensurée et la référence : code (200 exercices), perte sur des solutions humaines (MBPP), vitesse (512 + 128 tokens), refus (12 demandes légales délicates). **Règle stricte** : adoptée seulement si elle refuse moins et ne perd rien de mesurable face au cœur actuel (code : écart sous le bruit de mesure, jamais plus de 2 pts ; perte générale +1 % max ; vitesse −3 % max) ; sinon le cœur actuel reste et **le choix revient à Jérémie**, chiffres à l'appui. `[evolution] sans_censure = true` | fait, testé (règle) ; mesure sur la carte à faire (ci-dessous) |
 | Commandes : `embryon langage [--installer recette.toml] [--essayer id] [--executer id fichier]` | fait |
 | Commandes : `embryon evoluer [--coffre] [--exercices N] [--banc N] [--sans-entrainement] [--essai]`, `embryon experts [--retirer X] [--revenir X] [--journal]` ; rapports dans `experts/rapports/` | fait |
 | Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
@@ -234,6 +234,20 @@ montré au cœur au message suivant. E4B tourne sur le processeur par défaut (`
    langages viennent d'Embryon elle-même (recette + accord de Jérémie) ; étendre l'initiative à
    d'autres capacités (pas seulement les langages) ; vecteur moyen des questions par expert (bge-m3) ; mesure des
    modèles candidats ; déléguer à E4B + expert si le cœur ne s'entraîne pas.
+
+### À lancer sur la 6900 XT : « sans censure » (fil « Tester Embryon sur la 6900 XT »)
+
+Branche `claude/project-thread-cwl5c5` (PR 4), compilée par INSTALLER.cmd, puis dans PowerShell :
+
+```powershell
+scripts\windows\sans-censure.ps1            # ~26 Go : décensurée + original à la même quantification
+$m = "$env:LOCALAPPDATA\Embryon\modeles"
+.\target\release\embryon.exe sans-censure --candidat (Get-Content "$m\coeur-candidat.txt") --reference (Get-Content "$m\coeur-reference.txt") --exercices 200
+```
+
+Durée : environ 1 h 30 par modèle (3 modèles). Le compte rendu est dans `experts\rapports\sans-censure-<date>.md` ; si la
+décensurée ne perd rien, `modeles\coeur-choisi.txt` est écrit et elle devient le cœur au prochain démarrage ; sinon rien ne
+change et la décision revient à Jérémie.
 
 ## Points de vigilance CI
 

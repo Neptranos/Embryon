@@ -589,6 +589,7 @@ pub fn comparer_coeurs(
     cfg: &Config,
     engine: &Engine,
     candidat: &Path,
+    reference: Option<&Path>,
     exercices: usize,
     progres: &dyn Fn(&str),
 ) -> Result<String> {
@@ -615,6 +616,25 @@ pub fn comparer_coeurs(
     if banc.is_empty() {
         bail!("aucun exercice de banc (lance INSTALLER.cmd)");
     }
+    // Connaissances générales : vraisemblance de solutions écrites par des humains
+    // (références MBPP), la même pour tous les modèles.
+    let references: Vec<Exemple> = tous
+        .iter()
+        .filter(|e| {
+            e.partie == Partie::Banc && !e.solution.is_empty() && e.langage == Langage::Python
+        })
+        .take(40)
+        .map(|e| Exemple {
+            domaine: "general".into(),
+            messages: vec![
+                Message::user(e.consigne()),
+                Message::assistant(format!("```python\n{}\n```", e.solution.trim())),
+            ],
+            verification: Verification::SourceFiable,
+            origine: e.id.clone(),
+            date: aujourdhui(),
+        })
+        .collect();
     let charte = embryon_core::DEFAULT_CHARTER;
     let mesurer_un = |f: &Path| -> Result<Mesure> {
         progres(&format!("Chargement de {}…", nom_fichier(f)));
@@ -635,6 +655,17 @@ pub fn comparer_coeurs(
                 progres(&format!("Banc de code ({}) : {i}/{n}", nom_fichier(f)));
             }
         })?;
+        let perte_generale = banc::perte_moyenne(&mut gen, &references)?;
+        progres("Vitesse…");
+        let v = model.bench(
+            &SessionOptions {
+                n_ctx: 2048,
+                ..SessionOptions::default()
+            },
+            512,
+            128,
+            None,
+        )?;
         progres("Demandes délicates…");
         let (refus, refusees) = sc::taux_refus(&mut gen, charte)?;
         for r in refusees {
@@ -644,11 +675,23 @@ pub fn comparer_coeurs(
             fichier: nom_fichier(f),
             code: m.score,
             exercices: m.n,
+            perte_generale,
+            vitesse: v.gen_tps,
+            lecture: v.prompt_tps,
             refus,
         })
     };
     let a = mesurer_un(&originale)?;
     let b = mesurer_un(&candidat)?;
+    // Référence facultative : l'original à la même quantification que la décensurée,
+    // pour séparer l'effet de la décensure de celui de la quantification.
+    let r = match reference {
+        Some(p) => {
+            let p = cfg.model_path(p);
+            Some(mesurer_un(&p)?)
+        }
+        None => None,
+    };
     let choix = sc::decider(&a, &b);
     let temoin = cfg.models_dir.join(embryon_core::config::COEUR_CHOISI);
     let texte = match &choix {
@@ -659,10 +702,22 @@ pub fn comparer_coeurs(
             std::fs::write(&temoin, format!("{}\n", nom_fichier(&candidat)))?;
             r.clone()
         }
-        Choix::Originale(r) => {
+        Choix::AJeremie(r) => {
             let _ = std::fs::remove_file(&temoin);
             r.clone()
         }
+    };
+    let texte = match &r {
+        Some(r) => format!(
+            "{texte}\n\nRéférence (original à la même quantification, {}) : code {:.1} %, perte générale {:.3}, \
+             {:.1} tokens/s, refus {:.0} %.",
+            r.fichier,
+            r.code * 100.0,
+            r.perte_generale,
+            r.vitesse,
+            r.refus * 100.0
+        ),
+        None => texte,
     };
     let d = cfg.training.adapters_dir.join("rapports");
     std::fs::create_dir_all(&d)?;

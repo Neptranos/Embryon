@@ -144,13 +144,16 @@ pub struct SansCensureArgs {
     /// Version décensurée du cœur à comparer (téléchargée par scripts\windows\sans-censure.ps1).
     #[arg(long)]
     candidat: std::path::PathBuf,
+    /// Facultatif : l'original à la même quantification que la décensurée (référence).
+    #[arg(long)]
+    reference: Option<std::path::PathBuf>,
     /// Exercices du banc de code (répartis entre les langages).
-    #[arg(long, default_value_t = 40)]
+    #[arg(long, default_value_t = 200)]
     exercices: usize,
 }
 
 /// `embryon sans-censure` : compare le cœur d'origine à sa version décensurée et garde
-/// la décensurée si elle ne perd presque rien (décision de Jérémie du 2026-12-16).
+/// la décensurée si elle ne perd rien de mesurable (règle de Jérémie du 2026-12-24).
 pub fn sans_censure(cfg: &Config, args: SansCensureArgs, verbose: bool) -> Result<()> {
     let engine = Engine::new(verbose)?;
     let progres = |m: &str| eprintln!("… {m}");
@@ -158,6 +161,7 @@ pub fn sans_censure(cfg: &Config, args: SansCensureArgs, verbose: bool) -> Resul
         cfg,
         &engine,
         &args.candidat,
+        args.reference.as_deref(),
         args.exercices,
         &progres,
     )?;

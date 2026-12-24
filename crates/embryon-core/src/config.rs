@@ -116,8 +116,8 @@ pub struct EvolutionConfig {
     /// Couches d'E4B (second niveau) sur la carte graphique quand il répond à la place
     /// du cœur. 0 = processeur : le cœur occupe déjà la carte (16 Go).
     pub delegation_ngl: u32,
-    /// « Sans censure » : autoriser le cœur décensuré retenu par `embryon sans-censure`.
-    /// Désactivé (décision de Jérémie du 2026-12-16 : version normale pour le moment).
+    /// « Sans censure » : autoriser le cœur décensuré retenu par `embryon sans-censure`
+    /// (Jérémie, 2026-12-24 : « 0 censure, mais pas de perte de performance »).
     pub sans_censure: bool,
 }
 
@@ -145,7 +145,7 @@ impl Default for EvolutionConfig {
             veille: true,
             veille_sujets: 3,
             delegation_ngl: 0,
-            sans_censure: false,
+            sans_censure: true,
         }
     }
 }
