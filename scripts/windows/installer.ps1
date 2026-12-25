@@ -115,6 +115,8 @@ function Install-Prerequis {
     try { & (Join-Path $PSScriptRoot 'images.ps1') } catch { Write-Host "  ! Création d'images : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
     try { & (Join-Path $PSScriptRoot 'bac-a-sable.ps1') } catch { Write-Host "  ! Python du bac à sable : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
     try { & (Join-Path $PSScriptRoot 'sons.ps1') } catch { Write-Host "  ! Sons ambiants : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
+    # Évolution autonome : exercices de programmation ouverts (MBPP, HumanEval) avec leurs tests.
+    try { & (Join-Path $PSScriptRoot 'evolution.ps1') } catch { Write-Host "  ! Exercices de code : $($_.Exception.Message) (relance INSTALLER.cmd plus tard)" -ForegroundColor DarkYellow }
 }
 
 # ---------------------------------------------------------------------------

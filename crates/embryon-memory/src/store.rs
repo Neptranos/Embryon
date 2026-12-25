@@ -101,6 +101,18 @@ fn register_sqlite_vec() {
     });
 }
 
+/// Un avis de l'utilisateur sur une réponse, en attente de tri.
+#[derive(Debug, Clone, Serialize)]
+pub struct AvisLigne {
+    pub id: i64,
+    /// Date (RFC 3339).
+    pub date: String,
+    pub question: String,
+    pub reponse: String,
+    pub bon: bool,
+    pub correction: Option<String>,
+}
+
 /// Une ligne du journal d'activité.
 #[derive(Debug, Clone, Serialize)]
 pub struct JournalLine {
@@ -209,10 +221,182 @@ impl Memory {
                  genre TEXT NOT NULL,
                  detail TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS journal_genre ON journal(genre, id);",
+             CREATE INDEX IF NOT EXISTS journal_genre ON journal(genre, id);
+             CREATE TABLE IF NOT EXISTS avis (
+                 id INTEGER PRIMARY KEY,
+                 date TEXT NOT NULL,
+                 question TEXT NOT NULL,
+                 reponse TEXT NOT NULL,
+                 bon INTEGER NOT NULL,
+                 correction TEXT,
+                 traite INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS exemples (
+                 id INTEGER PRIMARY KEY,
+                 domaine TEXT NOT NULL,
+                 contenu TEXT NOT NULL,
+                 date TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS exemples_domaine ON exemples(domaine, id);
+             CREATE TABLE IF NOT EXISTS experiences (
+                 id INTEGER PRIMARY KEY,
+                 date TEXT NOT NULL,
+                 question TEXT NOT NULL,
+                 reponse TEXT NOT NULL,
+                 suite TEXT NOT NULL,
+                 signal INTEGER NOT NULL,
+                 traite INTEGER NOT NULL DEFAULT 0
+             );",
         )?;
         self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
         Ok(())
+    }
+
+    /// Note l'avis de l'utilisateur sur une réponse (👍 / 👎, correction éventuelle).
+    pub fn add_avis(
+        &self,
+        question: &str,
+        reponse: &str,
+        bon: bool,
+        correction: Option<&str>,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO avis (date, question, reponse, bon, correction) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), question, reponse, bon as i64, correction],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Avis pas encore triés par l'évolution de la nuit.
+    pub fn avis_a_trier(&self) -> Result<Vec<AvisLigne>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, date, question, reponse, bon, correction FROM avis WHERE traite = 0 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                Ok(AvisLigne {
+                    id: r.get(0)?,
+                    date: r.get(1)?,
+                    question: r.get(2)?,
+                    reponse: r.get(3)?,
+                    bon: r.get::<_, i64>(4)? != 0,
+                    correction: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Marque des avis comme triés.
+    pub fn avis_tries(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.conn
+                .execute("UPDATE avis SET traite = 1 WHERE id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    /// Messages d'identifiant supérieur à `apres` : (id, conversation, rôle, texte), dans l'ordre.
+    pub fn messages_depuis(&self, apres: i64) -> Result<Vec<(i64, i64, String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, conversation, role, contenu FROM messages WHERE id > ?1 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([apres], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Vrai si l'utilisateur a déjà noté cette réponse (👍 / 👎).
+    pub fn avis_existe(&self, question: &str, reponse: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM avis WHERE question = ?1 AND reponse = ?2 LIMIT 1",
+                params![question, reponse],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Note un échange au fil de la journée (expérience compactée) : la question, la
+    /// réponse, ce que l'utilisateur a dit ensuite, et le signal lu dans ses mots
+    /// (+1, 0, -1). Le tri de la nuit ne relit que ces lignes.
+    pub fn add_experience(
+        &self,
+        question: &str,
+        reponse: &str,
+        suite: &str,
+        signal: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO experiences (date, question, reponse, suite, signal) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), question, reponse, suite, signal],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Expériences pas encore triées : (id, date, question, réponse, suite, signal).
+    #[allow(clippy::type_complexity)]
+    pub fn experiences_a_trier(&self) -> Result<Vec<(i64, String, String, String, String, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, date, question, reponse, suite, signal FROM experiences WHERE traite = 0 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Marque des expériences comme triées.
+    pub fn experiences_triees(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.conn.execute(
+                "UPDATE experiences SET traite = 1 WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Range un exemple d'entraînement vérifié (JSON) tiré des conversations.
+    pub fn add_exemple(&self, domaine: &str, contenu: &str, date: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO exemples (domaine, contenu, date) VALUES (?1, ?2, ?3)",
+            params![domaine, contenu, date],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Exemples rangés (tous, ou d'un domaine) : (domaine, JSON).
+    pub fn exemples(&self, domaine: Option<&str>) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT domaine, contenu FROM exemples WHERE ?1 IS NULL OR domaine = ?1 ORDER BY id",
+        )?;
+        let v = st
+            .query_map(params![domaine], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Change le domaine d'exemples (fusion de deux experts).
+    pub fn renommer_domaine(&self, ancien: &str, nouveau: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE exemples SET domaine = ?2 WHERE domaine = ?1",
+            params![ancien, nouveau],
+        )?)
     }
 
     /// Lit une valeur de la table `meta`.
@@ -722,6 +906,38 @@ mod tests {
         let nav = m.journal(Some("navigation"), 10).unwrap();
         assert_eq!(nav.len(), 1);
         assert_eq!(nav[0].detail, "https://fr.wikipedia.org/");
+    }
+
+    #[test]
+    fn avis_et_exemples() {
+        let (_dir, v) = setup();
+        let m = Memory::open(&v).unwrap();
+        m.add_avis("q1", "r1", true, None).unwrap();
+        let id2 = m.add_avis("q2", "r2", false, Some("r2 juste")).unwrap();
+        let a = m.avis_a_trier().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[1].correction.as_deref(), Some("r2 juste"));
+        assert!(!a[1].bon);
+        m.avis_tries(&[a[0].id]).unwrap();
+        assert_eq!(m.avis_a_trier().unwrap()[0].id, id2);
+        m.add_exemple("cuisine", "{}", "2026-12-16").unwrap();
+        m.add_exemple("jardin", "{}", "2026-12-16").unwrap();
+        assert_eq!(m.exemples(None).unwrap().len(), 2);
+        assert_eq!(m.renommer_domaine("jardin", "cuisine").unwrap(), 1);
+        assert!(m.avis_existe("q1", "r1").unwrap());
+        m.add_experience("q", "r", "merci", 1).unwrap();
+        let x = m.experiences_a_trier().unwrap();
+        assert_eq!((x.len(), x[0].5), (1, 1));
+        m.experiences_triees(&[x[0].0]).unwrap();
+        assert!(m.experiences_a_trier().unwrap().is_empty());
+        assert!(!m.avis_existe("q1", "autre").unwrap());
+        let c = m.new_conversation().unwrap();
+        let id = m.add_message(c, "user", "bonjour").unwrap();
+        m.add_message(c, "assistant", "salut").unwrap();
+        let v = m.messages_depuis(id).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].2, "assistant");
+        assert_eq!(m.exemples(Some("cuisine")).unwrap().len(), 2);
     }
 
     #[test]

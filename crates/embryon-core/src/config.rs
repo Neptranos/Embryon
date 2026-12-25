@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Témoin du cœur retenu par la comparaison « sans censure » (dans le dossier des modèles).
+pub const COEUR_CHOISI: &str = "coeur-choisi.txt";
+
 /// Un modèle GGUF et ses réglages de chargement.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -62,6 +65,88 @@ impl Default for TrainingConfig {
             fabric_bin_dir: home.join("outils").join("qvac-fabric").join("bin"),
             base_model: PathBuf::from("gemma-4-E2B-it-Q8_0.gguf"),
             adapters_dir: home.join("experts"),
+        }
+    }
+}
+
+/// Évolution autonome (phase 5) : experts créés, affinés, fusionnés, retirés la nuit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EvolutionConfig {
+    /// Évoluer seul pendant les temps morts (fenêtre ouverte, coffre ouvert).
+    pub active: bool,
+    /// Modèle de base des experts (vide = `[training].base_model`).
+    pub base: PathBuf,
+    /// Dossier des exercices de code (MBPP, HumanEval…).
+    pub exercices_dir: PathBuf,
+    /// Heures (locales) entre lesquelles Embryon peut évoluer seul : de `nuit_debut` à `nuit_fin`.
+    pub nuit_debut: u32,
+    pub nuit_fin: u32,
+    /// Minutes sans aucun message avant de commencer.
+    pub inactivite_min: u64,
+    /// Durée maximale d'une séance (minutes).
+    pub duree_max_min: u64,
+    /// Exercices de code tentés par séance.
+    pub exercices: usize,
+    /// Exercices du banc de code (mesure avant / après).
+    pub banc_code: usize,
+    /// Exemples vérifiés pour créer un expert.
+    pub seuil_creation: usize,
+    /// Nouveaux exemples pour affiner un expert.
+    pub seuil_affinage: usize,
+    /// Entraînements par séance.
+    pub entrainements_max: usize,
+    /// Rang des adaptateurs LoRA.
+    pub rang: u32,
+    /// Passes sur les données.
+    pub epoques: u32,
+    /// Contexte d'entraînement.
+    pub ctx_entrainement: u32,
+    /// Gain minimal au banc pour garder une nouvelle version.
+    pub marge: f64,
+    /// Couches du modèle de base sur la carte graphique (999 = toutes, 0 = processeur).
+    pub n_gpu_layers: u32,
+    /// Fonctions réunies dans un fichier « retrouver le bug » (compréhension de code long).
+    pub fichier_fonctions: usize,
+    /// Veille de nuit : se renseigner sur les sujets nouveaux de la journée (lecture
+    /// seule sur le web), fiche rangée dans la base de savoir.
+    pub veille: bool,
+    /// Nombre maximal de sujets par nuit.
+    pub veille_sujets: usize,
+    /// Couches d'E4B (second niveau) sur la carte graphique quand il répond à la place
+    /// du cœur. 0 = processeur : le cœur occupe déjà la carte (16 Go).
+    pub delegation_ngl: u32,
+    /// « Sans censure » : autoriser le cœur décensuré retenu par `embryon sans-censure`.
+    /// Désactivé : Jérémie a reporté le décensurage à la fin du projet (2026-12-25) ;
+    /// plan retenu dans docs/PROGRESS.md.
+    pub sans_censure: bool,
+}
+
+impl Default for EvolutionConfig {
+    fn default() -> Self {
+        Self {
+            active: true,
+            base: PathBuf::new(),
+            exercices_dir: default_home().join("exercices"),
+            nuit_debut: 1,
+            nuit_fin: 6,
+            inactivite_min: 30,
+            duree_max_min: 240,
+            exercices: 120,
+            banc_code: 80,
+            seuil_creation: 40,
+            seuil_affinage: 20,
+            entrainements_max: 3,
+            rang: 16,
+            epoques: 2,
+            ctx_entrainement: 2048,
+            marge: 0.01,
+            n_gpu_layers: 999,
+            fichier_fonctions: 16,
+            veille: true,
+            veille_sujets: 3,
+            delegation_ngl: 0,
+            sans_censure: false,
         }
     }
 }
@@ -186,6 +271,8 @@ pub struct Config {
     pub reflex: ModelSpec,
     /// Entraînement des experts.
     pub training: TrainingConfig,
+    /// Évolution autonome.
+    pub evolution: EvolutionConfig,
     /// Mémoire.
     pub memory: MemoryConfig,
     /// Voix.
@@ -218,6 +305,10 @@ impl Default for Config {
                 ..ModelSpec::default()
             },
             training: TrainingConfig::default(),
+            evolution: EvolutionConfig {
+                exercices_dir: home.join("exercices"),
+                ..EvolutionConfig::default()
+            },
             memory: MemoryConfig::default(),
             voice: VoiceConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
@@ -268,11 +359,14 @@ impl Config {
 
         for path in candidates {
             if path.is_file() {
-                let cfg = Self::from_file(&path)?;
+                let mut cfg = Self::from_file(&path)?;
+                cfg.appliquer_coeur_choisi();
                 return Ok((cfg, Some(path)));
             }
         }
-        Ok((Self::default(), None))
+        let mut cfg = Self::default();
+        cfg.appliquer_coeur_choisi();
+        Ok((cfg, None))
     }
 
     /// Lit un fichier TOML ; les clés absentes prennent leur valeur par défaut.
@@ -304,6 +398,85 @@ impl Config {
     /// Dossier du coffre chiffré (mémoire, charte, experts personnels).
     pub fn vault_dir(&self) -> PathBuf {
         self.home.join("coffre")
+    }
+
+    /// « Sans censure » : si la comparaison a retenu la version décensurée du cœur
+    /// (`modeles/coeur-choisi.txt`), elle remplace le cœur par défaut. Un cœur choisi à
+    /// la main dans embryon.toml reste prioritaire.
+    pub fn appliquer_coeur_choisi(&mut self) {
+        if !self.evolution.sans_censure || self.core.file != Config::default().core.file {
+            return;
+        }
+        let Ok(nom) = std::fs::read_to_string(self.models_dir.join(COEUR_CHOISI)) else {
+            return;
+        };
+        let nom = nom.trim();
+        if !nom.is_empty() && !nom.contains(['/', '\\']) && self.models_dir.join(nom).is_file() {
+            self.core.file = PathBuf::from(nom);
+        }
+    }
+
+    /// Modèle de base des experts.
+    ///
+    /// Choix de Jérémie (2026-12-16) : le cœur si la carte sait l'entraîner (un essai
+    /// `embryon lora-test` réussi sur le cœur laisse le témoin [`Self::temoin_lora_coeur`]),
+    /// sinon le modèle réflexe (E4B). `[evolution] base` force un autre choix.
+    pub fn evolution_base(&self) -> PathBuf {
+        if !self.evolution.base.as_os_str().is_empty() {
+            return self.model_path(&self.evolution.base);
+        }
+        let coeur = self.model_path(&self.core.file);
+        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+            return coeur;
+        }
+        let reflexe = self.model_path(&self.reflex.file);
+        if reflexe.is_file() {
+            return reflexe;
+        }
+        self.model_path(&self.training.base_model)
+    }
+
+    /// Fichier témoin : un expert LoRA a pu être entraîné et vérifié sur le cœur.
+    /// Modèles de base sur lesquels Embryon entraîne des experts, dans l'ordre :
+    /// le cœur s'il sait s'entraîner (premier niveau), puis E4B (second niveau, présent
+    /// dans tous les cas, décision de Jérémie du 2026-12-16). `[evolution] base` force
+    /// un seul modèle.
+    pub fn evolution_bases(&self) -> Vec<PathBuf> {
+        if !self.evolution.base.as_os_str().is_empty() {
+            return vec![self.model_path(&self.evolution.base)];
+        }
+        let mut v = Vec::new();
+        let coeur = self.model_path(&self.core.file);
+        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+            v.push(coeur);
+        }
+        let reflexe = self.model_path(&self.reflex.file);
+        if reflexe.is_file() {
+            v.push(reflexe);
+        }
+        if v.is_empty() {
+            v.push(self.model_path(&self.training.base_model));
+        }
+        v
+    }
+
+    /// Le modèle du second niveau (E4B).
+    pub fn second_niveau(&self) -> PathBuf {
+        self.model_path(&self.reflex.file)
+    }
+
+    /// Dossier des experts d'un modèle de base : le second niveau (E4B) a son propre
+    /// registre, à côté de celui du cœur.
+    pub fn dossier_experts(&self, base: &Path) -> PathBuf {
+        if base == self.second_niveau() {
+            self.training.adapters_dir.join("second-niveau")
+        } else {
+            self.training.adapters_dir.clone()
+        }
+    }
+
+    pub fn temoin_lora_coeur(&self) -> PathBuf {
+        self.training.adapters_dir.join("coeur-entrainable.txt")
     }
 
     /// Chemin complet de l'exécutable d'entraînement LoRA.
@@ -365,5 +538,32 @@ mod tests {
     fn example_config_parses() {
         let text = include_str!("../../../config/embryon.example.toml");
         Config::from_toml(text).unwrap();
+    }
+
+    #[test]
+    fn niveaux_des_experts() {
+        let d = std::env::temp_dir().join(format!("embryon-niveaux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("experts")).unwrap();
+        let mut cfg = Config {
+            models_dir: d.clone(),
+            ..Default::default()
+        };
+        cfg.training.adapters_dir = d.join("experts");
+        let coeur = cfg.model_path(&cfg.core.file);
+        let e4b = cfg.second_niveau();
+        std::fs::write(&coeur, b"x").unwrap();
+        std::fs::write(&e4b, b"x").unwrap();
+        // Cœur pas (encore) entraînable : E4B seul.
+        assert_eq!(cfg.evolution_bases(), vec![e4b.clone()]);
+        std::fs::write(cfg.temoin_lora_coeur(), b"ok").unwrap();
+        // Cœur entraînable : les deux niveaux, le second toujours présent.
+        assert_eq!(cfg.evolution_bases(), vec![coeur.clone(), e4b.clone()]);
+        assert_eq!(cfg.dossier_experts(&coeur), d.join("experts"));
+        assert_eq!(
+            cfg.dossier_experts(&e4b),
+            d.join("experts").join("second-niveau")
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

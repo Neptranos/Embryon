@@ -1792,6 +1792,7 @@ dependencies = [
  "chrono",
  "clap",
  "embryon-core",
+ "embryon-evolution",
  "embryon-llm",
  "embryon-memory",
  "embryon-runtime",
@@ -1827,6 +1828,21 @@ dependencies = [
  "anyhow",
  "directories",
  "serde",
+ "toml 0.8.23",
+ "tracing",
+]
+
+[[package]]
+name = "embryon-evolution"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "embryon-core",
+ "embryon-sandbox",
+ "flate2",
+ "serde",
+ "serde_json",
  "toml 0.8.23",
  "tracing",
 ]
@@ -1911,9 +1927,11 @@ dependencies = [
  "anyhow",
  "chrono",
  "embryon-core",
+ "embryon-evolution",
  "embryon-llm",
  "embryon-medias",
  "embryon-memory",
+ "embryon-sandbox",
  "pdf-extract",
  "serde",
  "serde_json",
@@ -1939,6 +1957,7 @@ dependencies = [
  "chrono",
  "embryon-browser",
  "embryon-core",
+ "embryon-evolution",
  "embryon-images",
  "embryon-llm",
  "embryon-medias",
