@@ -17,11 +17,15 @@ fn page(body: &str) -> String {
     format!("<!doctype html><html><head><meta charset=utf-8><title>Essai</title></head><body>{body}</body></html>")
 }
 
-fn serve() -> String {
+/// Petit site ; `{interdit}` dans une page est remplacé par une adresse locale interdite,
+/// `{autre}` par le même site vu sous un autre nom (cadre d'un autre site).
+fn serve(interdit: String, recues: Arc<Mutex<Vec<String>>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
+    let autre = addr.replace("127.0.0.1", "localhost");
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            let (interdit, autre, recues) = (interdit.clone(), autre.clone(), recues.clone());
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut first = String::new();
@@ -41,6 +45,19 @@ fn serve() -> String {
                 let mut body = vec![0u8; len];
                 let _ = reader.read_exact(&mut body);
                 let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                recues.lock().unwrap().push(format!(
+                    "{} {path} {}",
+                    first.split_whitespace().next().unwrap_or_default(),
+                    String::from_utf8_lossy(&body)
+                ));
+                if path == "/redirige" {
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 302 Found\r\nLocation: {interdit}/box\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    return;
+                }
                 let para = "Embryon est une intelligence artificielle locale qui lit les pages \
                             web en texte nettoyé, sans publicités ni menus. "
                     .repeat(6);
@@ -63,6 +80,21 @@ fn serve() -> String {
                          <input name='secret' value='42'></form>\
                          <script>setTimeout(() => document.getElementById('f').submit(), 100)</script>",
                     ),
+                    "/fond" => page(&format!(
+                        "<p>Envois en arrière-plan</p>\
+                         <input id=c placeholder='Ton avis'>\
+                         <button type=button onclick=\"fetch('/clic',{{method:'POST',body:'c'}})\
+                           .then(()=>r.textContent='clic reçu',()=>r.textContent='clic refusé');\
+                           navigator.sendBeacon('/balise','b')\">Aimer</button><p id=r></p>\
+                         <script>fetch('/charge',{{method:'POST',body:'x'}});\
+                           c.oninput=()=>fetch('/frappe',{{method:'POST',body:c.value}});\
+                           fetch('{interdit}/api',{{mode:'no-cors'}})</script>\
+                         <iframe src='{autre}/cadre'></iframe>"
+                    )),
+                    "/cadre" => page(
+                        "<script>onmessage=()=>fetch('/cadre-envoi',{method:'POST',body:'k'})\
+                         </script><p>Cadre</p>",
+                    ),
                     _ => page("<p>Introuvable</p>"),
                 };
                 let mut s = stream;
@@ -84,11 +116,17 @@ fn navigation_lecture_et_validations() {
         eprintln!("EMBRYON_NAVIGATEUR absent : essai du navigateur sauté");
         return;
     };
-    let site = serve();
+    // Un « service du PC » auquel Embryon n'a pas droit, et le site d'essai (permis).
+    let box_vue: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recues: Arc<Mutex<Vec<String>>> = Arc::default();
+    let interdit = serve(String::new(), box_vue.clone());
+    let site = serve(interdit.clone(), recues.clone());
+    let hote = site.trim_start_matches("http://").to_owned();
     let profile = std::env::temp_dir().join(format!("embryon-nav-essai-{}", std::process::id()));
     let cfg = BrowserConfig {
         profile_dir: profile.clone(),
         sites_bloques: vec!["interdit.test".into()],
+        adresses_locales: vec![hote.clone(), hote.replace("127.0.0.1", "localhost")],
         ..BrowserConfig::default()
     };
 
@@ -201,6 +239,65 @@ fn navigation_lecture_et_validations() {
     // 5. Site interdit.
     assert!(nav.naviguer("https://www.interdit.test/").is_err());
 
+    // 5 bis. Réseau local fermé à Embryon : directement, par redirection, par la page.
+    let e = nav.naviguer(&format!("{interdit}/box")).unwrap_err();
+    assert!(e.to_string().contains("réseau de la maison"), "{e}");
+    assert!(nav.naviguer("http://192.168.1.1/").is_err());
+    let _ = nav.naviguer(&format!("{site}/redirige"));
+
+    // 5 ter. Envois en arrière-plan.
+    let recu = |quoi: &str| recues.lock().unwrap().iter().any(|r| r.starts_with(quoi));
+    let demandes_de = |chemin: &str| {
+        demandes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d.detail.contains(chemin))
+            .count()
+    };
+    nav.naviguer(&format!("{site}/fond")).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    // Au chargement, la page n'a rien reçu d'Embryon : son envoi passe sans question.
+    assert!(recu("POST /charge"), "envoi au chargement retenu");
+    assert_eq!(demandes_de("/charge"), 0);
+    let lue = nav.lire(1).unwrap();
+    let id = |l: &str| lue.elements.iter().find(|e| e.label == l).unwrap().id;
+    // Après un clic d'Embryon : question, refus, et la balise de suivi ne part pas.
+    nav.cliquer(id("Aimer")).unwrap();
+    assert_eq!(demandes_de("/clic"), 1);
+    assert_eq!(nav.essai_eval("r.textContent").unwrap(), "clic refusé");
+    assert!(!recu("POST /clic") && !recu("POST /balise"));
+    // Même destination, même page : la réponse est retenue.
+    nav.cliquer(id("Aimer")).unwrap();
+    assert_eq!(demandes_de("/clic"), 1);
+    // Texte écrit par Embryon : l'envoi à la frappe montre son contenu, puis part.
+    reponses.lock().unwrap().push(true);
+    nav.ecrire(id("Ton avis"), "motprive", false).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let vues = demandes.lock().unwrap().clone();
+    assert!(
+        vues.iter()
+            .any(|d| d.detail.contains("/frappe") && d.detail.contains("motprive")),
+        "{vues:#?}\n{:#?}",
+        recues.lock().unwrap()
+    );
+    assert!(recu("POST /frappe motprive"));
+    // Un cadre d'un autre site est surveillé aussi.
+    assert!(recu("GET /cadre"), "cadre jamais chargé");
+    nav.essai_eval("frames[0].postMessage('x','*')").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(
+        demandes_de("/cadre-envoi"),
+        1,
+        "envoi d'un cadre non contrôlé"
+    );
+    assert!(!recu("POST /cadre-envoi"));
+    assert!(
+        box_vue.lock().unwrap().is_empty(),
+        "le service local a été joint : {:?}",
+        box_vue.lock().unwrap()
+    );
+
     // 6. Capture.
     let jpeg = nav.capture().unwrap();
     assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
@@ -217,6 +314,13 @@ fn navigation_lecture_et_validations() {
     nav.essai_clic_humain(20.0, 20.0).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(!nav.embryon_a_la_main(), "clic de Jérémie non détecté");
+
+    // 6 ter. Jérémie, lui, peut ouvrir sa box ; Embryon ne peut pas s'y servir des boutons.
+    nav.naviguer_par_jeremie(&format!("{interdit}/page2"))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(box_vue.lock().unwrap().iter().any(|r| r.contains("/page2")));
+    assert!(nav.cliquer(1).is_err());
 
     // 7. Journal.
     assert!(journal

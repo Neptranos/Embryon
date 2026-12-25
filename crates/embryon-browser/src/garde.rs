@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::adresses;
+
 /// Décision pour une action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -128,6 +130,8 @@ fn has_any(text: &str, words: &[&str]) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct Garde {
     bloques: Vec<String>,
+    /// Adresses locales permises (`hôte` ou `hôte:port`).
+    locales: Vec<String>,
 }
 
 impl Garde {
@@ -139,7 +143,36 @@ impl Garde {
                 .map(|s| s.trim().trim_start_matches("*.").to_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            locales: Vec::new(),
         }
+    }
+
+    /// Permet ces adresses du réseau local (`hôte` ou `hôte:port`).
+    pub fn avec_locales(mut self, permises: &[String]) -> Self {
+        self.locales = permises.iter().map(|s| s.trim().to_lowercase()).collect();
+        self
+    }
+
+    fn locale_permise(&self, url: &str) -> bool {
+        let l = url.trim().to_lowercase();
+        let autorite = l
+            .split_once("://")
+            .and_then(|(_, r)| r.split(['/', '\\', '?', '#']).next())
+            .and_then(|a| a.rsplit('@').next())
+            .unwrap_or_default();
+        let hote = adresses::hote(url).unwrap_or_default();
+        self.locales.iter().any(|p| *p == hote || p == autorite)
+    }
+
+    /// Embryon veut-elle joindre le PC ou le réseau de la maison ? D'après le nom seul,
+    /// ou aussi d'après le DNS (plus lent) si `dns`.
+    pub fn reseau_local(&self, url: &str, dns: bool) -> bool {
+        let local = if dns {
+            adresses::mene_au_reseau_local(url)
+        } else {
+            adresses::nom_local(url)
+        };
+        local && !self.locale_permise(url)
     }
 
     /// Aller à une adresse.
@@ -274,6 +307,17 @@ mod tests {
             g.url("https://x.org/setup.EXE?v=2"),
             Verdict::AValider("telechargement", _)
         ));
+    }
+
+    #[test]
+    fn reseau_local_ferme_sauf_exception() {
+        let g = Garde::default().avec_locales(&["127.0.0.1:8080".into(), "nas.local".into()]);
+        assert!(g.reseau_local("http://192.168.1.1/", false));
+        assert!(g.reseau_local("http://127.0.0.1:9222/json", false));
+        assert!(!g.reseau_local("http://127.0.0.1:8080/a", false));
+        assert!(!g.reseau_local("http://nas.local:5000/", false));
+        assert!(g.reseau_local("http://127.0.0.1:8080@192.168.1.1/", false));
+        assert!(!g.reseau_local("https://fr.wikipedia.org/", false));
     }
 
     #[test]

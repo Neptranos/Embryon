@@ -53,6 +53,11 @@ pub trait ToolBox: Send {
     fn specs(&self) -> Vec<ToolSpec>;
     /// Consignes ajoutées à l'invite système (prudence, mode d'emploi).
     fn consignes(&self) -> String;
+    /// Consignes propres à un groupe d'outils (voir [`crate::contexte::GROUPES`]), ajoutées
+    /// seulement quand il est chargé.
+    fn consignes_groupe(&self, _groupe: &str) -> String {
+        String::new()
+    }
     /// Exécute un appel (peut attendre une validation de Jérémie).
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
     /// Travaux qui ont besoin de toute la carte graphique (création d'image, de

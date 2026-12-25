@@ -1,6 +1,6 @@
 //! Conversation vocale en direct avec Embryon.
 
-use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Sender};
 
 use anyhow::{bail, Result};
@@ -132,9 +132,10 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
         let _ = t.send(Msg::Voice(e));
     })?;
 
-    // Réponses attendues de l'agent, dans l'ordre : true = à dire,
-    // false = abandonnée (l'utilisateur a coupé la parole).
-    let mut answers: VecDeque<bool> = VecDeque::new();
+    // Demandes dont la réponse est à dire (retirées si l'utilisateur coupe la parole).
+    let mut a_dire: HashSet<u64> = HashSet::new();
+    let mut numero = 0u64;
+    let mut dire = false;
     let mut begun = false;
     let mut quitting = false;
     while let Ok(m) = rx.recv() {
@@ -144,14 +145,19 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
                 match e {
                     VoiceEvent::Request(r) => {
                         println!("Toi : {r}");
-                        answers.push_back(true);
+                        numero += 1;
+                        a_dire.insert(numero);
                         agent.send(Request::Send {
                             text: r,
                             image: None,
+                            id: numero,
+                            contexte: None,
                         });
                     }
                     VoiceEvent::Interrupted => {
-                        answers.iter_mut().for_each(|a| *a = false);
+                        a_dire.clear();
+                        dire = false;
+                        agent.send(Request::Stop);
                         if begun {
                             println!();
                         }
@@ -160,8 +166,12 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
                     _ => {}
                 }
             }
+            Msg::Agent(Event::Debut { id }) => {
+                dire = a_dire.remove(&id);
+                begun = false;
+            }
             Msg::Agent(Event::Token { text }) => {
-                if answers.front() == Some(&true) {
+                if dire {
                     if text.is_empty() {
                         // Morceau vide : ce qui précède était une réflexion du modèle,
                         // pas la réponse. On se tait et on reprend à zéro.
@@ -184,7 +194,7 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
                 }
             }
             Msg::Agent(Event::Answer { gen_tps, .. }) => {
-                if answers.pop_front() == Some(true) {
+                if std::mem::take(&mut dire) {
                     if begun {
                         println!("  [{gen_tps:.0} tok/s]");
                     } else {
@@ -194,9 +204,10 @@ pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
                 }
                 begun = false;
             }
-            Msg::Agent(Event::Error { message }) => {
+            Msg::Agent(Event::Error { message }) => eprintln!("[erreur : {message}]"),
+            Msg::Agent(Event::Echec { message, .. }) => {
                 eprintln!("[erreur : {message}]");
-                if answers.pop_front() == Some(true) {
+                if std::mem::take(&mut dire) {
                     session.speak("Désolée, je n'ai pas réussi à répondre.");
                 }
                 begun = false;

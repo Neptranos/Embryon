@@ -206,6 +206,22 @@ jobs:
             & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
           }
           "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Mode portable (rien sur C:, Rust trouvé dans donnees)
+        shell: cmd
+        run: |
+          mkdir "essai portable\scripts\windows"
+          mkdir "essai portable\donnees\outils\cargo\bin"
+          copy scripts\windows\portable.cmd "essai portable\scripts\windows\" >nul
+          type nul > "essai portable\donnees\outils\cargo\bin\rustc.exe"
+          set "D=%CD%\essai portable\donnees"
+          call "essai portable\scripts\windows\portable.cmd"
+          if not "%TEMP%"=="%D%\tmp" (echo TEMP=%TEMP% & exit /b 1)
+          if not "%TMP%"=="%D%\tmp" (echo TMP=%TMP% & exit /b 1)
+          if not exist "%D%\tmp\" exit /b 1
+          if not "%EMBRYON_HOME%"=="%D%" (echo EMBRYON_HOME=%EMBRYON_HOME% & exit /b 1)
+          if not "%CARGO_HOME%"=="%D%\outils\cargo" (echo CARGO_HOME=%CARGO_HOME% & exit /b 1)
+          if not "%RUSTUP_HOME%"=="%D%\outils\rustup" exit /b 1
+          rmdir /s /q "essai portable"
       - name: Moteur de test = Edge (Chromium, comme le runtime WebView2 de la fenêtre)
         shell: pwsh
         run: |
@@ -446,6 +462,8 @@ jobs:
       - name: Essai de bout en bout (processeur)
         if: always()
         shell: pwsh
+        env:
+          RUST_LOG: embryon_runtime=debug,embryon_llm=info
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
       - name: Évolution (processeur) - s'exercer au code, mesure du jour, sans entraînement
         if: always()

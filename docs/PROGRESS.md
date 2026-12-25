@@ -3,14 +3,48 @@
 Ce fichier permet de reprendre le travail sans contexte : ce qui est fait, ce qui est vérifié,
 et la prochaine étape exacte. À mettre à jour à chaque étape.
 
-## État actuel
+## État actuel (25/12)
 
-- **Phase en cours** : 1 (fondations, validation CI) et 2 (MVP texte + image + mémoire) en parallèle.
-- **Branche de travail** : `claude/project-thread-8vxk9i` (PR vers `main`).
-- **Jérémie n'a pas accès à son PC pour l'instant** (retour prévu le 16 au soir ou le 17) : tout ce qui
-  peut l'être est validé en CI (GitHub Actions Windows + Vulkan logiciel Lavapipe). Les mesures réelles
-  sur la RX 6900 XT viendront du job `gpu-6900xt` dès qu'il aura lancé `INSTALLER.cmd` puis `RUNNER-GPU.cmd`
-  (runner auto-hébergé ; job actif seulement si la variable de dépôt `GPU_RUNNER` = 1).
+- **Les phases 1 à 6 sont dans `main`** (PR 1 à 5 fusionnées le 25/12, 185 tests réussis). Les sections par
+  phase ci-dessous gardent le détail ; leurs mentions de branches et de PR sont historiques.
+- **Audit complet** fait le 25/12 (points P, M, E, V, S, F, N, I, U, X). Jérémie a accepté les étapes 1 à 3 :
+  fusion, conversation fiable, protection des données.
+- **En cours** : conversation, fenêtre et documentation (branche `claude/project-thread-lytwp4`, section
+  suivante) ; protection des données (fil « Protéger les données d'Embryon ») ; essais sur la RX 6900 XT
+  (fil « Finir les tests sur la 6900 XT »).
+- **Décensurage reporté à la toute fin** (Jérémie, 25/12) : ne rien télécharger ni comparer d'ici là.
+- Règle de Jérémie : sur son PC, tout reste dans `L:\Embryon`.
+
+## Conversation fiable (étape 2 de l'audit, 25/12)
+
+| Point | Ce qui est fait |
+|---|---|
+| P1 outils trop gourmands | groupes d'outils (`crates/embryon-runtime/src/contexte.rs`) : chargés selon la demande ou par `activer_outils` ; tous chargés d'office à partir de 24K de contexte |
+| P2 contexte plein | début résumé, derniers échanges gardés mot pour mot, y compris au milieu d'une suite d'outils ; fait à l'avance quand Jérémie ne parle pas |
+| P3 réponses coupées | jusqu'à 8 192 tokens ; un appel d'outil coupé est signalé au modèle, qui recommence en morceaux |
+| P4 réflexion | mode réflexion de Gemma 4 pour les demandes difficiles, masqué, 2 048 tokens au plus (`[core] reflexion`) |
+| P5 Stop | bouton, Échap ou parole coupée ; vaut aussi pour les messages en file |
+| P6, arbitre | `Signaux` (agent.rs) : un message de Jérémie arrête tout travail de fond et n'est plus jamais « oublié » |
+| P9 carte graphique | un seul contexte partagé (`ChatSession::a_part`), bge-m3 sur le processeur, contexte choisi selon la mémoire libre, lecteur d'images sur le processeur si la carte est presque pleine |
+| P10 reprise | 3 essais de chargement, puis le petit modèle ; une demande en échec ne casse plus la suite |
+| P11 souvenirs | conversations relues aux moments calmes, par morceaux, sans rien sauter |
+| P12 pannes | `journaux/embryon.log` (sans contenu privé), raison des arrêts du moteur comprise |
+| U1 à U3 | vidéos affichées (CSP), une bulle par question (`Event::Debut`), saisie possible pendant une réponse |
+| M1 | humeur, avatar et vision dans `Send::contexte` : ni enregistrés, ni appris |
+
+L'agent entier est testé en CI avec un modèle minuscule (`crates/embryon-runtime/tests/agent.rs`, fabriqué par
+`scripts/dev/modele-minuscule.py`).
+
+**Mesures du 25/12 sur la RX 6900 XT** (autres programmes fermés) : 32K ne coûte que ~370 Mo de plus que 8K, à
+vitesse égale. Écriture : 74 t/s à 512 tokens, 60 à 8 000, 45 à 32 000. Lecture : 1 170 t/s au début, 129 vers
+32 000 : garder le cache, ne jamais tout relire. Les vitesses de lecture antérieures (3 000 à 4 294 t/s) étaient
+fausses. Cœur + bge-m3 + lecteur d'images tous sur la carte : le programme meurt (carte pleine).
+
+**À vérifier sur la carte** : taille choisie par `n_ctx = 0` et seuils de `taille_auto` (engine.rs) ; première
+image avec 32K ; qualité de la réflexion et des résumés avec le vrai modèle ; Stop à la voix.
+
+**Prochaine étape exacte** : fusionner cette PR et celle de la protection des données, refaire les essais sur la
+carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercices).
 
 ## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
 
@@ -75,6 +109,22 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
   heure par passe de 47 exemples (contexte 256, rang 8). `lora-test` complet non lancé sur le cœur : s'il réussit,
   il crée `coeur-entrainable.txt` et fait du cœur la base des experts, ce qui serait trop lent.
 
+## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
+
+| Point de l'audit | Fait |
+|---|---|
+| S10, F5 Rust | `rustc` donne d'abord la liste de ce qu'il lit (`--emit=dep-info`) ; tout fichier ou variable hors du projet = programme refusé, sans citer l'erreur. Sorties lues pendant la compilation. |
+| E12 langages appris | Compilateur : programme du dossier installé seulement, empreinte SHA-256 obligatoire, environnement vidé, commande montrée sur la carte. Limite : il tourne encore hors du bac à sable, et un programme pourrait lui faire lire un fichier du PC ; la carte le dit. |
+| S1 envois | Après un clic ou une saisie d'Embryon, les envois en arrière-plan demandent l'accord (une fois par destination et par page) ; balises coupées ; cadres d'autres sites compris. Non couverts : WebSocket et données glissées dans une adresse. |
+| S2 réseau local | PC et réseau de la maison fermés à Embryon (nom, DNS, redirection, cadre). Exceptions : `[navigateur] adresses_locales`. |
+| M6 sauvegarde | `Memory::sauvegarder_si_due` : copie chiffrée vérifiée dans `sauvegardes/` (7 récentes + une par mois, 6 mois). Deuxième copie facultative (`[memory] copie_sauvegardes`, Proton Drive de Jérémie : `S:\My files`), 3 gardées ; `coffre --restaurer derniere --depuis DOSSIER`. |
+| S6 experts | Experts tirés des conversations scellés (`crates/embryon-runtime/src/scelles.rs`) ; rapports sans citation ; restes d'une séance coupée effacés. En clair pendant l'entraînement seulement (l'outil lit un fichier). |
+| X1, X2 portable | `scripts/windows/portable.cmd` : TEMP, Rust et FFmpeg dans `donnees`. |
+
+Les appels à `sauvegarder_si_due` et `scelles::charger_lora` dans `agent.rs` sont faits dans la PR 7.
+
+**Reste** : essai du mode portable et du navigateur sur le PC de Jérémie.
+
 ## Phase 1 — Fondations
 
 | Élément | État |
@@ -84,12 +134,12 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 | Discussion au format Gemma 4 (`embryon chat`) | fait, format vérifié par test unitaire |
 | Mesure de vitesse (`embryon bench`) | fait |
 | Test LoRA (`embryon lora-test`, via QVAC Fabric `llama-finetune-lora`) | fait |
-| Installation Windows en un clic (`INSTALLER.cmd`, `TESTER.cmd`) | fait, non testé sur le PC |
-| CI Linux (fmt, clippy, tests) | à vérifier sur la PR |
-| CI Windows (compilation Vulkan exacte + `embryon info` sur Lavapipe) | à vérifier sur la PR |
+| Installation Windows en un clic (`INSTALLER.cmd`, `TESTER.cmd`) | fait, installé sur le PC de Jérémie (mode portable) |
+| CI Linux (fmt, clippy, tests) | verte |
+| CI Windows (compilation Vulkan exacte + `embryon info` sur Lavapipe) | verte |
 | CI test LoRA Gemma 4 (fumée Vulkan Lavapipe + test complet processeur) | à lancer (commit avec `[lora]`) |
-| Runner GPU auto-hébergé (`RUNNER-GPU.cmd`) + job CI `gpu-6900xt` | fait, en attente du PC de Jérémie |
-| Mesures réelles sur la RX 6900 XT | en attente (job `gpu-6900xt`) |
+| Runner GPU auto-hébergé (`RUNNER-GPU.cmd`) + job CI `gpu-6900xt` | fait, pas encore installé |
+| Mesures réelles sur la RX 6900 XT | faites à la main (sections ci-dessus) |
 
 Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust, avec une vitesse mesurée
 (sur la carte de Jérémie).
@@ -108,16 +158,6 @@ Critère de sortie de la phase 1 : le cœur MoE répond depuis le programme Rust
 | Base documentaire (`embryon docs ajouter` : texte, code, PDF → morceaux + vecteurs dans le coffre ; extraits rappelés dans le chat) | fait, testé (stockage) |
 | Essai de bout en bout `embryon essai` (mémoire par le sens, image, agent complet dans un coffre temporaire, rappel d'une conversation à l'autre) ; dans TESTER.cmd, le job GPU et le job CI `essai-agent` (`[essai]`, processeur, Gemma 4 E2B) | fait, **réussi en CI** (2026-12-15 : mémoire 4/5, souvenirs retenus puis rappelés ; E2B processeur 11 tokens/s) |
 | Interface Tauri (`apps/embryon-ui`, `embryon-fenetre.exe`, lancé par `EMBRYON.cmd`) : coffre, discussion en flux, image jointe, panneau des souvenirs ; agent sur son propre fil (`crates/embryon-runtime/src/agent.rs`) | fait, compile (Linux) |
-
-## Prochaine étape exacte
-
-1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
-   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
-2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
-3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
-   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
-   vérifie seulement que les outils se compilent et démarrent.
-4. Phase 3 (voix) : voir la section « Phase 3 — Voix » ci-dessous (fil dédié, PR #2).
 
 ## Phase 3 — Voix (fil parallèle, branche `claude/project-thread-rmrbxw`)
 
@@ -220,16 +260,6 @@ Tout est dans deux bibliothèques à part, branchées dans la fenêtre (`EMBRYON
    Puis : retouche photo, vidéo, pause de Gemma pendant la création (décidée par Jérémie).
    Puis : accessoires autonomes (découverte, courtier matériel, clé USB) et sons ambiants.
    Home Assistant : Jérémie n'en a pas (2026-12-16). Option : commentaires spontanés de la vision en direct.
-
-**Prochaine étape exacte (fondations, phases 1-2)** :
-1. Jérémie (retour le 16 au soir ou le 17) : `INSTALLER.cmd` puis `RUNNER-GPU.cmd` ; ensuite chaque
-   envoi lance le job `gpu-6900xt` (LoRA Vulkan, essai avec image, mesures de vitesse).
-2. Lire les résultats du job GPU et ajuster (VRAM du cœur 26B-A4B, `moe_on_cpu`, contexte).
-3. Le test LoRA ne peut être validé que sur le GPU : le moteur processeur de QVAC Fabric n'a pas
-   OUT_PROD pour le gradient de l'attention de Gemma 4 (vu en CI le 2026-12-16) ; le job `lora-gemma4`
-   vérifie seulement que les outils se compilent et démarrent.
-4. La phase 3 (voix) est menée par un autre fil (PR #2) ; ne pas toucher à `crates/embryon-voice`,
-   `asr.rs`, `ecoute.rs` ici.
 
 ## Phase 5 — Évolution autonome (fil parallèle, branche `claude/project-thread-cwl5c5`)
 
@@ -418,8 +448,8 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
   modèle Jinja officiel ; l'API C de llama.cpp ne connaît pas Gemma 4.
 - QVAC Fabric figé au commit `e89ce354fa05f9452221c77c4175eb7bf6997e34` (`scripts/windows/commun.ps1`).
   Il annonce l'entraînement LoRA de Gemma 4 (dense et MoE) sur Vulkan, Windows compris.
-- Gemma 4 E2B/E4B sont des modèles denses (pas MoE) ; le LoRA local se fait sur eux, le cœur
-  26B-A4B ne tient pas en entraînement sur 16 Go.
+- Gemma 4 E2B/E4B sont des modèles denses (pas MoE) ; le LoRA local se fait sur eux. Le cœur 26B-A4B
+  démarre son entraînement sur la carte, mais il faut plus d'une heure par passe (17/12).
 - Lavapipe est ignoré par défaut par llama.cpp : en CI, `GGML_VK_VISIBLE_DEVICES=0`.
 - SQLCipher compilé avec OpenSSL embarqué (`rusqlite` feature `bundled-sqlcipher-vendored-openssl`) :
   sous Windows il faut Strawberry Perl (`OPENSSL_SRC_PERL`), installé par `INSTALLER.cmd`.
@@ -443,3 +473,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.
 - 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
+- 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).

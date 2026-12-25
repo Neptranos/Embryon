@@ -11,7 +11,13 @@ pub fn load_embedder_model<'e>(cfg: &Config, engine: &'e Engine) -> Option<Model
     if !path.is_file() {
         return None;
     }
-    match engine.load(&path, &LoadOptions::default()) {
+    match engine.load(
+        &path,
+        &LoadOptions {
+            n_gpu_layers: cfg.memory.n_gpu_layers,
+            moe_on_cpu: false,
+        },
+    ) {
         Ok(m) => Some(m),
         Err(e) => {
             eprintln!("  ⚠ modèle d'embeddings non chargé : {e:#}");

@@ -215,16 +215,23 @@ impl Humeur {
     }
 }
 
-/// Ajoute les indices à un message (rien s'il n'y en a pas).
-pub fn annoter(texte: String, indices: &[String]) -> String {
+/// Note pour cette réponse seulement : elle ne se mélange jamais au message de Jérémie, qui
+/// est gardé et appris tel qu'il l'a écrit (rien s'il n'y a pas d'indice).
+pub fn note(indices: &[String]) -> Option<String> {
     if indices.is_empty() {
-        return texte;
+        return None;
     }
-    format!(
-        "{texte}\n\n(Indices sur l'état de Jérémie, mesurés par rapport à ses habitudes, à \
+    Some(format!(
+        "(Indices sur l'état de Jérémie, mesurés par rapport à ses habitudes, à \
          interpréter avec prudence et à ne pas lui répéter tels quels : {}.)",
         indices.join(" ; ")
-    )
+    ))
+}
+
+/// Réunit les notes jointes à un message.
+pub fn reunir(notes: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let v: Vec<String> = notes.into_iter().flatten().collect();
+    (!v.is_empty()).then(|| v.join("\n"))
 }
 
 fn indices_ecrit(
@@ -490,8 +497,14 @@ mod tests {
 
     #[test]
     fn annotation() {
-        assert_eq!(annoter("Salut".into(), &[]), "Salut");
-        assert!(annoter("Salut".into(), &["a".into(), "b".into()])
+        assert_eq!(note(&[]), None);
+        assert_eq!(reunir([None, None]), None);
+        assert_eq!(
+            reunir([Some("a".into()), None, Some("b".into())]).as_deref(),
+            Some("a\nb")
+        );
+        assert!(note(&["a".into(), "b".into()])
+            .unwrap()
             .ends_with("prudence et à ne pas lui répéter tels quels : a ; b.)"));
     }
 }

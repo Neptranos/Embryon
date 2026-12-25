@@ -18,14 +18,15 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::code::{fin, Issue, Langage, Verificateur};
+use crate::compilation;
 
 /// Nom du fichier de recette dans le dossier d'un langage.
 pub const RECETTE: &str = "recette.toml";
@@ -52,7 +53,8 @@ pub enum Execution {
     /// s'exécute, dans le bac à sable.
     Compilateur {
         /// Commande ; `{source}`, `{sortie}` et `{dossier}` sont remplacés. Le
-        /// premier élément est cherché dans le dossier du langage, sinon dans le PATH.
+        /// premier élément est un programme du dossier du langage (chemin relatif) :
+        /// jamais un programme du PC.
         commande: Vec<String>,
         /// Variables d'environnement (mêmes remplacements).
         #[serde(default)]
@@ -70,8 +72,8 @@ pub struct Telechargement {
     /// `zip`, `tar.gz` : à extraire dans le dossier du langage (rien = garder tel quel).
     #[serde(default)]
     pub extraire: Option<String>,
-    /// Empreinte SHA-256 attendue, si le projet la publie (sinon elle est relevée au
-    /// téléchargement et notée dans la recette).
+    /// Empreinte SHA-256 attendue. Obligatoire pour un compilateur, qui tourne sur le
+    /// PC ; pour un interpréteur WebAssembly, elle est relevée si elle manque.
     #[serde(default)]
     pub sha256: Option<String>,
 }
@@ -120,6 +122,25 @@ fn chemin_relatif_sur(p: &str) -> bool {
         && !p.starts_with(['/', '\\'])
         && !p.contains(':')
         && !p.split(['/', '\\']).any(|c| c == ".." || c.is_empty())
+}
+
+/// Programme du compilateur, relatif au dossier du langage (« {dossier}/ » toléré).
+fn programme_local(p: &str) -> &str {
+    p.strip_prefix("{dossier}")
+        .map(|r| r.trim_start_matches(['/', '\\']))
+        .unwrap_or(p)
+}
+
+/// Un argument désigne-t-il un endroit du PC hors des dossiers prévus (`..`, `C:\…`) ?
+fn sort_du_dossier(a: &str) -> bool {
+    let b = a.as_bytes();
+    let lecteur = b.windows(3).enumerate().any(|(i, w)| {
+        w[0].is_ascii_alphabetic()
+            && w[1] == b':'
+            && matches!(w[2], b'/' | b'\\')
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+    });
+    lecteur || a.contains("\\\\") || a.split(['/', '\\', '=']).any(|c| c == "..")
 }
 
 impl Recette {
@@ -209,9 +230,31 @@ impl Recette {
                     bail!("les arguments doivent contenir {{fichier}}");
                 }
             }
-            Execution::Compilateur { commande, .. } => {
+            Execution::Compilateur { commande, env } => {
                 if commande.is_empty() {
                     bail!("commande de compilation vide");
+                }
+                let exe = programme_local(&commande[0]);
+                if !chemin_relatif_sur(exe) || exe.contains(['{', '}']) {
+                    bail!(
+                        "compilateur refusé : {} (il doit être dans le dossier installé, avec un \
+                         chemin relatif)",
+                        commande[0]
+                    );
+                }
+                if let Some(a) = commande[1..]
+                    .iter()
+                    .chain(env.values())
+                    .find(|a| sort_du_dossier(a))
+                {
+                    bail!("argument refusé, il sort du dossier du langage : {a}");
+                }
+                if let Some(t) = self.installation.iter().find(|t| t.sha256.is_none()) {
+                    bail!(
+                        "empreinte SHA-256 obligatoire pour un compilateur : {} (cherche celle \
+                         que le projet publie avec le fichier)",
+                        t.fichier
+                    );
                 }
                 if !commande.iter().any(|a| a.contains("{sortie}"))
                     || !commande.iter().any(|a| a.contains("{source}"))
@@ -408,6 +451,18 @@ impl LangageInstalle {
         })
     }
 
+    /// Programme du compilateur : un fichier qui est bien dans le dossier du langage
+    /// (un lien qui en sortirait est refusé).
+    fn compilateur(&self, commande: &str) -> Result<PathBuf> {
+        let racine = self.dossier.canonicalize()?;
+        let exe = programme_local(commande);
+        [exe.to_owned(), format!("{exe}.exe")]
+            .iter()
+            .filter_map(|n| racine.join(n).canonicalize().ok())
+            .find(|p| p.is_file() && p.starts_with(&racine))
+            .with_context(|| format!("compilateur {exe} absent du dossier du langage"))
+    }
+
     /// Compile (60 s au plus) puis exécute le module dans le bac à sable. `Ok(Err(…))`
     /// = le programme ne compile pas.
     fn compiler_et_lancer(
@@ -430,43 +485,20 @@ impl LangageInstalle {
             ("{sortie}", w.as_str()),
             ("{dossier}", dl.as_str()),
         ];
-        let exe = remplacer(&commande[0], &paires);
-        let local = self.dossier.join(&exe);
-        let mut c = Command::new(if local.is_file() {
-            local
-        } else {
-            PathBuf::from(&exe)
-        });
+        let exe = self.compilateur(&commande[0])?;
+        let mut c = Command::new(exe);
         c.args(commande[1..].iter().map(|a| remplacer(a, &paires)))
-            .current_dir(d)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .current_dir(d);
+        // Rien de l'environnement du PC ; ses dossiers personnels et temporaires sont
+        // ceux de la compilation. La recette peut ajouter ses propres variables.
+        compilation::environnement_minimal(&mut c, d, &[]);
+        for k in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+            c.env(k, d);
+        }
         for (k, v) in env {
             c.env(k, remplacer(v, &paires));
         }
-        let mut enfant = c
-            .spawn()
-            .with_context(|| format!("lancement du compilateur {exe}"))?;
-        let debut = Instant::now();
-        let statut = loop {
-            if let Some(s) = enfant.try_wait()? {
-                break Some(s);
-            }
-            if debut.elapsed() > Duration::from_secs(60) {
-                let _ = enfant.kill();
-                let _ = enfant.wait();
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let mut texte = String::new();
-        if let Some(mut e) = enfant.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut e, &mut texte);
-        }
-        if let Some(mut o) = enfant.stdout.take() {
-            let _ = std::io::Read::read_to_string(&mut o, &mut texte);
-        }
+        let (statut, texte) = compilation::lancer(c, compilation::LIMITE)?;
         match statut {
             None => return Ok(Err("compilation trop longue".into())),
             Some(s) if !s.success() || !wasm.is_file() => return Ok(Err(fin(&texte, 1500))),
@@ -730,6 +762,57 @@ fichier = "qjs-wasi.wasm"
         let mut m = r;
         m.exercices = vec!["n'importe".into()];
         assert!(m.verifier().is_err());
+    }
+
+    #[test]
+    fn compilateur_limite_au_dossier_installe() {
+        let mut r = Recette::lire(JS).unwrap();
+        r.installation[0].sha256 = Some("a".repeat(64));
+        let avec = |c: &[&str]| {
+            let mut m = r.clone();
+            m.execution = Execution::Compilateur {
+                commande: c.iter().map(|x| x.to_string()).collect(),
+                env: BTreeMap::new(),
+            };
+            m
+        };
+        let ok = avec(&["bin/tinygo", "build", "-o", "{sortie}", "{source}"]);
+        ok.verifier().unwrap();
+        avec(&["{dossier}/zig", "-o{sortie}", "{source}"])
+            .verifier()
+            .unwrap();
+        for exe in [
+            "C:\\Windows\\System32\\cmd.exe",
+            "/bin/sh",
+            "../autre/x",
+            "{dossier}/../x",
+            "{source}",
+        ] {
+            assert!(
+                avec(&[exe, "{sortie}", "{source}"]).verifier().is_err(),
+                "{exe}"
+            );
+        }
+        for a in [
+            "-I../..",
+            "--lib=C:/Users",
+            "{dossier}/../..",
+            "\\\\serveur\\x",
+        ] {
+            // « -I../.. » contient bien un composant « .. » après la première barre.
+            assert!(
+                avec(&["cc", a, "{sortie}", "{source}"]).verifier().is_err(),
+                "{a}"
+            );
+        }
+        // Sans empreinte : refusé pour un compilateur.
+        let mut m = ok;
+        m.installation[0].sha256 = None;
+        assert!(m
+            .verifier()
+            .unwrap_err()
+            .to_string()
+            .contains("obligatoire"));
     }
 
     #[test]

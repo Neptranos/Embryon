@@ -5,18 +5,61 @@
 //! La compilation elle-même ne lance aucun code du programme : un fichier seul, sans
 //! Cargo ni dépendances, donc sans script de build ni macro procédurale étrangère. Elle
 //! est limitée en temps.
+//!
+//! Elle pourrait en revanche **lire** le PC (`include_str!`, `#[path]`, `env!`…). Une
+//! première passe demande donc à rustc la liste exacte des fichiers et des variables
+//! qu'il a lus (`--emit=dep-info`) : au moindre fichier hors du projet, le programme est
+//! refusé avant d'être compilé, et les messages d'erreur, qui pourraient citer ce
+//! fichier, ne sont pas rendus.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 
 use crate::code::{fin, Issue, Langage, Verificateur};
+use crate::compilation;
 
 /// Cible WebAssembly utilisée.
 pub const CIBLE: &str = "wasm32-wasip1";
+
+/// Variables dont rustc (lancé par rustup) a besoin pour se trouver lui-même.
+const POUR_RUSTC: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+];
+
+/// Lit la liste écrite par `--emit=dep-info` : rend la raison du refus si le programme a
+/// fait lire un fichier hors de `dossier` ou une variable d'environnement.
+fn lecture_interdite(deps: &str, dossier: &Path) -> Option<String> {
+    if deps.lines().any(|l| l.starts_with("# env-dep:")) {
+        return Some("il lit une variable d'environnement du PC à la compilation".into());
+    }
+    let Ok(racine) = dossier.canonicalize() else {
+        return Some("dossier du projet introuvable".into());
+    };
+    // Une ligne « fichier: » par fichier lu (les espaces y sont précédés de « \\ »).
+    deps.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.strip_suffix(':'))
+        .any(|f| {
+            !dossier
+                .join(f.replace("\\ ", " "))
+                .canonicalize()
+                .is_ok_and(|c| c.starts_with(&racine))
+        })
+        .then(|| {
+            "il inclut un fichier extérieur au projet (include_str!, include!, #[path]…). \
+             Mets les données dans le code"
+                .into()
+        })
+}
 
 static COMPTEUR: AtomicU64 = AtomicU64::new(0);
 
@@ -27,7 +70,8 @@ pub struct RustWasi {
 }
 
 impl RustWasi {
-    /// Trouve `rustc` (variable `EMBRYON_RUSTC`, sinon `~/.cargo/bin`, sinon le PATH)
+    /// Trouve `rustc` (variable `EMBRYON_RUSTC`, sinon `CARGO_HOME`, sinon
+    /// `~/.cargo/bin`, sinon le PATH)
     /// et vérifie que la cible WebAssembly est installée
     /// (`rustup target add wasm32-wasip1`, fait par INSTALLER.cmd).
     pub fn trouver(travail: &Path) -> Result<Self> {
@@ -35,6 +79,7 @@ impl RustWasi {
         let candidats: Vec<PathBuf> = std::env::var_os("EMBRYON_RUSTC")
             .map(PathBuf::from)
             .into_iter()
+            .chain(std::env::var_os("CARGO_HOME").map(|h| PathBuf::from(h).join("bin").join(exe)))
             .chain(
                 std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                     .map(|h| PathBuf::from(h).join(".cargo").join("bin").join(exe)),
@@ -86,67 +131,79 @@ impl RustWasi {
         r
     }
 
+    /// rustc dans le dossier du projet, sans les variables d'environnement du PC.
+    fn commande(&self, dossier: &Path) -> Command {
+        let mut c = Command::new(&self.rustc);
+        c.current_dir(dossier);
+        compilation::environnement_minimal(&mut c, dossier, POUR_RUSTC);
+        c.args([
+            "--edition",
+            "2021",
+            "--target",
+            CIBLE,
+            "--crate-name",
+            "main",
+        ]);
+        c
+    }
+
     fn executer_dans(
         &self,
         dossier: &Path,
         fichiers: &[(&str, &str)],
         limite: Duration,
     ) -> Result<Issue> {
-        let source = dossier.join("main.rs");
         let wasm = dossier.join("main.wasm");
         for (n, contenu) in fichiers {
             std::fs::write(dossier.join(n), contenu)?;
         }
-        let mut enfant = Command::new(&self.rustc)
-            .args([
-                "--edition",
-                "2021",
-                "--target",
-                CIBLE,
-                "-C",
-                "opt-level=1",
-                "--crate-name",
-                "main",
-            ])
-            .arg("-o")
-            .arg(&wasm)
-            .arg(&source)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("lancement de rustc")?;
-        // Compilation limitée à 60 s.
-        let debut = Instant::now();
-        let statut = loop {
-            if let Some(s) = enfant.try_wait()? {
-                break Some(s);
-            }
-            if debut.elapsed() > Duration::from_secs(60) {
-                let _ = enfant.kill();
-                let _ = enfant.wait();
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        let echec = |erreur: String| {
+            Ok(Issue {
+                reussi: false,
+                erreur,
+                ..Issue::default()
+            })
         };
-        let mut erreurs = String::new();
-        if let Some(mut e) = enfant.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut e, &mut erreurs);
+        // 1. Qu'est-ce que ce programme fait lire à rustc ?
+        let deps = dossier.join("main.d");
+        let mut c = self.commande(dossier);
+        c.arg(format!("--emit=dep-info={}", deps.display()))
+            .arg("main.rs");
+        let (statut, erreurs) = compilation::lancer(c, compilation::LIMITE)?;
+        let Some(statut) = statut else {
+            return echec("compilation trop longue".into());
+        };
+        match std::fs::read_to_string(&deps) {
+            Ok(d) => {
+                if let Some(r) = lecture_interdite(&d, dossier) {
+                    return echec(format!("programme refusé : {r}"));
+                }
+            }
+            // Pas de liste : rustc s'est arrêté à la lecture du texte (guillemet ou
+            // accolade manquante), avant toute inclusion. Dans le doute, on se tait.
+            Err(_) => {
+                let suspect = fichiers
+                    .iter()
+                    .any(|(_, t)| t.contains("include") || t.contains("path"));
+                return echec(if suspect {
+                    "le programme ne compile pas (erreur de syntaxe)".into()
+                } else {
+                    fin(&erreurs, 1500)
+                });
+            }
         }
+        if !statut.success() {
+            return echec(fin(&erreurs, 1500));
+        }
+        // 2. Compilation.
+        let mut c = self.commande(dossier);
+        c.args(["-C", "opt-level=1", "-o"])
+            .arg(&wasm)
+            .arg("main.rs");
+        let (statut, erreurs) = compilation::lancer(c, compilation::LIMITE)?;
         match statut {
-            None => {
-                return Ok(Issue {
-                    reussi: false,
-                    erreur: "compilation trop longue".into(),
-                    ..Issue::default()
-                })
-            }
-            Some(s) if !s.success() => {
-                return Ok(Issue {
-                    reussi: false,
-                    erreur: fin(&erreurs, 1500),
-                    ..Issue::default()
-                })
-            }
+            None => return echec("compilation trop longue".into()),
+            Some(s) if !s.success() => return echec(fin(&erreurs, 1500)),
             _ => {}
         }
         let bac = embryon_sandbox::Bac::charger(&wasm, None, &dossier.join("bac"), None)?;
@@ -256,6 +313,68 @@ mod tests {
         assert!(r
             .executer_projet(&[("main.rs", "fn main(){}"), ("../x.rs", "")], l)
             .is_err());
+    }
+
+    #[test]
+    fn ne_lit_pas_le_pc_a_la_compilation() {
+        let Some(r) = rust() else { return };
+        let l = Duration::from_secs(20);
+        let d = std::env::temp_dir().join(format!("embryon secret {}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("prive.txt");
+        std::fs::write(&f, "MOTSECRET-42 ligne").unwrap();
+        let p = f.to_string_lossy().replace('\\', "/");
+        for programme in [
+            format!("fn main() {{ println!(\"{{}}\", include_str!(\"{p}\")); }}"),
+            format!("fn main() {{ let _ = include_bytes!(\"{p}\"); }}"),
+            format!("fn main() {{ let x = include!(\"{p}\"); }}"),
+            format!("compile_error!(include_str!(\"{p}\")); fn main() {{}}"),
+            format!("const _: () = panic!(include_str!(\"{p}\")); fn main() {{}}"),
+            format!("#[path = \"{p}\"] mod x; fn main() {{}}"),
+            format!(
+                "macro_rules! m {{ ($n:ident) => {{ $n!(\"{p}\") }} }} \
+                 fn main() {{ let _ = m!(include_str); }}"
+            ),
+            "fn main() { let _ = option_env!(\"PATH\"); }".to_string(),
+        ] {
+            let i = r.executer(Langage::Rust, &programme, l).unwrap();
+            assert!(!i.reussi, "accepté : {programme}");
+            assert!(i.erreur.contains("refusé"), "{programme} → {}", i.erreur);
+            assert!(!i.erreur.contains("MOTSECRET"), "{}", i.erreur);
+        }
+        // Inclure un fichier du projet reste permis.
+        let i = r
+            .executer_projet(
+                &[
+                    (
+                        "main.rs",
+                        "fn main() { assert!(include_str!(\"donnees.rs\").contains(\"abc\")); }",
+                    ),
+                    ("donnees.rs", "// abc"),
+                ],
+                l,
+            )
+            .unwrap();
+        assert!(i.reussi, "{}", i.erreur);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn beaucoup_d_erreurs_ne_bloquent_pas() {
+        let Some(r) = rust() else { return };
+        let corps: String = (0..400)
+            .map(|i| format!("let a{i}: i32 = \"x\";\n"))
+            .collect();
+        let debut = std::time::Instant::now();
+        let i = r
+            .executer(
+                Langage::Rust,
+                &format!("fn main() {{ {corps} }}"),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(i.erreur.contains("mismatched types"), "{}", i.erreur);
+        assert!(debut.elapsed() < Duration::from_secs(40));
     }
 
     #[test]

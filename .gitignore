@@ -1,5 +1,6 @@
 /target
 *.gguf
+!/crates/embryon-runtime/tests/donnees/*.gguf
 /embryon.toml
 *.log
 .vscode/
