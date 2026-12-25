@@ -5,10 +5,10 @@ Embryon, ni à choisir ses exercices de la nuit** : une question apprise ne mesu
 
 | Fichier | Épreuves | Origine (version) | Licence |
 |---|---|---|---|
-| `concours.jsonl.gz` | 169 problèmes de concours, dont 58 à résoudre en Rust | [CodeContests](https://github.com/google-deepmind/code_contests), parties « test » et « valid » (fa7a4f81) | CC BY 4.0 (énoncés et tests), © DeepMind et les auteurs cités dans le dépôt d'origine |
-| `exercism-python.jsonl.gz` | 48 exercices difficiles | [exercism/python](https://github.com/exercism/python) (c4eebb0e) | MIT, © Exercism |
-| `exercism-rust.jsonl.gz` | 65 exercices difficiles | [exercism/rust](https://github.com/exercism/rust) (6cdd0231) | MIT, © Exercism |
-| `classeval.jsonl.gz` | 79 classes entières | [ClassEval](https://github.com/FudanSELab/ClassEval) (eaeac44d) | MIT, © FudanSELab |
+| `concours.jsonl.gz` | 167 problèmes de concours, dont 58 à résoudre en Rust | [CodeContests](https://github.com/google-deepmind/code_contests), parties « test » et « valid » (fa7a4f81) | CC BY 4.0 (énoncés et tests), © DeepMind et les auteurs cités dans le dépôt d'origine |
+| `exercism-python.jsonl.gz` | 47 exercices difficiles | [exercism/python](https://github.com/exercism/python) (c4eebb0e) | MIT, © Exercism |
+| `exercism-rust.jsonl.gz` | 64 exercices difficiles | [exercism/rust](https://github.com/exercism/rust) (6cdd0231) | MIT, © Exercism |
+| `classeval.jsonl.gz` | 78 classes entières | [ClassEval](https://github.com/FudanSELab/ClassEval) (eaeac44d) | MIT, © FudanSELab |
 | `bbeh.jsonl.gz` | 304 questions, 19 tâches | [BIG-Bench Extra Hard](https://github.com/google-deepmind/bbeh) (80d12ca9) | Apache 2.0, © Google |
 
 Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :

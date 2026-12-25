@@ -374,7 +374,8 @@ impl Discussion {
     }
 }
 
-/// Minuscules, sans espaces ni ponctuation : « 5 821 € » contient « 5821 ».
+/// Minuscules, sans espaces ni ponctuation : « 5 821 € » contient « 5821 ». `attendu` peut
+/// donner plusieurs écritures, séparées par `|`.
 fn contient(texte: &str, attendu: &str) -> bool {
     let net = |s: &str| -> String {
         s.to_lowercase()
@@ -382,7 +383,8 @@ fn contient(texte: &str, attendu: &str) -> bool {
             .filter(|c| c.is_alphanumeric())
             .collect()
     };
-    net(texte).contains(&net(attendu))
+    let texte = net(texte);
+    attendu.split('|').any(|a| texte.contains(&net(a)))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -403,7 +405,12 @@ struct Bilan {
 
 impl Bilan {
     fn noter(&mut self, nom: &str, reussi: bool, detail: impl Into<String>) {
-        let detail = detail.into();
+        let detail: String = detail.into();
+        let mut court: String = detail.trim().chars().take(400).collect();
+        if court.len() < detail.trim().len() {
+            court.push('…');
+        }
+        let detail = court;
         eprintln!(
             "{} {nom} ({detail})",
             if reussi { "ok    " } else { "DÉFAUT" }
@@ -510,7 +517,7 @@ const FAITS: &[(&str, &str, &str)] = &[
     (
         "Le plombier passe jeudi à 16 h 30.",
         "À quelle heure passe le plombier ?",
-        "16",
+        "16 h 30|16:30|16 heures 30|16 heures et demie|4 heures et demie",
     ),
 ];
 
@@ -905,9 +912,10 @@ fn journee(
     b.noter(
         "Aucun message sans réponse",
         echecs.is_empty() && d.erreurs.is_empty(),
-        [echecs.as_slice(), d.erreurs.as_slice()]
-            .concat()
-            .join(" ; "),
+        match [echecs.as_slice(), d.erreurs.as_slice()].concat() {
+            v if v.is_empty() => "aucun échec".to_owned(),
+            v => v.join(" ; "),
+        },
     );
     let code = d.code_secours.clone();
     let retenus = d.fermer()?;
@@ -1243,6 +1251,7 @@ mod tests {
     fn attendus_reconnus() {
         assert!(contient("Le budget est de 5 821 €.", "5821"));
         assert!(contient("**KX-1379**", "KX-1379"));
+        assert!(contient("À 16h30.", "16 h 30|16:30"));
         assert!(!contient("Je ne sais pas.", "42"));
     }
 

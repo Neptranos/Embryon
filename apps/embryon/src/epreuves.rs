@@ -293,7 +293,15 @@ impl Salle {
                 return Ok(f);
             }
         }
-        Ok(d.join(format!("examen_{}.jsonl", stamp())))
+        // Deux modèles d'un duel peuvent commencer dans la même seconde.
+        let nom = stamp();
+        Ok((1..)
+            .map(|i| match i {
+                1 => d.join(format!("examen_{nom}.jsonl")),
+                i => d.join(format!("examen_{nom}_{i}.jsonl")),
+            })
+            .find(|f| !f.exists())
+            .unwrap_or_default())
     }
 
     fn passer(&self, cfg: &Config, m: &mut dyn Modele, limite: Option<Instant>) -> Result<Examen> {

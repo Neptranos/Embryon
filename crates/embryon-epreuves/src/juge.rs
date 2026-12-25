@@ -298,6 +298,8 @@ const LANCEUR: &str = r#"import os, sys, unittest
 def _lancer():
     secret, attendus, ecrire = "@SECRET@", @N@, sys.stdout.write
     os.remove(os.path.abspath(__file__))
+    # Seul dossier où les tests peuvent créer leurs fichiers.
+    os.chdir("/travail")
     charger = unittest.defaultTestLoader.loadTestsFromModule
     lanceur = unittest.TextTestRunner(stream=sys.stderr, verbosity=0)
     r = lanceur.run(charger(__import__("epreuve_tests")))
