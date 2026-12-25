@@ -257,6 +257,10 @@ pub enum Partie {
     Banc,
     /// Ni l'un ni l'autre (exemples de l'article MBPP, validation).
     Reserve,
+    /// Examen final, tenu par le fil « tests exigeants » (HumanEval, MBPP 11-510…) :
+    /// jamais appris, et jamais utilisé non plus pour décider la nuit (sinon Embryon
+    /// finirait choisie pour le réussir).
+    Examen,
 }
 
 /// Un exercice de programmation avec ses tests.
@@ -359,9 +363,12 @@ impl Exercice {
                 if let Some((_, droite)) = v.rsplit_once("==") {
                     v = droite.trim().to_owned();
                 }
+                // Une **valeur** seulement (audit E14 : recopier l'appel suffisait) : la
+                // prédiction est lue par `ast.literal_eval`, qui refuse tout calcul.
                 return format!(
-                    "{}\n\nassert {} == ({}), 'mauvaise prédiction'\n",
-                    self.entete, self.enonce, v
+                    "{}\n\nimport ast as __ast\n__prediction = __ast.literal_eval({:?})\n\
+                     assert {} == __prediction, 'mauvaise prédiction'\n",
+                    self.entete, v, self.enonce
                 );
             }
             Genre::TrouverBug => {
@@ -580,11 +587,13 @@ fn sans_main(code: &str) -> String {
 }
 
 /// Résultat de l'exécution d'un programme de test.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Issue {
     pub reussi: bool,
     /// Fin de la sortie d'erreur (pour corriger une solution).
     pub erreur: String,
+    /// Sortie standard (début), où [`juger`] cherche la marque de fin des tests.
+    pub sortie: String,
 }
 
 /// Ce qui exécute un programme de test.
@@ -593,6 +602,12 @@ pub trait Verificateur {
 
     /// Langages que ce vérificateur sait exécuter.
     fn langages(&self) -> Vec<Langage>;
+
+    /// Instruction qui affiche `texte` dans `langage` (pour la marque de fin des tests).
+    /// Python et Rust sont connus de [`juger`] ; un langage appris la donne par sa recette.
+    fn afficher(&self, _langage: Langage, _texte: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Le bac à sable d'Embryon (CPython WASI dans wasmtime).
@@ -619,6 +634,7 @@ impl Verificateur for embryon_sandbox::Python {
         Ok(Issue {
             reussi: r.code == Some(0) && !r.temps_depasse,
             erreur,
+            sortie: r.sortie,
         })
     }
 }
@@ -636,8 +652,73 @@ pub(crate) fn fin(s: &str, max: usize) -> String {
 }
 
 /// Juge une réponse.
+///
+/// Un code de sortie nul ne suffit pas : un programme qui s'arrête avant les tests
+/// (`sys.exit(0)`, `os._exit(0)`, `std::process::exit(0)`…) en a un aussi (audit E13 :
+/// 58 tricheries sur 58 acceptées). Une **marque** tirée au hasard est donc affichée
+/// après le dernier test, et la réponse n'est juste que si elle apparaît.
 pub fn juger(v: &dyn Verificateur, ex: &Exercice, reponse: &str) -> Result<Issue> {
-    v.executer(ex.langage, &ex.programme(reponse), Duration::from_secs(10))
+    let marque = marque_fin();
+    let programme = ex.programme(reponse);
+    let (programme, verifiee) = match avec_marque(v, ex.langage, &programme, &marque) {
+        Some(p) => (p, true),
+        None => (programme, false),
+    };
+    let mut issue = v.executer(ex.langage, &programme, Duration::from_secs(10))?;
+    if verifiee && issue.reussi && !issue.sortie.contains(&marque) {
+        issue.reussi = false;
+        issue.erreur = "le programme s'est arrêté avant la fin des tests".into();
+    }
+    Ok(issue)
+}
+
+/// Marque imprévisible pour le modèle (changée à chaque exécution).
+fn marque_fin() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        h.write_u128(d.as_nanos());
+    }
+    format!("EMBRYON-FIN-{:016x}", h.finish())
+}
+
+/// Ajoute l'affichage de la marque après le dernier test. `None` si on ne sait pas
+/// l'afficher dans ce langage (le code de sortie seul compte alors).
+fn avec_marque(
+    v: &dyn Verificateur,
+    langage: Langage,
+    programme: &str,
+    marque: &str,
+) -> Option<String> {
+    match langage {
+        Langage::Python => Some(format!(
+            "{programme}
+print({marque:?}, flush=True)
+"
+        )),
+        Langage::Rust => {
+            // Les tests sont dans `fn main() { … }`, à la fin : la marque avant sa `}`.
+            let debut = programme.rfind("fn main()")?;
+            let fin = programme.rfind('}')?;
+            (fin > debut).then(|| {
+                format!(
+                    "{}    println!({marque:?});\n}}{}",
+                    &programme[..fin],
+                    &programme[fin + 1..]
+                )
+            })
+        }
+        Langage::Appris(_) => v.afficher(langage, marque).map(|l| {
+            format!(
+                "{programme}
+{l}
+"
+            )
+        }),
+    }
 }
 
 // ---------------------------------------------------------------- chargement
@@ -664,7 +745,7 @@ pub fn charger_mbpp(texte: &str) -> Result<Vec<Exercice>> {
         let partie = match m.task_id {
             // Tests qui utilisent une classe absente de l'énoncé : insolubles.
             367 | 927 => Partie::Reserve,
-            11..=510 => Partie::Banc,
+            11..=510 => Partie::Examen,
             601.. => Partie::Entrainement,
             _ => Partie::Reserve,
         };
@@ -717,7 +798,7 @@ pub fn charger_humaneval(octets: &[u8]) -> Result<Vec<Exercice>> {
             langage: Langage::Python,
             genre: Genre::Ecrire,
             solution: format!("{}{}", h.prompt, h.canonical_solution),
-            partie: Partie::Banc,
+            partie: Partie::Examen,
             enonce: String::new(),
             entete: h.prompt,
             preparation: String::new(),
@@ -751,8 +832,8 @@ pub fn charger_multiple(texte: &str, langage: Langage) -> Result<Vec<Exercice>> 
         let jeu = morceaux.next().unwrap_or("").to_lowercase();
         let n: u32 = morceaux.next().and_then(|n| n.parse().ok()).unwrap_or(0);
         let partie = match (jeu.as_str(), n) {
-            ("humaneval", _) => Partie::Banc,
-            ("mbpp", 11..=510) => Partie::Banc,
+            ("humaneval", _) => Partie::Examen,
+            ("mbpp", 11..=510) => Partie::Examen,
             ("mbpp", 601..) => Partie::Entrainement,
             _ => Partie::Reserve,
         };
@@ -820,6 +901,20 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
     Ok(v)
 }
 
+/// Tirage de `n` exercices **renouvelé chaque nuit** (audit E16 : avec toujours les
+/// mêmes, Embryon finirait choisie pour réussir ceux-là). Le même `graine` donne le même
+/// tirage : la version en service et la nouvelle sont mesurées sur les mêmes exercices.
+pub fn tirage(v: &[Exercice], n: usize, graine: u64) -> Vec<Exercice> {
+    let cle = |id: &str| {
+        id.bytes().fold(graine ^ 0x9E37_79B9_7F4A_7C15, |h, c| {
+            (h ^ c as u64).wrapping_mul(0x0100_0000_01B3)
+        })
+    };
+    let mut t: Vec<&Exercice> = v.iter().collect();
+    t.sort_by_key(|e| cle(&e.id));
+    t.into_iter().take(n).cloned().collect()
+}
+
 /// Prend `n` éléments répartis régulièrement (toujours les mêmes : bancs comparables
 /// d'une nuit à l'autre).
 pub fn echantillon<T: Clone>(v: &[T], n: usize) -> Vec<T> {
@@ -836,11 +931,55 @@ mod tests {
     const MBPP: &str = r#"{"text": "Write a function to add two numbers.", "code": "def add(a, b):\r\n  return a + b", "task_id": 700, "test_setup_code": "", "test_list": ["assert add(1, 2) == 3", "assert add(0, 0) == 0"], "challenge_test_list": []}
 {"text": "Write a function to double.", "code": "x", "task_id": 20, "test_setup_code": "", "test_list": ["assert dbl(2) == 4"], "challenge_test_list": []}"#;
 
+    struct Rien;
+    impl Verificateur for Rien {
+        fn executer(&self, _: Langage, _: &str, _: Duration) -> Result<Issue> {
+            unreachable!()
+        }
+        fn langages(&self) -> Vec<Langage> {
+            vec![]
+        }
+    }
+
+    #[test]
+    fn marque_de_fin() {
+        let rs = avec_marque(
+            &Rien,
+            Langage::Rust,
+            "fn f() {}\nfn main() {\n    assert_eq!(1, 1);\n}\n",
+            "M",
+        )
+        .unwrap();
+        assert!(
+            rs.ends_with("    assert_eq!(1, 1);\n    println!(\"M\");\n}\n"),
+            "{rs}"
+        );
+        let py = avec_marque(&Rien, Langage::Python, "assert True", "M").unwrap();
+        assert!(py.ends_with("print(\"M\", flush=True)\n"));
+        assert!(avec_marque(&Rien, Langage::Appris("js"), "x", "M").is_none());
+        assert_ne!(marque_fin(), marque_fin());
+    }
+
+    #[test]
+    fn tirage_renouvele() {
+        let v = charger_mbpp(MBPP).unwrap();
+        let mut tous = Vec::new();
+        for i in 0..50 {
+            let mut e = v[0].clone();
+            e.id = format!("e{i}");
+            tous.push(e);
+        }
+        let a = tirage(&tous, 10, 1);
+        assert_eq!(a, tirage(&tous, 10, 1));
+        assert_ne!(a, tirage(&tous, 10, 2));
+        assert_eq!(a.len(), 10);
+    }
+
     #[test]
     fn mbpp_parties_et_programme() {
         let v = charger_mbpp(MBPP).unwrap();
         assert_eq!(v[0].partie, Partie::Entrainement);
-        assert_eq!(v[1].partie, Partie::Banc);
+        assert_eq!(v[1].partie, Partie::Examen);
         assert!(v[0].consigne().contains("assert add(1, 2) == 3"));
         let rep = "Voici :\n```python\ndef add(a, b):\n    return a + b\n\nif __name__ == \"__main__\":\n    print(add(int(input()), 2))\n```\nVoilà.";
         let p = v[0].programme(rep);
@@ -882,7 +1021,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v[0].id, "rust-humaneval-0");
-        assert_eq!(v[0].partie, Partie::Banc);
+        assert_eq!(v[0].partie, Partie::Examen);
         assert_eq!(v[1].partie, Partie::Entrainement);
         // Fonction entière : le `use` est ajouté, la `}` des tests retirée.
         let p = v[0].programme("```rust\nfn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n    false\n}\n```");

@@ -108,6 +108,11 @@ pub struct Recette {
     /// Mots qui signalent ce langage dans une demande (pour l'aiguilleur).
     #[serde(default)]
     pub mots_cles: Vec<String>,
+    /// Instruction qui affiche un texte, `{texte}` étant remplacé par une chaîne entre
+    /// guillemets (ex. `console.log({texte});`). Sert à vérifier que les tests sont allés
+    /// au bout ; sans elle, seul le code de sortie compte.
+    #[serde(default)]
+    pub afficher: String,
 }
 
 fn chemin_relatif_sur(p: &str) -> bool {
@@ -505,6 +510,14 @@ impl Verificateur for LangageInstalle {
         vec![self.langage]
     }
 
+    fn afficher(&self, langage: Langage, texte: &str) -> Option<String> {
+        (langage == self.langage && self.recette.afficher.contains("{texte}")).then(|| {
+            self.recette
+                .afficher
+                .replace("{texte}", &format!("{texte:?}"))
+        })
+    }
+
     fn executer(&self, langage: Langage, programme: &str, limite: Duration) -> Result<Issue> {
         if langage != self.langage {
             bail!("ce vérificateur n'exécute que {}", self.recette.nom);
@@ -512,6 +525,7 @@ impl Verificateur for LangageInstalle {
         let s = self.lancer(programme, limite)?;
         Ok(Issue {
             reussi: s.reussi,
+            sortie: s.sortie.clone(),
             erreur: if s.temps_depasse {
                 "temps dépassé".into()
             } else {

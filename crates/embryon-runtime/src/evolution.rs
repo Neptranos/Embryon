@@ -854,7 +854,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         .filter(|e| e.partie == Partie::Banc)
         .cloned()
         .collect();
-    // Même nombre d'exercices de banc pour chaque langage, toujours les mêmes.
+    // Même nombre d'exercices de banc pour chaque langage, tirés à neuf chaque nuit
+    // (les mêmes pour toutes les versions mesurées cette nuit). L'examen final (HumanEval,
+    // MBPP 11-510…) n'en fait jamais partie.
+    let graine_banc = aujourdhui()
+        .bytes()
+        .fold(0xBA_4Cu64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64));
     let mut banc_code = Vec::new();
     for l in Langage::tous() {
         let du: Vec<Exercice> = banc_tous
@@ -862,7 +867,11 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             .filter(|e| e.langage == l)
             .cloned()
             .collect();
-        banc_code.extend(code::echantillon(&du, s.banc_code.unwrap_or(ev.banc_code)));
+        banc_code.extend(code::tirage(
+            &du,
+            s.banc_code.unwrap_or(ev.banc_code),
+            graine_banc,
+        ));
     }
     let a_apprendre: Vec<Exercice> = exercices
         .iter()

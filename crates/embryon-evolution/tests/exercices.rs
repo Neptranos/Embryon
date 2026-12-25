@@ -26,7 +26,7 @@ impl Verificateur for Natif {
         let mut c = Command::new("python3")
             .arg("-")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         c.stdin.take().unwrap().write_all(programme.as_bytes())?;
@@ -34,6 +34,7 @@ impl Verificateur for Natif {
         Ok(Issue {
             reussi: o.status.success(),
             erreur: String::from_utf8_lossy(&o.stderr).into_owned(),
+            sortie: String::from_utf8_lossy(&o.stdout).into_owned(),
         })
     }
 }

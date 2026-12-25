@@ -137,12 +137,14 @@ impl RustWasi {
                 return Ok(Issue {
                     reussi: false,
                     erreur: "compilation trop longue".into(),
+                    ..Issue::default()
                 })
             }
             Some(s) if !s.success() => {
                 return Ok(Issue {
                     reussi: false,
                     erreur: fin(&erreurs, 1500),
+                    ..Issue::default()
                 })
             }
             _ => {}
@@ -159,6 +161,7 @@ impl RustWasi {
         )?;
         Ok(Issue {
             reussi: r.code == Some(0) && !r.temps_depasse,
+            sortie: r.sortie.clone(),
             erreur: if r.temps_depasse {
                 "temps dépassé".into()
             } else {
@@ -207,6 +210,13 @@ impl Verificateur for Executeurs {
             Some(v) => v.executer(langage, programme, limite),
             None => bail!("aucun bac à sable pour {langage:?}"),
         }
+    }
+
+    fn afficher(&self, langage: Langage, texte: &str) -> Option<String> {
+        self.liste
+            .iter()
+            .find(|v| v.langages().contains(&langage))
+            .and_then(|v| v.afficher(langage, texte))
     }
 }
 
