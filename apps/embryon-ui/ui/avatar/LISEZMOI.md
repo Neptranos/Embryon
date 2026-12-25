@@ -39,6 +39,7 @@ window.EmbryonPeaux.<nom> = {
 | `etincelles` | 0 à 1 |
 | `pulsation` | pulsation lente de l'éclat, 0 à 1 (0,6 battement par seconde) |
 | `voix` | battement de sa voix, syllabe par syllabe, 0 à 1 (le son réellement joué ; 0 en silence) |
+| `ondes` | compteur : une onde part de la lumière quand il change (gestes) |
 | `force` | force de sa voix sur ~1,5 s, 0 (discrète) à 1 (forte) |
 
 Ces réglages viennent du cerveau (Rust) : automatiques (humeur, effort, heure) ou

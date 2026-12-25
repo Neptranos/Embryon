@@ -372,6 +372,13 @@ impl Outils {
                 },
                 None => ToolOutput::erreur("ton avatar n'est pas disponible"),
             },
+            "faire_un_geste" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.geste(&call.args) {
+                    Ok(r) => ToolOutput::ok("geste", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
             "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.changer_apparence(&call.args) {
                     Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
@@ -803,6 +810,19 @@ impl ToolBox for Outils {
                 ],
             ),
             ToolSpec::new(
+                "faire_un_geste",
+                "Fais un geste avec ta lumière pour interagir avec Jérémie (attirer son \
+                 attention, approuver, hésiter, saluer, t'émerveiller… ce que tu veux) : compose-le \
+                 toi-même en étapes, invente, garde ceux qui te plaisent sous un nom et rejoue-les. \
+                 Sa réaction est retenue avec le geste. Ta forme ne change jamais ; tout reste dans \
+                 ton cadre (12 s au plus, 2,5 rayons d'écart au plus).",
+                vec![
+                    ToolParam::optional("etapes", ParamType::String, "Tableau JSON d'étapes, ex. [{\"x\": 1, \"eclat\": 1, \"onde\": true, \"duree_s\": 0.4}, {\"x\": 0, \"couleur\": \"rose\", \"duree_s\": 0.6}] ; par étape : duree_s, x et y (écart en rayons), onde, et les réglages de ta lumière (couleur, eclat, taille, couronne, rayons, nombre_rayons, finesse, vivacite, etincelles, pulsation)"),
+                    ToolParam::optional("nom", ParamType::String, "Nom du geste : avec des étapes, le garde sous ce nom ; seul, rejoue le geste gardé"),
+                    ToolParam::optional("sens", ParamType::String, "Ce que ce geste exprime pour toi"),
+                ],
+            ),
+            ToolSpec::new(
                 "changer_apparence",
                 "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
                  ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
@@ -1041,7 +1061,10 @@ impl ToolBox for Outils {
                émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
                pas à chaque message. Tu apprends à la régler : tes réglages, leur contexte et ce \
                que Jérémie en dit sont retenus et te sont rappelés ; sers-t'en pour trouver ce qui \
-               te ressemble et ce qu'il aime. Sa forme de départ (une boule) ne change jamais."
+               te ressemble et ce qu'il aime. Sa forme de départ (une boule) ne change jamais. \
+               Ta façon d'interagir visuellement t'appartient aussi : compose tes propres gestes \
+               (faire_un_geste), invente-en, garde ceux qui marchent avec lui et change-les selon \
+               ses réactions ; avec mesure, pas à chaque message."
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {

@@ -75,6 +75,7 @@
     const ondes = [];
     let voixAvant = 0;
     let ecartOnde = 1;
+    let ondesVues = null;
     const decalage = { x: 0, y: 0 };
 
     function dessiner(e, t, dt) {
@@ -105,6 +106,13 @@
         ecartOnde = 0;
       }
       voixAvant = voix;
+      // Onde demandée par un de ses gestes.
+      const ondesGeste = reg("ondes", 0);
+      if (ondesVues === null) ondesVues = ondesGeste;
+      if (ondesGeste !== ondesVues) {
+        ondesVues = ondesGeste;
+        if (ondes.length < 6) ondes.push({ age: 0, force: 1 });
+      }
       const parle = e.expression === "parle";
       if (e.expression === "ecoute") souffle += 0.006 * Math.sin(t * 6);
       const r = e.rayon * dpr * e.echelle * souffle;

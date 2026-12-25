@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use embryon_avatar::apprentissage::{parle_de_la_lumiere, Carnet, Essai};
+use embryon_avatar::geste::Repertoire;
 use embryon_avatar::hasard::Hasard;
 use embryon_avatar::{pointage, regard};
 use embryon_avatar::{
@@ -65,12 +66,18 @@ struct Etat {
     dernier_curseur: Option<(Vec2, f64)>,
     /// Ce qu'elle a appris de sa lumière (gardé dans le coffre).
     carnet: Carnet,
+    /// Ses gestes gardés (coffre).
+    gestes: Repertoire,
     /// Le temps qu'il fait, en clair (contexte de ses réglages).
     meteo: Option<String>,
 }
 
 /// Clé du coffre où se garde le carnet de sa lumière (les habitudes s'écrivent seules).
 const CLE_CARNET: &str = "habitudes_lumiere";
+/// Clé du coffre de ses gestes.
+const CLE_GESTES: &str = "habitudes_gestes";
+/// Ce que Jérémie écrit dans ce délai après un geste en est la réaction.
+const REACTION_GESTE_S: i64 = 120;
 
 /// L'avatar.
 pub struct Avatar {
@@ -108,6 +115,7 @@ impl Avatar {
             derniere_sortie: None,
             dernier_curseur: None,
             carnet: Carnet::default(),
+            gestes: Repertoire::default(),
             meteo: None,
         };
         Arc::new(Self {
@@ -205,13 +213,17 @@ impl Avatar {
         match ev {
             Event::Ready { .. } => {
                 if let Some(a) = self.agent.get() {
-                    a.send(Request::Meta {
-                        key: CLE_CARNET.into(),
-                    });
+                    for key in [CLE_CARNET, CLE_GESTES] {
+                        a.send(Request::Meta { key: key.into() });
+                    }
                 }
             }
             Event::Meta { key, value } if key == CLE_CARNET => {
                 e.carnet = Carnet::depuis_json(value.as_deref());
+                return false;
+            }
+            Event::Meta { key, value } if key == CLE_GESTES => {
+                e.gestes = Repertoire::depuis_json(value.as_deref());
                 return false;
             }
             Event::Unlocked { .. } => e.eveillee = true,
@@ -304,6 +316,18 @@ impl Avatar {
                      Apprends-en : ajuste-la selon ce qu'il aime.)"
                 ));
             }
+        }
+        // Juste après un de ses gestes : c'est sa réaction.
+        if e.gestes
+            .avis(texte, chrono::Utc::now().timestamp(), REACTION_GESTE_S)
+        {
+            let json = e.gestes.vers_json();
+            self.garder(CLE_GESTES, json);
+            notes.push(
+                "(Il vient de voir ton dernier geste : ce message en est peut-être sa réaction, \
+                 retenue avec ce geste.)"
+                    .to_string(),
+            );
         }
         if !visible {
             notes.push(
@@ -432,12 +456,79 @@ impl Avatar {
     }
 
     fn garder_carnet(&self, json: String) {
+        self.garder(CLE_CARNET, json);
+    }
+
+    fn garder(&self, cle: &str, json: String) {
         if let Some(a) = self.agent.get() {
             a.send(Request::SetMeta {
-                key: CLE_CARNET.into(),
+                key: cle.into(),
                 value: json,
             });
         }
+    }
+
+    /// Outil « faire_un_geste » : composer un geste (étapes), le garder sous un nom,
+    /// ou rejouer un geste gardé. Toujours dans le cadre ; rien n'est lancé.
+    pub fn geste(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let texte = |k: &str| {
+            args.get(k)
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.trim().to_string(),
+                    autre => autre.to_string(),
+                })
+                .unwrap_or_default()
+        };
+        if !self.visible() {
+            return Err(RANGEE.into());
+        }
+        let nom = texte("nom").to_lowercase();
+        let etapes = texte("etapes");
+        let sens = texte("sens");
+        let t = self.t();
+        let maintenant = chrono::Utc::now().timestamp();
+        let mut e = self.etat.lock().unwrap();
+        let (geste, notes) = if !etapes.is_empty() {
+            let (g, notes) = embryon_avatar::geste::Geste::lire(&etapes)?;
+            if !nom.is_empty() {
+                e.gestes.garder(&nom, g.clone(), &sens);
+            }
+            (g, notes)
+        } else if let Some(g) = e.gestes.gestes.get(&nom) {
+            (g.geste.clone(), Vec::new())
+        } else {
+            let connus = e.gestes.resume();
+            return Err(if nom.is_empty() {
+                format!("donne des étapes (ou le nom d'un geste gardé). Tes gestes : {connus}")
+            } else {
+                format!("aucun geste « {nom} » gardé. Tes gestes : {connus}")
+            });
+        };
+        let duree = geste.duree();
+        e.cerveau.jouer(geste, t);
+        e.gestes.fait(
+            if nom.is_empty() { "(improvisé)" } else { &nom },
+            maintenant,
+        );
+        let json = e.gestes.vers_json();
+        let repertoire = e.gestes.resume();
+        drop(e);
+        self.garder(CLE_GESTES, json);
+        self.journal(format!("geste {nom} ({duree:.1} s)"));
+        let mut r = format!("tu fais ton geste ({duree:.1} s)");
+        if !notes.is_empty() {
+            r.push_str(" ; dans le cadre : ");
+            r.push_str(&notes.join(", "));
+        }
+        if !repertoire.is_empty() {
+            r.push_str(&format!(
+                ". Tes gestes gardés et ce qu'il en a dit : {repertoire}"
+            ));
+        }
+        Ok(r)
     }
 
     /// Outil « deplacer_avatar » : aller quelque part, y rester, revenir, se cacher,
@@ -723,6 +814,7 @@ impl Avatar {
                     "etincelles": sortie.etincelles,
                     "pulsation": sortie.pulsation,
                     "voix": sortie.voix,
+                    "ondes": sortie.ondes,
                     "force": sortie.force,
                     "couleur": sortie.couleur,
                     "vitesse": sortie.vitesse * (1.0 / echelle),

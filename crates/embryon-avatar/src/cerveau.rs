@@ -118,6 +118,8 @@ pub struct Sortie {
     pub cible: Option<Cible>,
     /// Ce qu'elle dit.
     pub bulle: Option<String>,
+    /// Compteur d'ondes lancées par ses gestes (une onde part quand il change).
+    pub ondes: u32,
     /// Battement de la voix, syllabe par syllabe (0 à 1, non lissé : comme des lèvres).
     pub voix: f32,
     /// Force de la voix sur la dernière seconde et demie (0 = discrète, 1 = forte).
@@ -207,6 +209,8 @@ pub struct Cerveau {
     choix: Option<(Apparence, f64)>,
     placement: Option<(Place, f64)>,
     clarte_meteo: f32,
+    geste: Option<(crate::geste::Geste, f64, Option<usize>)>,
+    ondes: u32,
     repos_meteo: (f32, f32),
     repos_esprit: Option<(f32, f32)>,
     voix_env: f32,
@@ -247,6 +251,8 @@ impl Cerveau {
             choix: None,
             placement: None,
             clarte_meteo: 0.0,
+            geste: None,
+            ondes: 0,
             repos_meteo: (0.0, 0.5),
             repos_esprit: None,
             voix_env: 0.0,
@@ -385,6 +391,16 @@ impl Cerveau {
     pub fn humeur_de_repos(&mut self, fond: Option<(f32, f32)>) {
         self.repos_esprit = fond.map(|(v, e)| (v.clamp(-1.0, 1.0), e.clamp(0.0, 1.0)));
         self.humeur.repos = self.repos_esprit.unwrap_or(self.repos_meteo);
+    }
+
+    /// Fait un geste qu'elle a composé (remplace celui en cours).
+    pub fn jouer(&mut self, geste: crate::geste::Geste, t: f64) {
+        self.geste = Some((geste, t, None));
+    }
+
+    /// Un geste est-il en cours ?
+    pub fn geste_en_cours(&self) -> bool {
+        self.geste.is_some()
     }
 
     pub fn humeur(&self) -> &Humeur {
@@ -576,6 +592,23 @@ impl Cerveau {
             }
         };
 
+        // Geste en cours : étape, écart à sa place, ondes.
+        let mut etape_geste: Option<crate::geste::Etape> = None;
+        if let Some((g, debut, vue)) = &mut self.geste {
+            match g.etape((e.t - *debut) as f32) {
+                Some((i, et)) => {
+                    if *vue != Some(i) {
+                        *vue = Some(i);
+                        if et.onde {
+                            self.ondes = self.ondes.wrapping_add(1);
+                        }
+                    }
+                    etape_geste = Some(et.clone());
+                }
+                None => self.geste = None,
+            }
+        }
+
         // But et point visé.
         let (vise, vmax) = if let Some((c, _)) = &self.cible {
             (self.place_pour_montrer(c.zone, e), 1400.0)
@@ -612,6 +645,17 @@ impl Cerveau {
                     }
                 }
             }
+        };
+
+        let (vise, vmax) = match &etape_geste {
+            Some(et) if !self.saisie => (
+                e.ecran.borner(
+                    vise + Vec2::new(et.ecart.0, et.ecart.1) * r,
+                    self.demi_fenetre(e.echelle),
+                ),
+                vmax.max(900.0),
+            ),
+            _ => (vise, vmax),
         };
 
         // Mouvement : ressort amorti, vitesse bornée.
@@ -727,30 +771,21 @@ impl Cerveau {
                 voulu[10 + k] = PARLE_BAS[k] + (PARLE_FORT[k] - PARLE_BAS[k]) * f;
             }
         }
-        // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce).
+        // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce), puis
+        // l'étape du geste en cours.
         if let Some((a, _)) = &self.choix {
-            let mut mettre = |i: usize, x: Option<f32>| {
-                if let Some(x) = x {
-                    voulu[i] = x;
-                }
-            };
-            mettre(0, a.eclat.map(|x| if dort { x * 0.5 } else { x }));
-            mettre(1, a.taille);
-            mettre(3, a.rayons);
-            mettre(4, a.vivacite);
-            mettre(5, a.couronne);
-            mettre(6, a.nombre_rayons.map(|n| n as f32));
-            mettre(7, a.finesse);
-            mettre(8, a.etincelles);
-            mettre(9, a.pulsation);
-            if let Some(c) = a.couleur {
-                for k in 0..3 {
-                    voulu[10 + k] = c[k] as f32;
-                }
-            }
+            appliquer(&mut voulu, a, dort);
         }
-        // Lissage : environ une seconde et demie pour changer d'état.
-        let a = (dt * 0.7).min(1.0);
+        if let Some(et) = &etape_geste {
+            appliquer(&mut voulu, &et.apparence, dort);
+        }
+        // Lissage : environ une seconde et demie pour changer d'état, bien plus vif
+        // pendant un geste.
+        let a = if etape_geste.is_some() {
+            (dt * 7.0).min(1.0)
+        } else {
+            (dt * 0.7).min(1.0)
+        };
         for (l, w) in self.lum.iter_mut().zip(voulu) {
             *l += (w - *l) * a;
         }
@@ -777,6 +812,7 @@ impl Cerveau {
             vitesse: self.vel,
             cible: self.cible.as_ref().map(|(c, _)| c.clone()),
             bulle: self.bulle.as_ref().map(|(b, _)| b.clone()),
+            ondes: self.ondes,
             voix: if parle_voix { self.voix_env } else { 0.0 },
             force: if parle_voix {
                 (self.voix_moy / 0.1).clamp(0.0, 1.0)
@@ -788,6 +824,29 @@ impl Cerveau {
 }
 
 /// Couleur automatique de la couronne : froide (bleutée), neutre (or pâle), chaude (or).
+/// Applique une apparence (déjà bornée) aux réglages voulus.
+fn appliquer(voulu: &mut [f32; 13], a: &Apparence, dort: bool) {
+    let mut mettre = |i: usize, x: Option<f32>| {
+        if let Some(x) = x {
+            voulu[i] = x;
+        }
+    };
+    mettre(0, a.eclat.map(|x| if dort { x * 0.5 } else { x }));
+    mettre(1, a.taille);
+    mettre(3, a.rayons);
+    mettre(4, a.vivacite);
+    mettre(5, a.couronne);
+    mettre(6, a.nombre_rayons.map(|n| n as f32));
+    mettre(7, a.finesse);
+    mettre(8, a.etincelles);
+    mettre(9, a.pulsation);
+    if let Some(c) = a.couleur {
+        for k in 0..3 {
+            voulu[10 + k] = c[k] as f32;
+        }
+    }
+}
+
 /// Couleur quand elle réfléchit : un indigo franc, visible sur tous les fonds.
 const REFLEXION: [f32; 3] = [118.0, 92.0, 255.0];
 /// Couleurs de sa voix : forte (or orangé) et discrète (lilas pâle).
@@ -1096,6 +1155,31 @@ mod tests {
         e.voix = 0.0;
         e.t += 1.0;
         assert_ne!(c.pas(&e).expression, Expression::Parle);
+    }
+
+    #[test]
+    fn fait_un_geste_puis_revient() {
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        let s0 = avancer(&mut c, &mut e, 5.0, |_| {});
+        let (g, _) = crate::geste::Geste::lire(
+            r#"[{"x": -2, "eclat": 1, "couleur": "rose vif", "onde": true, "duree_s": 1.5},
+                {"x": 0, "duree_s": 0.5}]"#,
+        )
+        .unwrap();
+        c.jouer(g, e.t);
+        let s1 = avancer(&mut c, &mut e, 1.2, |_| {});
+        assert!(c.geste_en_cours());
+        assert!(
+            s1.centre.x < s0.centre.x - 50.0,
+            "{:?} {:?}",
+            s1.centre,
+            s0.centre
+        );
+        assert!(s1.couleur[0] > s1.couleur[1] && s1.ondes == 1);
+        let s2 = avancer(&mut c, &mut e, 4.0, |_| {});
+        assert!(!c.geste_en_cours());
+        assert!((s2.centre.x - s0.centre.x).abs() < 3.0);
     }
 
     #[test]

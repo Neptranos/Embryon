@@ -14,6 +14,7 @@ pub mod apparence;
 pub mod apprentissage;
 pub mod cerveau;
 pub mod geometrie;
+pub mod geste;
 pub mod hasard;
 pub mod humeur;
 pub mod pointage;
