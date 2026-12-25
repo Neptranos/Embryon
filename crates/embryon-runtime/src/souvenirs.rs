@@ -79,6 +79,15 @@ Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
 {\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5}
 Si rien ne mérite d'être retenu, réponds exactement : AUCUN";
 
+const RAPPEL_FORMAT: &str =
+    "Écris maintenant seulement les lignes JSON demandées, une par souvenir : \
+{\"genre\": \"fait\", \"contenu\": \"L'utilisateur…\", \"importance\": 3}. Sinon, réponds : AUCUN";
+
+/// Ni souvenir lisible, ni « AUCUN » : le modèle n'a pas suivi la consigne.
+fn extraction_ratee(answer: &str) -> bool {
+    parse_extraction(answer).is_empty() && !answer.to_uppercase().contains("AUCUN")
+}
+
 /// Comme [`extract`], en ouvrant une session pour l'occasion.
 pub fn extract_avec_modele(
     model: &Model<'_>,
@@ -143,7 +152,18 @@ pub fn extract(
                 n += 1;
             }
             s.reset();
-            let (answer, stats) = s.ask(&format!("Conversation :\n\n{texte}"), 1024, |_| {})?;
+            let (mut answer, mut stats) =
+                s.ask(&format!("Conversation :\n\n{texte}"), 1536, |_| {})?;
+            if !stats.interrompue && extraction_ratee(&answer) {
+                tracing::debug!("relecture mal formée : {answer:?}");
+                // Un petit modèle bavarde parfois au lieu d'écrire ses lignes : on insiste
+                // une fois, sinon ces souvenirs seraient perdus.
+                (answer, stats) = s.ask(RAPPEL_FORMAT, 1024, |_| {})?;
+                if extraction_ratee(&answer) {
+                    tracing::warn!("relecture illisible ({} caractères)", answer.len());
+                    tracing::debug!("{answer:?}");
+                }
+            }
             if stats.interrompue {
                 break;
             }
@@ -229,6 +249,11 @@ mod tests {
         assert_eq!(out[0].2, 4);
         assert_eq!(out[1].2, 3);
         assert!(parse_extraction("AUCUN").is_empty());
+        assert!(!extraction_ratee("Aucun."));
+        assert!(extraction_ratee(""));
+        assert!(extraction_ratee(
+            "Voici ce que je retiens : il aime les colibris."
+        ));
     }
 
     #[test]
