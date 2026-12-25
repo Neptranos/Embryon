@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::p1::WasiP1Ctx;
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
+use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
 
 /// Limites d'une exécution.
@@ -144,6 +144,17 @@ impl Bac {
         fichiers: &[(&str, &[u8])],
         limites: &Limites,
     ) -> Result<Resultat> {
+        self.executer_avec_entree(args, fichiers, &[], limites)
+    }
+
+    /// Comme [`executer`](Self::executer), avec un contenu à lire sur l'entrée standard.
+    pub fn executer_avec_entree(
+        &self,
+        args: &[&str],
+        fichiers: &[(&str, &[u8])],
+        entree: &[u8],
+        limites: &Limites,
+    ) -> Result<Resultat> {
         let id = format!(
             "{}-{}",
             std::process::id(),
@@ -152,7 +163,7 @@ impl Bac {
         let dossier = self.travail.join(id);
         std::fs::create_dir_all(&dossier)
             .with_context(|| format!("création de {}", dossier.display()))?;
-        let r = self.executer_dans(&dossier, args, fichiers, limites);
+        let r = self.executer_dans(&dossier, args, fichiers, entree, limites);
         let _ = std::fs::remove_dir_all(&dossier);
         r
     }
@@ -162,6 +173,7 @@ impl Bac {
         dossier: &Path,
         args: &[&str],
         fichiers: &[(&str, &[u8])],
+        entree: &[u8],
         limites: &Limites,
     ) -> Result<Resultat> {
         for (nom, octets) in fichiers {
@@ -177,6 +189,7 @@ impl Bac {
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("PYTHONUNBUFFERED", "1")
             .env("HOME", "/travail")
+            .stdin(MemoryInputPipe::new(entree.to_vec()))
             .stdout(sortie.clone())
             .stderr(erreurs.clone());
         if let Some(r) = &self.racine {
@@ -293,6 +306,21 @@ impl Python {
         // Pas de -I : il retirerait le dossier du script des chemins d'import.
         self.bac
             .executer(&["python", "-E", "-s", &chemin], fichiers, limites)
+    }
+
+    /// Exécute un script Python qui lit `entree` sur son entrée standard.
+    pub fn executer_avec_entree(
+        &self,
+        code: &str,
+        entree: &[u8],
+        limites: &Limites,
+    ) -> Result<Resultat> {
+        self.bac.executer_avec_entree(
+            &["python", "-I", "/travail/script.py"],
+            &[("script.py", code.as_bytes())],
+            entree,
+            limites,
+        )
     }
 
     /// Exécute un script Python.

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias",
+    "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-epreuves", "crates/embryon-medias",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 
@@ -37,6 +37,7 @@ embryon-perception = { path = "crates/embryon-perception" }
 embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
+embryon-epreuves = { path = "crates/embryon-epreuves" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 sqlite-vec = "0.1.9"
