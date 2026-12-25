@@ -5,13 +5,21 @@
 // `etat` vient du cerveau (Rust) : expression, regard {x, y}, eclat, echelle,
 // chaleur (-1 froid … 1 chaud), envie, vitesse {x, y}, rayon (pixels CSS).
 // La forme ne change jamais : seuls la taille, l'éclat et la couleur bougent, très peu.
+//
+// Dessin : un cœur blanc éblouissant qui se fond dans une couronne dorée serrée
+// (décroissance rapide, comme l'éblouissement d'une vraie lumière), quelques rayons
+// très fins et des étincelles proches. Rien de sombre ni de gris : sur un fond
+// clair, c'est la couleur de la couronne qui la rend lisible, pas une ombre.
 "use strict";
 
 (function () {
-  // Couleurs : lumière froide (blanc bleuté), neutre (blanc doré), chaude (or).
-  const FROID = [196, 222, 255];
-  const NEUTRE = [255, 246, 222];
-  const CHAUD = [255, 206, 128];
+  // Couleur de la couronne : froide (bleutée), neutre (or pâle), chaude (or).
+  const FROID = [150, 196, 255];
+  const NEUTRE = [255, 214, 150];
+  const CHAUD = [255, 168, 72];
+  const BLANC = [255, 255, 250];
+  // Crème : le blanc qui commence à se colorer (évite un « trou » blanc sur fond blanc).
+  const CREME = [255, 242, 214];
 
   function teinte(chaleur) {
     const c = Math.max(-1, Math.min(1, chaleur));
@@ -20,149 +28,148 @@
   }
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a))})`;
 
+  // Disque à dégradé radial (arrêts : [position 0-1, couleur, opacité]).
+  function halo(ctx, x, y, rayon, arrets) {
+    if (rayon <= 0) return;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rayon);
+    for (const [p, c, a] of arrets) g.addColorStop(p, rgba(c, a));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rayon, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Rayon fin : un fuseau qui s'amincit et s'éteint vers sa pointe.
+  function rai(ctx, x, y, angle, long, large, c, a, pointe = c) {
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const g = ctx.createLinearGradient(x, y, x + dx * long, y + dy * long);
+    g.addColorStop(0, rgba(c, a));
+    g.addColorStop(0.35, rgba(pointe, a * 0.4));
+    g.addColorStop(1, rgba(pointe, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x - dy * large, y + dx * large);
+    ctx.lineTo(x + dx * long, y + dy * long);
+    ctx.lineTo(x + dy * large, y - dx * large);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   function creer(canvas) {
     const ctx = canvas.getContext("2d");
-    // Poussières de lumière qui gravitent et s'éteignent.
-    const poussieres = Array.from({ length: 26 }, () => nouvelle());
-    function nouvelle() {
+    const etincelles = Array.from({ length: 12 }, () => nouvelle(Math.random()));
+    function nouvelle(vie = 0) {
       return {
         angle: Math.random() * Math.PI * 2,
-        distance: 0.5 + Math.random() * 1.1,
-        vitesse: (Math.random() - 0.5) * 0.6,
-        vie: Math.random(),
-        duree: 3 + Math.random() * 5,
-        taille: 0.6 + Math.random() * 1.6,
+        distance: 0.75 + Math.random() * 0.75,
+        vitesse: (Math.random() - 0.5) * 0.5,
+        vie,
+        duree: 2.5 + Math.random() * 4,
+        taille: 0.5 + Math.random(),
       };
     }
-    let rotation = 0;
-    let decalage = { x: 0, y: 0 };
+    let rotation = Math.random() * Math.PI;
+    const decalage = { x: 0, y: 0 };
 
     function dessiner(e, t, dt) {
       const L = canvas.width, H = canvas.height, dpr = window.devicePixelRatio || 1;
       ctx.clearRect(0, 0, L, H);
       const cx = L / 2, cy = H / 2;
-      // Rien ne doit toucher le bord de la fenêtre (sinon une coupure nette se verrait).
-      const bord = Math.min(L, H) * 0.48;
+      // Rien ne touche le bord de la fenêtre (sinon une coupure nette se verrait).
+      const bord = Math.min(L, H) * 0.46;
 
-      // Respiration très douce, plus vive quand elle parle.
-      let souffle = 1 + 0.012 * Math.sin(t * (e.expression === "dort" ? 1.0 : 1.6));
-      if (e.expression === "parle") souffle += 0.018 * Math.sin(t * 17) * Math.sin(t * 5.3);
-      if (e.expression === "ecoute") souffle += 0.008 * Math.sin(t * 6);
+      // Respiration à peine visible ; un peu plus vive quand elle parle.
+      let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5));
+      if (e.expression === "parle") souffle += 0.015 * Math.sin(t * 16) * Math.sin(t * 5.1);
+      if (e.expression === "ecoute") souffle += 0.006 * Math.sin(t * 6);
       const r = e.rayon * dpr * e.echelle * souffle;
-      const eclat = e.eclat;
+      const eclat = Math.max(0, Math.min(1, e.eclat));
       const c = teinte(e.chaleur);
-      const blanc = [255, 255, 252];
 
       // Le cœur penche (très peu) vers ce qu'elle regarde.
-      const cible = { x: e.regard.x * r * 0.22, y: e.regard.y * r * 0.22 };
       const k = Math.min(1, dt * 4);
-      decalage.x += (cible.x - decalage.x) * k;
-      decalage.y += (cible.y - decalage.y) * k;
+      decalage.x += (e.regard.x * r * 0.12 - decalage.x) * k;
+      decalage.y += (e.regard.y * r * 0.12 - decalage.y) * k;
       const px = cx + decalage.x, py = cy + decalage.y;
 
-      // Contre-jour : un voile sombre à peine visible, qui ne se remarque que sur un
-      // fond clair (fenêtre blanche) et y rend la lumière lisible.
-      let v = ctx.createRadialGradient(cx, cy, r * 0.5, cx, cy, Math.min(bord, r * 2.2));
-      v.addColorStop(0, "rgba(40,48,80,0.09)");
-      v.addColorStop(0.55, "rgba(40,48,80,0.035)");
-      v.addColorStop(1, "rgba(40,48,80,0)");
-      ctx.fillStyle = v;
-      ctx.fillRect(0, 0, L, H);
+      // 1. Couronne : serrée, décroissance rapide, colorée (lisible sur fond clair).
+      // Même endormie, elle reste discernable sur un fond clair.
+      const ec = 0.3 + 0.7 * eclat;
+      const couronne = Math.min(bord, r * 1.55);
+      halo(ctx, cx, cy, couronne, [
+        [0, c, 0.5 * ec],
+        [0.22, c, 0.36 * ec],
+        [0.45, c, 0.15 * ec],
+        [0.7, c, 0.045 * ec],
+        [1, c, 0],
+      ]);
+
       ctx.globalCompositeOperation = "lighter";
 
-      // Halo lointain : la lumière qui baigne autour.
-      let g = ctx.createRadialGradient(px, py, 0, cx, cy, Math.min(bord, r * 2.6));
-      g.addColorStop(0, rgba(c, 0.34 * eclat));
-      g.addColorStop(0.35, rgba(c, 0.12 * eclat));
-      g.addColorStop(1, rgba(c, 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, L, H);
-
-      // Rayons : lents, presque invisibles, plus longs vers le regard.
-      rotation += dt * (e.expression === "reflechit" ? 0.35 : e.expression === "curieuse" ? 0.2 : 0.06);
-      const nb = 12;
-      for (let i = 0; i < nb; i++) {
-        const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
-        const vers = Math.max(0, Math.cos(a - Math.atan2(e.regard.y, e.regard.x))) * Math.hypot(e.regard.x, e.regard.y);
-        const long = Math.min(bord, r * (1.6 + 0.5 * Math.sin(t * 0.7 + i * 1.7) + 0.9 * vers));
-        const large = 0.09 + 0.03 * Math.sin(t + i);
-        const gr = ctx.createRadialGradient(px, py, r * 0.3, px, py, long);
-        gr.addColorStop(0, rgba(c, 0.10 * eclat));
-        gr.addColorStop(1, rgba(c, 0));
-        ctx.fillStyle = gr;
-        ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.arc(px, py, long, a - large, a + large);
-        ctx.closePath();
-        ctx.fill();
+      // 2. Rayons très fins, lents : une étoile discrète, plus longue vers le regard.
+      const vitesseRot = e.expression === "reflechit" ? 0.3 : e.expression === "curieuse" ? 0.15 : 0.04;
+      rotation += dt * vitesseRot;
+      const regardA = Math.atan2(e.regard.y, e.regard.x);
+      const regardL = Math.min(1, Math.hypot(e.regard.x, e.regard.y));
+      for (let i = 0; i < 8; i++) {
+        const a = rotation + (i * Math.PI) / 4;
+        const principal = i % 2 === 0;
+        const vers = Math.max(0, Math.cos(a - regardA)) * regardL;
+        const scintille = 0.85 + 0.15 * Math.sin(t * 1.3 + i * 2.1);
+        const long = Math.min(bord, r * (principal ? 1.75 : 1.15) * scintille * (1 + 0.35 * vers));
+        rai(ctx, px, py, a, long, r * (principal ? 0.05 : 0.035), CREME, (principal ? 0.34 : 0.22) * eclat, c);
       }
 
-      // Faisceau quand elle montre quelque chose.
-      if (e.expression === "montre" && (e.regard.x || e.regard.y)) {
-        const a = Math.atan2(e.regard.y, e.regard.x);
-        const long = bord;
-        const gr = ctx.createRadialGradient(px, py, r * 0.5, px, py, long);
-        gr.addColorStop(0, rgba(c, 0.45));
-        gr.addColorStop(1, rgba(c, 0));
-        ctx.fillStyle = gr;
-        ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.arc(px, py, long, a - 0.06, a + 0.06);
-        ctx.closePath();
-        ctx.fill();
+      // 3. Faisceau quand elle montre quelque chose.
+      if (e.expression === "montre" && regardL > 0.05) {
+        rai(ctx, px, py, regardA, bord, r * 0.16, c, 0.55);
+        rai(ctx, px, py, regardA, bord, r * 0.06, BLANC, 0.5);
       }
 
-      // Corps lumineux : couches fondues, sans bord net (on ne voit pas la source).
-      g = ctx.createRadialGradient(px, py, 0, cx, cy, r * 1.25);
-      g.addColorStop(0, rgba(blanc, 0.95 * eclat + 0.05));
-      g.addColorStop(0.18, rgba(blanc, 0.75 * eclat));
-      g.addColorStop(0.45, rgba(c, 0.42 * eclat));
-      g.addColorStop(0.8, rgba(c, 0.1 * eclat));
-      g.addColorStop(1, rgba(c, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2);
-      ctx.fill();
+      // 4. Corps : blanc éblouissant qui se fond dans la couleur, sans bord net.
+      halo(ctx, px, py, r * 0.8, [
+        [0, BLANC, 0.9 * eclat + 0.1],
+        [0.22, CREME, 0.7 * eclat],
+        [0.5, c, 0.42 * eclat],
+        [1, c, 0],
+      ]);
+      // 5. Cœur : minuscule, saturé de blanc (on n'y voit pas de source).
+      halo(ctx, px, py, r * 0.26, [
+        [0, BLANC, 1],
+        [0.35, BLANC, 0.6 * eclat + 0.3],
+        [1, CREME, 0],
+      ]);
 
-      // Cœur éblouissant, minuscule et flou.
-      g = ctx.createRadialGradient(px, py, 0, px, py, r * 0.35);
-      g.addColorStop(0, rgba(blanc, 0.9 * eclat));
-      g.addColorStop(1, rgba(blanc, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, r * 0.35, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Écoute : anneaux qui viennent vers elle.
+      // 6. Écoute : anneaux fins qui viennent vers elle.
       if (e.expression === "ecoute") {
         for (let i = 0; i < 2; i++) {
           const p = 1 - ((t * 0.6 + i / 2) % 1);
-          ctx.strokeStyle = rgba(c, 0.18 * (1 - p) * eclat);
-          ctx.lineWidth = 1.5 * dpr;
+          ctx.strokeStyle = rgba(c, 0.35 * (1 - p) * eclat);
+          ctx.lineWidth = 1.2 * dpr;
           ctx.beginPath();
-          ctx.arc(cx, cy, r * (0.9 + 1.2 * p), 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.min(bord, r * (0.8 + 0.8 * p)), 0, Math.PI * 2);
           ctx.stroke();
         }
       }
 
-      // Poussières : plus nombreuses et plus vives quand elle est curieuse.
-      const actives = Math.round(poussieres.length * (0.35 + 0.65 * Math.min(1, eclat + e.envie * 0.5)));
-      const tourne = e.expression === "reflechit" ? 1.2 : e.expression === "curieuse" ? 0.8 : 0.25;
+      // 7. Étincelles proches, plus nombreuses quand elle est curieuse ou parle.
+      const part = Math.min(1, 0.3 + 0.5 * eclat + 0.4 * e.envie);
+      const actives = Math.round(etincelles.length * part);
+      const tourne = e.expression === "reflechit" ? 1.1 : e.expression === "curieuse" ? 0.7 : 0.2;
       for (let i = 0; i < actives; i++) {
-        const q = poussieres[i];
+        const q = etincelles[i];
         q.vie += dt / q.duree;
-        if (q.vie >= 1) Object.assign(q, nouvelle(), { vie: 0 });
+        if (q.vie >= 1) Object.assign(q, nouvelle());
         q.angle += dt * (q.vitesse + tourne * 0.5);
-        const d = r * q.distance * (e.expression === "reflechit" ? 1.15 : 1);
-        const x = cx + Math.cos(q.angle) * d - e.vitesse.x * 0.02;
-        const y = cy + Math.sin(q.angle) * d * 0.9 - e.vitesse.y * 0.02;
-        const a = Math.sin(q.vie * Math.PI) * 0.7 * eclat;
-        const s = q.taille * dpr * 2.2;
-        const gp = ctx.createRadialGradient(x, y, 0, x, y, s);
-        gp.addColorStop(0, rgba(blanc, a));
-        gp.addColorStop(1, rgba(c, 0));
-        ctx.fillStyle = gp;
-        ctx.fillRect(x - s, y - s, s * 2, s * 2);
+        const d = Math.min(bord * 0.95, r * q.distance);
+        const x = cx + Math.cos(q.angle) * d - e.vitesse.x * 0.015 * dpr;
+        const y = cy + Math.sin(q.angle) * d - e.vitesse.y * 0.015 * dpr;
+        const a = Math.sin(q.vie * Math.PI) * 0.9 * eclat;
+        halo(ctx, x, y, q.taille * dpr * 2.2, [
+          [0, BLANC, a],
+          [0.4, c, a * 0.5],
+          [1, c, 0],
+        ]);
       }
       ctx.globalCompositeOperation = "source-over";
     }
