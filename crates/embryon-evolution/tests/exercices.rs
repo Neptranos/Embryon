@@ -69,7 +69,11 @@ fn solutions_de_reference() {
     let exercices: Vec<_> = charger_dossier(&dossier)
         .unwrap()
         .into_iter()
-        .filter(|e| e.langage == Langage::Python && e.genre == Genre::Ecrire)
+        .filter(|e| {
+            e.langage == Langage::Python
+                && e.genre == Genre::Ecrire
+                && matches!(e.source, Source::Mbpp | Source::HumanEval)
+        })
         .collect();
     // Références : champ « code » de MBPP, « canonical_solution » de HumanEval.
     let mut refs = std::collections::HashMap::new();
