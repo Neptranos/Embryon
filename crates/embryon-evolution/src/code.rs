@@ -231,6 +231,17 @@ pub enum Source {
     Genere,
     /// Exercice ajouté à la main (ou par Jérémie) dans `exercices/perso.jsonl`.
     Perso,
+    /// TACO-verified (MIT) : programmation compétitive, tests d'entrée / sortie.
+    Taco,
+    /// rStar-Coder (Microsoft, CC BY 4.0) : problèmes synthétiques aux tests vérifiés.
+    RStarCoder,
+}
+
+impl Source {
+    /// Problème à tests d'entrée / sortie ([`crate::concours`]).
+    pub fn concours(self) -> bool {
+        matches!(self, Source::Taco | Source::RStarCoder)
+    }
 }
 
 /// Ce que demande un exercice.
@@ -323,6 +334,9 @@ impl Exercice {
             }
             Genre::Ecrire => {}
         }
+        if self.source.concours() {
+            return crate::concours::consigne(self);
+        }
         if let Langage::Appris(id) = self.langage {
             return format!(
                 "Complète cette fonction {} (renvoie la fonction entière, avec ses imports) :\n\n```{id}\n{}```",
@@ -378,6 +392,9 @@ impl Exercice {
                 return format!("{fichier}\n\n{}\n", self.tests);
             }
             Genre::Ecrire => {}
+        }
+        if self.source.concours() {
+            return crate::concours::programme(self, &extraire_code(reponse));
         }
         if self.langage == Langage::Rust {
             return self.programme_rust(reponse);
@@ -890,6 +907,19 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
             }
         }
     }
+    // Programmation compétitive (TACO-verified, rStar-Coder), rangée par evolution.ps1.
+    let taco = dossier.join("taco-verified.jsonl");
+    if taco.is_file() {
+        v.extend(crate::concours::charger_taco(&std::fs::read_to_string(
+            &taco,
+        )?)?);
+    }
+    let rstar = dossier.join("rstar-coder.jsonl");
+    if rstar.is_file() {
+        v.extend(crate::concours::charger_rstar(&std::fs::read_to_string(
+            &rstar,
+        )?)?);
+    }
     let perso = dossier.join("perso.jsonl");
     if perso.is_file() {
         for l in std::fs::read_to_string(&perso)?.lines() {
@@ -897,6 +927,11 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
                 v.push(serde_json::from_str(l).context("ligne de perso.jsonl invalide")?);
             }
         }
+    }
+    // Rien qui ressemble à l'examen final (13 mots d'affilée) n'est appris ni mesuré.
+    let ecartes = crate::decontamination::appliquer(&mut v, &dossier.join("examen"))?;
+    if ecartes > 0 {
+        tracing::info!("{ecartes} exercices écartés : trop proches de l'examen final");
     }
     Ok(v)
 }

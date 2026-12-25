@@ -10,12 +10,17 @@
     - CRUXEval (Meta, MIT) : 800 fonctions à lire (« que renvoie f(x) ? ») ;
     - MultiPL-E (Northeastern University) : les mêmes problèmes traduits en Rust, avec
       leurs tests (le Rust est compilé en WebAssembly et exécuté dans le bac à sable :
-      ajoute la cible wasm32-wasip1 à Rust).
-    Rangés dans %LOCALAPPDATA%\Embryon\exercices (~0,6 Mo). L'application elle-même ne
+      ajoute la cible wasm32-wasip1 à Rust) ;
+    - TACO-verified (MIT) : 12 898 problèmes de programmation compétitive aux solutions
+      vérifiées, avec leurs tests d'entrée / sortie ;
+    - rStar-Coder (Microsoft, CC BY 4.0) : problèmes synthétiques aux tests validés par
+      vérification croisée (les -RStar premiers, 6 000 par défaut).
+    HumanEval et MBPP 11-510 servent d'examen final : jamais appris ni utilisés la nuit.
+    Rangés dans %LOCALAPPDATA%\Embryon\exercices (~60 Mo). L'application elle-même ne
     va jamais sur Internet : c'est ce script qui télécharge.
 #>
 [CmdletBinding()]
-param([switch] $Force)
+param([switch] $Force, [int] $RStar = 6000)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -60,6 +65,48 @@ foreach ($cfg in 'humaneval-rs', 'mbpp-rs') {
     if ($lignes.Count -lt 100) { throw "MultiPL-E $cfg incomplet ($($lignes.Count) problèmes)" }
     [IO.File]::WriteAllLines($f, $lignes, (New-Object System.Text.UTF8Encoding $false))
     Write-Ok "MultiPL-E $cfg : $($lignes.Count) problèmes"
+}
+
+# Programmation compétitive, lue page par page par l'API publique de Hugging Face. Seuls
+# les champs utiles sont gardés (énoncé, une solution, tests) ; une ligne trop grosse pour
+# l'API (champ tronqué) est sautée par Embryon.
+function Get-PagesHf([string] $Jeu, [string] $Config, [string] $Split, [int] $Max, [scriptblock] $Garder, [string] $Fichier, [int] $Min) {
+    if (-not $Force -and (Test-Path $Fichier) -and ((Get-Item $Fichier).Length -gt $Min)) { Write-Ok "$Jeu déjà présent"; return }
+    Write-Etape "Téléchargement de $Jeu ($Config)…"
+    $lignes = New-Object System.Collections.Generic.List[string]
+    $offset = 0
+    $total = $Max
+    do {
+        $u = "https://datasets-server.huggingface.co/rows?dataset=$Jeu&config=$Config&split=$Split&offset=$offset&length=100"
+        $r = $null
+        foreach ($essai in 1..5) {
+            try { $r = Invoke-RestMethod -Uri $u -UseBasicParsing; break } catch { Start-Sleep -Seconds (5 * $essai) }
+        }
+        if (-not $r) { throw "$Jeu : téléchargement impossible (page $offset)" }
+        foreach ($l in $r.rows) {
+            if ($l.truncated_cells -and $l.truncated_cells.Count -gt 0) { continue }
+            $lignes.Add(((& $Garder $l.row) | ConvertTo-Json -Compress -Depth 6))
+        }
+        $total = [math]::Min($Max, [int]$r.num_rows_total)
+        $offset += 100
+        if ($offset % 2000 -eq 0) { Write-Etape "  $Jeu : $offset / $total" }
+    } while ($offset -lt $total)
+    if ($lignes.Count -lt 50) { throw "$Jeu incomplet ($($lignes.Count) problèmes)" }
+    [IO.File]::WriteAllLines($Fichier, $lignes, (New-Object System.Text.UTF8Encoding $false))
+    Write-Ok "$Jeu : $($lignes.Count) problèmes"
+}
+Get-PagesHf -Jeu 'likaixin/TACO-verified' -Config 'default' -Split 'train' -Max 20000 -Min 1000000 `
+    -Fichier (Join-Path $Dest 'taco-verified.jsonl') -Garder {
+        param($x)
+        [ordered]@{ id = $x.id; question = $x.question; solutions = @($x.solutions | Select-Object -First 1);
+                    starter_code = $x.starter_code; input_output = $x.input_output }
+    }
+if ($RStar -gt 0) {
+    Get-PagesHf -Jeu 'microsoft/rStar-Coder' -Config 'synthetic_rl_testcase' -Split 'train' -Max $RStar -Min 500000 `
+        -Fichier (Join-Path $Dest 'rstar-coder.jsonl') -Garder {
+            param($x)
+            [ordered]@{ question_id = $x.question_id; question = $x.question; inputs = $x.inputs; outputs = $x.outputs }
+        }
 }
 
 # Rust → WebAssembly pour le bac à sable.

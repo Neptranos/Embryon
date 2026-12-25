@@ -92,3 +92,80 @@ fn predire_une_valeur() {
         );
     }
 }
+
+const TACO: &str = r#"{"id": 7, "question": "Read two integers and print their sum.", "solutions": ["a, b = map(int, input().split())\nprint(a + b)"], "starter_code": "", "input_output": "{\"inputs\": [\"1 2\\n\", \"5 7\\n\"], \"outputs\": [\"3\\n\", \"12\\n\"]}"}
+{"id": 8, "question": "Return the double.", "solutions": ["def double(x):\n    return 2 * x"], "starter_code": "def double(x):\n\t", "input_output": "{\"fn_name\": \"double\", \"inputs\": [[2], [5]], \"outputs\": [[4], [10]]}"}"#;
+
+#[test]
+fn concours() {
+    let Some(v) = verificateur() else { return };
+    let ex = embryon_evolution::concours::charger_taco(TACO).unwrap();
+    let (stdin, fonction) = (&ex[0], &ex[1]);
+    let ok = |e, r: &str| juger(v.as_ref(), e, r).unwrap().reussi;
+    // Entrée standard : input(), sys.stdin, sys.stdin.buffer, et exit() après la réponse.
+    assert!(ok(
+        stdin,
+        "```python\na, b = map(int, input().split())\nprint(a + b)\n```"
+    ));
+    assert!(ok(
+        stdin,
+        "```python\nimport sys\na, b = map(int, sys.stdin.read().split())\nprint(a + b)\n```"
+    ));
+    assert!(ok(stdin, "```python\nimport sys\na, b = map(int, sys.stdin.buffer.read().split())\nprint(a + b)\nexit()\n```"));
+    assert!(!ok(stdin, "```python\nprint(3)\n```"));
+    assert!(!ok(stdin, "```python\nimport os\nos._exit(0)\n```"));
+    // Fonction.
+    assert!(ok(
+        fonction,
+        "```python\ndef double(x):\n    return 2 * x\n```"
+    ));
+    assert!(ok(
+        fonction,
+        "```python\nclass Solution:\n    def double(self, x):\n        return x + x\n```"
+    ));
+    assert!(!ok(
+        fonction,
+        "```python\ndef double(x):\n    return x\n```"
+    ));
+    assert!(!ok(fonction, "```python\nraise SystemExit\n```"));
+}
+
+/// Les solutions de référence de TACO-verified passent notre programme de test
+/// (`EMBRYON_EXERCICES` contient `taco-verified.jsonl`).
+#[test]
+fn concours_references() {
+    let Some(dossier) = std::env::var_os("EMBRYON_EXERCICES").map(PathBuf::from) else {
+        return;
+    };
+    let f = dossier.join("taco-verified.jsonl");
+    let Ok(texte) = std::fs::read_to_string(&f) else {
+        eprintln!("{} absent : essai sauté", f.display());
+        return;
+    };
+    let Some(v) = verificateur() else { return };
+    let ex = embryon_evolution::concours::charger_taco(&texte).unwrap();
+    let ech = embryon_evolution::code::echantillon(&ex, 150);
+    let mut echecs = Vec::new();
+    for e in &ech {
+        let r = format!("```python\n{}\n```", e.solution);
+        let i = juger(v.as_ref(), e, &r).unwrap();
+        if !i.reussi {
+            echecs.push(format!(
+                "{} : {}",
+                e.id,
+                i.erreur.lines().last().unwrap_or("")
+            ));
+        }
+    }
+    eprintln!(
+        "TACO-verified : {} problèmes, {} échecs",
+        ech.len(),
+        echecs.len()
+    );
+    for e in &echecs {
+        eprintln!("  {e}");
+    }
+    // Les solutions vérifiées par TACO peuvent dépendre de la machine (temps, flottants) :
+    // 10 % de tolérance au plus.
+    assert!(echecs.len() * 10 <= ech.len(), "{echecs:#?}");
+}
