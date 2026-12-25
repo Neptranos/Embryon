@@ -64,6 +64,9 @@ embedding_model = "bge-m3-Q8_0.gguf"
 n_gpu_layers = 0             # sur le processeur : la carte est réservée au cœur
 recall = 6           # souvenirs rappelés à chaque message
 max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
+# Copie des sauvegardes chiffrées ailleurs, dans un sous-dossier « Embryon » (3 gardées).
+# Apostrophes simples, pour les barres obliques inverses de Windows.
+# copie_sauvegardes = 'S:\My files'
 
 [voice]
 # Reconnaissance vocale (Qwen3-ASR via llama.cpp). Pour plus de précision :

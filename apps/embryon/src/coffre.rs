@@ -1,5 +1,7 @@
 //! Ouverture du coffre : création au premier lancement, puis mot de passe.
 
+use std::path::Path;
+
 use anyhow::{bail, Result};
 use embryon_core::Config;
 use embryon_memory::{sauvegarde, KdfParams, Memory, UnlockError, Vault};
@@ -26,8 +28,10 @@ pub fn unlock(cfg: &Config) -> Result<(Vault, Memory)> {
             Ok(v) => {
                 let m = Memory::open(&v)?;
                 // Une copie par jour d'utilisation ; un échec n'empêche pas de continuer.
-                if let Err(e) = m.sauvegarder_si_due(&dir) {
-                    eprintln!("Attention : sauvegarde du coffre impossible ({e:#}).");
+                if let Err(e) =
+                    m.sauvegarder_et_copier(&dir, cfg.memory.copie_sauvegardes.as_deref())
+                {
+                    eprintln!("Attention : sauvegarde du coffre ({e:#}).");
                 }
                 return Ok((v, m));
             }
@@ -103,6 +107,10 @@ pub struct Args {
     /// gardé sous un autre nom. Ferme d'abord la fenêtre d'Embryon.
     #[arg(long, value_name = "NOM")]
     restaurer: Option<String>,
+    /// Chercher les sauvegardes dans ce dossier (par exemple la copie `S:\My files\Embryon`)
+    /// au lieu de celui d'Embryon.
+    #[arg(long, value_name = "DOSSIER")]
+    depuis: Option<std::path::PathBuf>,
 }
 
 fn nom(p: &std::path::Path) -> String {
@@ -111,9 +119,9 @@ fn nom(p: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-fn restaurer(cfg: &Config, voulue: &str, secours: bool) -> Result<()> {
+fn restaurer(cfg: &Config, dossier: &Path, voulue: &str, secours: bool) -> Result<()> {
     let coffre = cfg.vault_dir();
-    let toutes = sauvegarde::lister(&sauvegarde::dossier(&coffre));
+    let toutes = sauvegarde::lister(dossier);
     let choix = if voulue == "derniere" {
         toutes.last()
     } else {
@@ -142,8 +150,11 @@ fn restaurer(cfg: &Config, voulue: &str, secours: bool) -> Result<()> {
 
 pub fn run(cfg: &Config, args: Args) -> Result<()> {
     let dir = cfg.vault_dir();
+    let d = args
+        .depuis
+        .clone()
+        .unwrap_or_else(|| sauvegarde::dossier(&dir));
     if args.sauvegardes {
-        let d = sauvegarde::dossier(&dir);
         let l = sauvegarde::lister(&d);
         println!("{} sauvegarde(s) dans {}", l.len(), d.display());
         for s in l {
@@ -152,7 +163,7 @@ pub fn run(cfg: &Config, args: Args) -> Result<()> {
         return Ok(());
     }
     if let Some(n) = &args.restaurer {
-        return restaurer(cfg, n, args.secours);
+        return restaurer(cfg, &d, n, args.secours);
     }
     if !Vault::exists(&dir) {
         bail!("aucun coffre : il sera créé au premier « embryon chat »");
@@ -167,6 +178,12 @@ pub fn run(cfg: &Config, args: Args) -> Result<()> {
     if args.sauvegarder {
         let s = Memory::open(&vault)?.sauvegarder(&dir)?;
         println!("Sauvegarde vérifiée : {}", s.display());
+        if let Some(copie) = &cfg.memory.copie_sauvegardes {
+            match sauvegarde::copier(&dir, copie)? {
+                Some(c) => println!("Copiée dans {}", c.display()),
+                None => println!("Une copie récente existe déjà dans {}", copie.display()),
+            }
+        }
         return Ok(());
     }
     let a = rpassword::prompt_password("Nouveau mot de passe : ")?;
