@@ -75,6 +75,22 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
   heure par passe de 47 exemples (contexte 256, rang 8). `lora-test` complet non lancé sur le cœur : s'il réussit,
   il crée `coeur-entrainable.txt` et fait du cœur la base des experts, ce qui serait trop lent.
 
+## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
+
+| Point de l'audit | Fait |
+|---|---|
+| S10, F5 Rust | `rustc` donne d'abord la liste de ce qu'il lit (`--emit=dep-info`) ; tout fichier ou variable hors du projet = programme refusé, sans citer l'erreur. Sorties lues pendant la compilation. |
+| E12 langages appris | Compilateur : programme du dossier installé seulement, empreinte SHA-256 obligatoire, environnement vidé, commande montrée sur la carte. Limite : il tourne encore hors du bac à sable, et un programme pourrait lui faire lire un fichier du PC ; la carte le dit. |
+| S1 envois | Après un clic ou une saisie d'Embryon, les envois en arrière-plan demandent l'accord (une fois par destination et par page) ; balises coupées ; cadres d'autres sites compris. Non couverts : WebSocket et données glissées dans une adresse. |
+| S2 réseau local | PC et réseau de la maison fermés à Embryon (nom, DNS, redirection, cadre). Exceptions : `[navigateur] adresses_locales`. |
+| M6 sauvegarde | `Memory::sauvegarder_si_due` : copie chiffrée vérifiée dans `sauvegardes/` (7 récentes + une par mois, 6 mois). Même disque : ne protège pas d'une panne du disque. |
+| S6 experts | Experts tirés des conversations scellés (`crates/embryon-runtime/src/scelles.rs`) ; rapports sans citation ; restes d'une séance coupée effacés. En clair pendant l'entraînement seulement (l'outil lit un fichier). |
+| X1, X2 portable | `scripts/windows/portable.cmd` : TEMP, Rust et FFmpeg dans `donnees`. |
+
+Les appels à `sauvegarder_si_due` et `scelles::charger_lora` dans `agent.rs` sont faits dans la PR 7.
+
+**Reste** : essai du mode portable et du navigateur sur le PC de Jérémie.
+
 ## Phase 1 — Fondations
 
 | Élément | État |

@@ -80,6 +80,7 @@ conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souven
 | Mesures de vitesse | `%LOCALAPPDATA%\Embryon\mesures` |
 | Résumés de `TESTER.cmd` | `%LOCALAPPDATA%\Embryon\resultats` |
 | Coffre chiffré (mémoire, charte) | `%LOCALAPPDATA%\Embryon\coffre` |
+| Sauvegardes du coffre (chiffrées, une par jour) | `%LOCALAPPDATA%\Embryon\sauvegardes` |
 | Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
 
 Pour tout mettre ailleurs (autre disque), définis la variable d'environnement `EMBRYON_HOME`
@@ -107,6 +108,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes benc
 | `lora-test` : erreur de mémoire | `target\release\embryon.exe lora-test --ctx 256`. |
 | Erreur `openssl-src` / `perl` à la compilation | Relance `INSTALLER.cmd` (étape prérequis : Strawberry Perl). |
 | Mot de passe du coffre oublié | `target\release\embryon.exe coffre --secours` avec le code de secours. |
+| Coffre abîmé ou effacé | Ferme Embryon, puis `target\release\embryon.exe coffre --restaurer derniere` (ajoute `--secours` pour utiliser le code de secours). L'ancien coffre est gardé à côté. |
 
 ## Compiler à la main (développeurs)
 
