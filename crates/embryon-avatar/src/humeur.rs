@@ -9,6 +9,9 @@
 //! - **le moment** : chaude à l'aube et au crépuscule, plus froide et plus douce la
 //!   nuit, claire en plein jour, un peu plus froide l'hiver.
 //!
+//! - **la météo** : soleil, pluie, neige, orage… déplacent son humeur de repos (et
+//!   un peu la clarté ambiante), comme le temps qu'il fait joue sur le moral.
+//!
 //! Tout revient lentement vers le repos (une dizaine de minutes pour l'humeur).
 
 /// Humeur et effort, de valeurs bornées.
@@ -20,6 +23,8 @@ pub struct Humeur {
     pub energie: f32,
     /// De 0 à 1 : à quel point elle travaille en ce moment.
     pub effort: f32,
+    /// Humeur de repos, vers laquelle elle revient (déplacée par la météo).
+    pub repos: (f32, f32),
 }
 
 impl Default for Humeur {
@@ -28,7 +33,64 @@ impl Default for Humeur {
             valence: 0.0,
             energie: 0.5,
             effort: 0.0,
+            repos: (0.0, 0.5),
         }
+    }
+}
+
+/// Le temps qu'il fait (Open-Meteo, champs « current »).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Meteo {
+    /// Code météo OMM (0 = ciel clair, 61 = pluie, 71 = neige, 95 = orage…).
+    pub code: u32,
+    /// Température (°C).
+    pub temperature: f32,
+    /// Couverture nuageuse (%).
+    #[serde(default)]
+    pub nuages: f32,
+    /// Vent (km/h).
+    #[serde(default)]
+    pub vent: f32,
+    /// Fait-il jour ?
+    #[serde(default = "vrai")]
+    pub jour: bool,
+}
+
+fn vrai() -> bool {
+    true
+}
+
+impl Meteo {
+    /// Ce que ce temps fait à son humeur : (valence de repos, énergie de repos,
+    /// clarté ambiante à ajouter). Des touches légères, bornées.
+    pub fn ressenti(&self) -> (f32, f32, f32) {
+        let (mut v, mut e, mut clarte): (f32, f32, f32) = match self.code {
+            0 => (0.2, 0.6, 0.04),
+            1 | 2 => (0.1, 0.55, 0.02),
+            3 => (-0.05, 0.45, -0.03),
+            45 | 48 => (-0.05, 0.4, -0.05),
+            51..=57 => (-0.08, 0.42, -0.04),
+            61..=67 | 80..=82 => (-0.12, 0.4, -0.05),
+            71..=77 | 85 | 86 => (0.12, 0.55, 0.0),
+            95..=99 => (-0.05, 0.8, -0.04),
+            _ => (0.0, 0.5, 0.0),
+        };
+        if !self.jour {
+            // La nuit, le soleil ne compte plus ; l'heure fait déjà le reste.
+            clarte = clarte.min(0.0);
+            v = v.min(0.1);
+        }
+        if (15.0..=25.0).contains(&self.temperature) {
+            v += 0.05;
+        } else if self.temperature < 0.0 {
+            e -= 0.05;
+        } else if self.temperature > 30.0 {
+            e -= 0.1;
+        }
+        if self.vent > 40.0 {
+            e += 0.1;
+        }
+        (v.clamp(-0.3, 0.3), e.clamp(0.3, 0.8), clarte)
     }
 }
 
@@ -49,8 +111,8 @@ impl Humeur {
             self.effort = (self.effort - dt / 8.0).max(0.0);
         }
         let k = (dt / 300.0).min(1.0);
-        self.valence -= self.valence * k;
-        self.energie += (0.5 - self.energie) * k;
+        self.valence += (self.repos.0 - self.valence) * k;
+        self.energie += (self.repos.1 - self.energie) * k;
     }
 }
 
@@ -140,6 +202,46 @@ pub fn lire_texte(texte: &str) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_meteo_joue_sur_l_humeur() {
+        let soleil = Meteo {
+            code: 0,
+            temperature: 20.0,
+            nuages: 0.0,
+            vent: 5.0,
+            jour: true,
+        };
+        let pluie = Meteo {
+            code: 63,
+            temperature: 8.0,
+            nuages: 100.0,
+            vent: 20.0,
+            jour: true,
+        };
+        let orage = Meteo {
+            code: 95,
+            temperature: 22.0,
+            nuages: 100.0,
+            vent: 50.0,
+            jour: true,
+        };
+        let (vs, _, cs) = soleil.ressenti();
+        let (vp, ep, cp) = pluie.ressenti();
+        let (_, eo, _) = orage.ressenti();
+        assert!(vs > 0.15 && cs > 0.0);
+        assert!(vp < 0.0 && cp < 0.0 && ep < 0.5);
+        assert!(eo > 0.7);
+        // Sous le soleil, elle revient vers une humeur plus gaie.
+        let mut h = Humeur {
+            repos: (vs, 0.6),
+            ..Humeur::default()
+        };
+        for _ in 0..(20 * 60 * 10) {
+            h.avancer(0.1, false);
+        }
+        assert!((h.valence - vs).abs() < 0.02);
+    }
 
     #[test]
     fn humeur_revient_au_repos() {

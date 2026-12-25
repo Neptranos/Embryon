@@ -71,6 +71,10 @@
       };
     }
     let rotation = Math.random() * Math.PI;
+    // Ondes de voix : un anneau part à chaque syllabe appuyée.
+    const ondes = [];
+    let voixAvant = 0;
+    let ecartOnde = 1;
     const decalage = { x: 0, y: 0 };
 
     function dessiner(e, t, dt) {
@@ -87,10 +91,26 @@
       // Pulsation lente (0,6 battement par seconde au plus) : l'éclat respire.
       const battement = Math.sin(t * Math.PI * 2 * 0.6);
       let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5)) + 0.012 * pulsation * battement;
-      if (e.expression === "parle") souffle += 0.015 * Math.sin(t * 16) * Math.sin(t * 5.1);
+      // Voix : la lumière bat au rythme du son réellement joué, comme des lèvres.
+      // Plus ample quand elle parle fort, retenue quand elle est discrète.
+      const voix = Math.max(0, Math.min(1, reg("voix", 0)));
+      const force = Math.max(0, Math.min(1, reg("force", 0)));
+      const ampleur = 0.35 + 0.65 * force;
+      souffle += 0.035 * voix * ampleur;
+      // Une onde seulement sur les syllabes appuyées, espacées, et à peine quand elle est discrète.
+      ecartOnde += dt;
+      if (voix > 0.75 && voixAvant <= 0.75 && ecartOnde > 0.45 && force > 0.3) {
+        ondes.push({ age: 0, force: ampleur });
+        ecartOnde = 0;
+      }
+      voixAvant = voix;
+      const parle = e.expression === "parle";
       if (e.expression === "ecoute") souffle += 0.006 * Math.sin(t * 6);
       const r = e.rayon * dpr * e.echelle * souffle;
-      const eclat = Math.max(0, Math.min(1, e.eclat * (1 + 0.22 * pulsation * battement)));
+      // En parlant, la lumière s'abaisse entre les syllabes et monte sur chacune.
+      const eclat = Math.max(0, Math.min(1,
+        e.eclat * (1 + 0.22 * pulsation * battement) * (parle ? 0.78 + 0.22 * (1 - ampleur) : 1)
+        + 0.38 * voix * ampleur));
       const c = Array.isArray(e.couleur) ? e.couleur : teinte(e.chaleur);
 
       // Le cœur penche (très peu) vers ce qu'elle regarde.
@@ -154,7 +174,7 @@
         [1, c, 0],
       ]);
       // 5. Cœur : minuscule, saturé de blanc (on n'y voit pas de source).
-      halo(ctx, px, py, r * 0.26, [
+      halo(ctx, px, py, r * 0.26 * (1 + 0.55 * voix * ampleur), [
         [0, BLANC, 1],
         [0.35, BLANC, 0.6 * eclat + 0.3],
         [1, CREME, 0],
@@ -172,6 +192,34 @@
         }
       }
 
+      // 6 bis. Ondes de voix : anneaux qui partent d'elle à chaque syllabe.
+      for (let i = ondes.length - 1; i >= 0; i--) {
+        const o = ondes[i];
+        o.age += dt / 0.55;
+        if (o.age >= 1) {
+          ondes.splice(i, 1);
+          continue;
+        }
+        ctx.strokeStyle = rgba(c, 0.28 * o.force * (1 - o.age) ** 2 * (0.4 + 0.6 * eclat));
+        ctx.lineWidth = (0.8 + 0.8 * o.force) * dpr;
+        ctx.beginPath();
+        ctx.arc(px, py, Math.min(bord, r * (0.6 + 0.9 * o.age)), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 6 ter. Réflexion : deux points vifs tournent autour d'elle, rapprochés.
+      if (e.expression === "reflechit") {
+        for (let i = 0; i < 2; i++) {
+          const a = t * 2.4 * Math.max(0.5, vivacite * 0.6) + i * Math.PI;
+          const d = Math.min(bord * 0.9, r * (0.95 + 0.08 * Math.sin(t * 3 + i)));
+          halo(ctx, px + Math.cos(a) * d, py + Math.sin(a) * d * 0.55, r * 0.09, [
+            [0, BLANC, 0.9],
+            [0.4, c, 0.45],
+            [1, c, 0],
+          ]);
+        }
+      }
+
       // 7. Étincelles proches, plus nombreuses quand elle est curieuse ou parle.
       const part = Math.max(0, Math.min(1, reg("etincelles", Math.min(1, 0.3 + 0.5 * eclat + 0.4 * e.envie) * 0.6)));
       const actives = Math.round(etincelles.length * part);
@@ -181,7 +229,7 @@
         q.vie += dt / q.duree;
         if (q.vie >= 1) Object.assign(q, nouvelle());
         q.angle += dt * (q.vitesse + tourne * 0.5) * vivacite;
-        const d = Math.min(bord * 0.95, r * q.distance);
+        const d = Math.min(bord * 0.95, r * q.distance * (e.expression === "reflechit" ? 0.75 : 1));
         const x = cx + Math.cos(q.angle) * d - e.vitesse.x * 0.015 * dpr;
         const y = cy + Math.sin(q.angle) * d - e.vitesse.y * 0.015 * dpr;
         const a = Math.sin(q.vie * Math.PI) * 0.9 * eclat;

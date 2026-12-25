@@ -562,6 +562,7 @@ impl Avatar {
                     presence: false,
                     heure: heure_locale.0,
                     mois: heure_locale.1,
+                    voix: embryon_voice::audio::niveau_sortie(),
                 };
                 let sortie = e.cerveau.pas(&entrees);
                 let permis = ecran_allume && e.eveillee && sortie.expression != Expression::Dort;
@@ -624,6 +625,8 @@ impl Avatar {
                     "finesse": sortie.finesse,
                     "etincelles": sortie.etincelles,
                     "pulsation": sortie.pulsation,
+                    "voix": sortie.voix,
+                    "force": sortie.force,
                     "couleur": sortie.couleur,
                     "vitesse": sortie.vitesse * (1.0 / echelle),
                     "rayon": rayon_css,
@@ -840,4 +843,28 @@ pub fn avatar_afficher(avatar: tauri::State<'_, Arc<Avatar>>, visible: bool) -> 
 #[tauri::command]
 pub fn avatar_visible(avatar: tauri::State<'_, Arc<Avatar>>) -> bool {
     avatar.visible()
+}
+
+/// Ville dont la météo joue sur son humeur (None : pas de météo, aucune requête).
+#[tauri::command]
+pub fn avatar_lieu(avatar: tauri::State<'_, Arc<Avatar>>) -> Option<String> {
+    let v = avatar.cfg.ville.trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Le temps qu'il fait, lu par la fenêtre de l'avatar (None : lecture impossible).
+#[tauri::command]
+pub fn avatar_meteo(
+    avatar: tauri::State<'_, Arc<Avatar>>,
+    meteo: Option<embryon_avatar::humeur::Meteo>,
+) {
+    if let Some(m) = &meteo {
+        tracing::info!(
+            "météo : code {} · {:.0} °C · vent {:.0} km/h",
+            m.code,
+            m.temperature,
+            m.vent
+        );
+    }
+    avatar.etat.lock().unwrap().cerveau.meteo(meteo);
 }

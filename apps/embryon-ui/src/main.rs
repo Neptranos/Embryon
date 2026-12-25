@@ -509,6 +509,8 @@ fn main() {
             avatar::avatar_saisir,
             avatar::avatar_lacher,
             avatar::avatar_clic,
+            avatar::avatar_lieu,
+            avatar::avatar_meteo,
             avatar::avatar_afficher,
             avatar::avatar_visible,
         ])

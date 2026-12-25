@@ -72,6 +72,8 @@ pub struct Entrees {
     pub heure: f32,
     /// Mois (1-12).
     pub mois: u32,
+    /// Niveau du son de sa voix joué en ce moment (0 = silence), mesuré à la sortie.
+    pub voix: f32,
 }
 
 /// Décision du cerveau.
@@ -116,6 +118,10 @@ pub struct Sortie {
     pub cible: Option<Cible>,
     /// Ce qu'elle dit.
     pub bulle: Option<String>,
+    /// Battement de la voix, syllabe par syllabe (0 à 1, non lissé : comme des lèvres).
+    pub voix: f32,
+    /// Force de la voix sur la dernière seconde et demie (0 = discrète, 1 = forte).
+    pub force: f32,
 }
 
 /// Endroit de l'écran où Embryon décide d'aller (à sa demande ou à celle de Jérémie).
@@ -200,6 +206,11 @@ pub struct Cerveau {
     humeur: Humeur,
     choix: Option<(Apparence, f64)>,
     placement: Option<(Place, f64)>,
+    clarte_meteo: f32,
+    voix_env: f32,
+    voix_moy: f32,
+    voix_max: f32,
+    voix_jusqu: f64,
 }
 
 /// Durée pendant laquelle elle reste là où Jérémie l'a posée.
@@ -233,6 +244,11 @@ impl Cerveau {
             humeur: Humeur::default(),
             choix: None,
             placement: None,
+            clarte_meteo: 0.0,
+            voix_env: 0.0,
+            voix_moy: 0.0,
+            voix_max: 0.02,
+            voix_jusqu: f64::NEG_INFINITY,
         }
     }
 
@@ -349,6 +365,14 @@ impl Cerveau {
     }
 
     /// Humeur actuelle.
+    /// Le temps qu'il fait là où est Jérémie (None : inconnu) : il déplace son humeur
+    /// de repos et un peu la clarté ambiante.
+    pub fn meteo(&mut self, m: Option<crate::humeur::Meteo>) {
+        let (v, e, clarte) = m.map(|m| m.ressenti()).unwrap_or((0.0, 0.5, 0.0));
+        self.humeur.repos = (v, e);
+        self.clarte_meteo = clarte;
+    }
+
     pub fn humeur(&self) -> &Humeur {
         &self.humeur
     }
@@ -499,11 +523,33 @@ impl Cerveau {
             }
         };
 
+        // Voix : enveloppe rapide (les syllabes, gain automatique) et moyenne lente
+        // (parle-t-elle fort ou bas ?). Tant que le son joue, elle parle.
+        let niveau = e.voix.clamp(0.0, 1.0);
+        self.voix_max = (self.voix_max * (1.0 - dt * 0.3)).max(niveau).max(0.02);
+        let cible_env = (niveau / self.voix_max).min(1.0);
+        let k = if cible_env > self.voix_env {
+            dt / 0.03
+        } else {
+            dt / 0.06
+        };
+        self.voix_env += (cible_env - self.voix_env) * k.min(1.0);
+        self.voix_moy += (niveau - self.voix_moy) * (dt / 1.5).min(1.0);
+        if niveau > 0.004 {
+            self.voix_jusqu = e.t + 0.6;
+        }
+        let parle_voix = e.t < self.voix_jusqu;
+        if !parle_voix {
+            self.voix_env = 0.0;
+        }
+
         let somnole = e.inactif_s >= SOMME_S && !e.presence && e.activite == Activite::Libre;
         let expression = if !e.eveillee {
             Expression::Dort
         } else if self.cible.is_some() {
             Expression::Montre
+        } else if parle_voix {
+            Expression::Parle
         } else {
             match e.activite {
                 Activite::Parle => Expression::Parle,
@@ -598,8 +644,8 @@ impl Cerveau {
             Expression::Regarde => (0.7, 1.0, -0.15),
             Expression::Curieuse => (0.8, 1.025, 0.35),
             Expression::Ecoute => (0.8, 1.01, -0.3),
-            Expression::Reflechit => (0.75, 0.99, -0.45),
-            Expression::Parle => (0.9, 1.02, 0.25),
+            Expression::Reflechit => (0.6, 0.98, -0.5),
+            Expression::Parle => (0.85, 1.02, 0.25),
             Expression::Montre => (1.0, 1.03, 0.5),
         };
         let travaille = matches!(expression, Expression::Reflechit | Expression::Parle);
@@ -616,7 +662,8 @@ impl Cerveau {
                 + 0.08 * h.valence
                 + 0.12 * (h.energie - 0.5)
                 + 0.06 * h.effort
-                + amb_eclat)
+                + amb_eclat
+                + self.clarte_meteo)
                 .clamp(0.15, 1.0),
             (echelle + 0.025 * v + 0.015 * h.valence + 0.01 * h.effort).clamp(0.94, 1.06),
             chaleur_auto,
@@ -644,6 +691,13 @@ impl Cerveau {
             rgb[1],
             rgb[2],
         ];
+        // Elle réfléchit : rayons ramassés qui tournent vite, étincelles en orbite.
+        if expression == Expression::Reflechit {
+            voulu[3] *= 0.7;
+            voulu[4] = (voulu[4] * 1.6).max(1.8);
+            voulu[8] = 0.85;
+            voulu[9] = 0.5;
+        }
         // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce).
         if let Some((a, _)) = &self.choix {
             let mut mettre = |i: usize, x: Option<f32>| {
@@ -694,6 +748,12 @@ impl Cerveau {
             vitesse: self.vel,
             cible: self.cible.as_ref().map(|(c, _)| c.clone()),
             bulle: self.bulle.as_ref().map(|(b, _)| b.clone()),
+            voix: if parle_voix { self.voix_env } else { 0.0 },
+            force: if parle_voix {
+                (self.voix_moy / 0.1).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -725,6 +785,7 @@ mod tests {
             presence: false,
             heure: 13.0,
             mois: 6,
+            voix: 0.0,
         }
     }
 
@@ -960,6 +1021,46 @@ mod tests {
         // Libérée, elle reprend sa vie.
         c.liberer();
         assert!(c.placement().is_none());
+    }
+
+    #[test]
+    fn bat_au_rythme_de_sa_voix() {
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        c.pas(&e);
+        // Syllabes : 120 ms de son, 80 ms de silence.
+        let mut hauts = 0;
+        let mut bas = 0;
+        for i in 0..100 {
+            e.t += 0.02;
+            let dans_syllabe = (i % 10) < 6;
+            e.voix = if dans_syllabe { 0.15 } else { 0.0 };
+            let s = c.pas(&e);
+            assert_eq!(s.expression, Expression::Parle);
+            if i > 20 {
+                if s.voix > 0.7 {
+                    hauts += 1;
+                }
+                if s.voix < 0.3 {
+                    bas += 1;
+                }
+            }
+        }
+        assert!(hauts > 10 && bas > 5, "hauts {hauts} bas {bas}");
+        let forte = c.pas(&e).force;
+        // Discrète : même rythme, quatre fois moins fort.
+        let mut c2 = cerveau(1.0);
+        let mut e2 = entrees(0.0);
+        for i in 0..100 {
+            e2.t += 0.02;
+            e2.voix = if (i % 10) < 6 { 0.035 } else { 0.0 };
+            c2.pas(&e2);
+        }
+        assert!(c2.pas(&e2).force < forte * 0.5);
+        // La voix se tait : elle cesse de parler peu après.
+        e.voix = 0.0;
+        e.t += 1.0;
+        assert_ne!(c.pas(&e).expression, Expression::Parle);
     }
 
     #[test]

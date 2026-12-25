@@ -38,6 +38,8 @@ window.EmbryonPeaux.<nom> = {
 | `vivacite` | vitesse de rotation (1 = départ, 0,2 à 3,5) |
 | `etincelles` | 0 à 1 |
 | `pulsation` | pulsation lente de l'éclat, 0 à 1 (0,6 battement par seconde) |
+| `voix` | battement de sa voix, syllabe par syllabe, 0 à 1 (le son réellement joué ; 0 en silence) |
+| `force` | force de sa voix sur ~1,5 s, 0 (discrète) à 1 (forte) |
 
 Ces réglages viennent du cerveau (Rust) : automatiques (humeur, effort, heure) ou
 choisis par Embryon elle-même avec l'outil `changer_apparence`, toujours ramenés
