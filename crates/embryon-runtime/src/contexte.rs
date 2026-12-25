@@ -473,7 +473,7 @@ mod tests {
     fn outils_de_base_et_activation() {
         let tous: Vec<ToolSpec> = ["chercher_web", "creer_image", "tester_projet"]
             .iter()
-            .map(|n| ToolSpec::new(*n, "x", vec![]))
+            .map(|n| ToolSpec::new(n, "x", vec![]))
             .collect();
         let noms = |c: &BTreeSet<&'static str>| -> Vec<String> {
             outils_declares(&tous, c)

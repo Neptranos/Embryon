@@ -1306,7 +1306,8 @@ fn run(
             // Veille (Embryon est curieuse) : modèle encore chargé, navigateur en lecture seule.
             if evoluer && cfg.evolution.veille && signaux.debut_fond() {
                 if let Some(t) = tools.as_mut() {
-                    let progres = |m: &str| tracing::info!("{m}");
+                    // Sujets de la journée : jamais dans le journal technique, en clair.
+                    let progres = |m: &str| tracing::trace!("{m}");
                     match crate::veille::veiller(
                         cfg,
                         &mut session,

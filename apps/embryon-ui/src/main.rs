@@ -16,6 +16,7 @@ mod hello;
 mod humeur;
 mod medias;
 mod outils;
+mod pannes;
 mod sons;
 mod vision;
 mod voix;
@@ -336,6 +337,7 @@ fn main() {
     tauri::Builder::default()
         .setup(move |app| {
             let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
+            pannes::demarrer(&cfg.home);
             let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
                 .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();

@@ -124,6 +124,22 @@ pub struct BenchResult {
     pub gpu_free_after: Option<usize>,
 }
 
+/// Note dans le journal la raison donnée par le moteur quand il arrête tout le programme
+/// (mémoire de la carte épuisée, par exemple) : le processus meurt juste après.
+pub fn noter_arrets() {
+    unsafe extern "C" fn noter(message: *const std::os::raw::c_char) {
+        if !message.is_null() {
+            // SAFETY : ggml donne une chaîne C valide pendant l'appel.
+            let m = unsafe { std::ffi::CStr::from_ptr(message) };
+            tracing::error!("arrêt du moteur : {}", m.to_string_lossy());
+        }
+    }
+    // SAFETY : fonction statique, valable tout le programme.
+    unsafe {
+        llama_cpp_sys_2::ggml_set_abort_callback(Some(noter));
+    }
+}
+
 /// Point d'entrée : initialise llama.cpp une seule fois par processus.
 pub struct Engine {
     backend: LlamaBackend,

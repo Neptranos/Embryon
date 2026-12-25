@@ -121,7 +121,7 @@ pub fn veiller(
                 let _ =
                     memory.journal_add("veille", &format!("rien de fiable sur « {} »", s.sujet));
             }
-            Err(e) => tracing::warn!("veille sur {} : {e:#}", s.sujet),
+            Err(e) => tracing::warn!("veille sur un sujet : {e:#}"),
         }
         deja.noter(&s.sujet, &jour);
     }
@@ -197,7 +197,7 @@ pub fn ranger_sources(
             Ok(_) => {
                 let _ = memory.journal_add("source", &adresse);
             }
-            Err(e) => tracing::warn!("source {adresse} non rangée : {e:#}"),
+            Err(e) => tracing::warn!("source non rangée : {e:#}"),
         }
     }
 }

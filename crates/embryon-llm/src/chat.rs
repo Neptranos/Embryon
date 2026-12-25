@@ -874,6 +874,7 @@ impl<'e> Model<'e> {
         if !sur_carte {
             tracing::warn!("lecteur d'images sur le processeur : carte graphique presque pleine");
         }
+        tracing::info!("chargement du lecteur d'images (sur la carte : {sur_carte})");
         let params = MtmdContextParams {
             use_gpu: sur_carte,
             ..MtmdContextParams::default()
