@@ -819,6 +819,7 @@ impl ToolBox for Outils {
                     ToolParam::optional("pulsation", ParamType::Number, "Pulsation lente, 0 à 1"),
                     ToolParam::optional("taille", ParamType::Number, "Taille, 0,94 à 1,06 (presque fixe)"),
                     ToolParam::optional("duree_min", ParamType::Number, "Durée en minutes (1 à 480, 30 par défaut)"),
+                    ToolParam::optional("pourquoi", ParamType::String, "En quelques mots, ce que ce réglage exprime (tu le retiens pour apprendre)"),
                     ToolParam::optional("automatique", ParamType::Boolean, "true : tout redevient automatique"),
                 ],
             ),
@@ -1038,7 +1039,9 @@ impl ToolBox for Outils {
                le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
                humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
                émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
-               pas à chaque message."
+               pas à chaque message. Tu apprends à la régler : tes réglages, leur contexte et ce \
+               que Jérémie en dit sont retenus et te sont rappelés ; sers-t'en pour trouver ce qui \
+               te ressemble et ce qu'il aime. Sa forme de départ (une boule) ne change jamais."
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {

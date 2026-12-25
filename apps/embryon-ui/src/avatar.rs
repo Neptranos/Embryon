@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use embryon_avatar::apprentissage::{parle_de_la_lumiere, Carnet, Essai};
 use embryon_avatar::hasard::Hasard;
 use embryon_avatar::{pointage, regard};
 use embryon_avatar::{
@@ -62,7 +63,14 @@ struct Etat {
     derniere_sortie: Option<Sortie>,
     /// Repli quand l'inactivité ne peut pas être lue au système.
     dernier_curseur: Option<(Vec2, f64)>,
+    /// Ce qu'elle a appris de sa lumière (gardé dans le coffre).
+    carnet: Carnet,
+    /// Le temps qu'il fait, en clair (contexte de ses réglages).
+    meteo: Option<String>,
 }
+
+/// Clé du coffre où se garde le carnet de sa lumière (les habitudes s'écrivent seules).
+const CLE_CARNET: &str = "habitudes_lumiere";
 
 /// L'avatar.
 pub struct Avatar {
@@ -99,6 +107,8 @@ impl Avatar {
             echelle: 1.0,
             derniere_sortie: None,
             dernier_curseur: None,
+            carnet: Carnet::default(),
+            meteo: None,
         };
         Arc::new(Self {
             cfg,
@@ -193,6 +203,17 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         match ev {
+            Event::Ready { .. } => {
+                if let Some(a) = self.agent.get() {
+                    a.send(Request::Meta {
+                        key: CLE_CARNET.into(),
+                    });
+                }
+            }
+            Event::Meta { key, value } if key == CLE_CARNET => {
+                e.carnet = Carnet::depuis_json(value.as_deref());
+                return false;
+            }
             Event::Unlocked { .. } => e.eveillee = true,
             Event::Closed { .. } => e.eveillee = false,
             Event::Reflexion => {
@@ -261,7 +282,7 @@ impl Avatar {
     /// Jérémie envoie un message : elle se tourne vers lui. Renvoie la note à joindre
     /// au message si elle vient de lui dire quelque chose d'elle-même.
     /// Elle sait aussi où en est sa lumière (rangée, placée quelque part).
-    pub fn message_envoye(&self) -> Option<String> {
+    pub fn message_envoye(&self, texte: &str) -> Option<String> {
         let t = self.t();
         let visible = self.visible();
         let mut e = self.etat.lock().unwrap();
@@ -270,6 +291,20 @@ impl Avatar {
         e.activite_fin = Some(t + 30.0);
         e.cycle.reveiller(t);
         let mut notes = Vec::new();
+        // Il parle de sa lumière : c'est peut-être son avis sur son dernier réglage.
+        if parle_de_la_lumiere(texte) {
+            if e.carnet.avis(texte, chrono::Utc::now().timestamp()) {
+                let json = e.carnet.vers_json();
+                self.garder_carnet(json);
+            }
+            let appris = e.carnet.resume(6);
+            if !appris.is_empty() {
+                notes.push(format!(
+                    "(Ce que tu sais de ta lumière, tes réglages et ses avis : {appris}. \
+                     Apprends-en : ajuste-la selon ce qu'il aime.)"
+                ));
+            }
+        }
         if !visible {
             notes.push(
                 "(Ta lumière est rangée en ce moment : elle n'est pas sur son écran. \
@@ -332,15 +367,77 @@ impl Avatar {
             return Err("aucun réglage donné".into());
         }
         e.cerveau.choisir_apparence(a.clone(), t, duree * 60.0);
+        // Elle note ce réglage, son contexte et pourquoi : c'est ainsi qu'elle apprend.
+        let deja = e.carnet.resume(6);
+        let reglage = decrire_reglage(args);
+        let contexte = self.contexte(&e);
+        let pourquoi = args
+            .get("pourquoi")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        e.carnet.noter(Essai {
+            quand: chrono::Utc::now().timestamp(),
+            reglage: reglage.clone(),
+            pourquoi,
+            contexte,
+            avis: None,
+        });
+        let json = e.carnet.vers_json();
         drop(e);
-        self.journal(format!("apparence choisie pour {duree:.0} min : {a:?}"));
+        self.garder_carnet(json);
+        self.journal(format!("apparence choisie pour {duree:.0} min : {reglage}"));
         let mut r =
             format!("ta lumière change (pendant {duree:.0} min, puis retour à l'automatique)");
         if !notes.is_empty() {
             r.push_str(" ; dans le cadre : ");
             r.push_str(&notes.join(", "));
         }
+        if !deja.is_empty() {
+            r.push_str(&format!(
+                ". Tes réglages précédents et ce que Jérémie en a dit : {deja}. \
+                 Sers-t'en (tu peux réajuster tout de suite)"
+            ));
+        }
         Ok(r)
+    }
+
+    /// Contexte d'un réglage : humeur, moment, météo.
+    fn contexte(&self, e: &Etat) -> String {
+        use chrono::Timelike;
+        let h = e.cerveau.humeur();
+        let humeur = match (h.valence, h.energie) {
+            (v, _) if v > 0.3 => "joyeuse",
+            (v, _) if v < -0.3 => "morose",
+            (_, en) if en > 0.7 => "vive",
+            (_, en) if en < 0.3 => "calme",
+            _ => "sereine",
+        };
+        let heure = chrono::Local::now().hour();
+        let moment = match heure {
+            5..=10 => "matin",
+            11..=13 => "midi",
+            14..=17 => "après-midi",
+            18..=21 => "soir",
+            _ => "nuit",
+        };
+        let mut c = format!("{humeur}, {moment}");
+        if let Some(m) = &e.meteo {
+            c.push_str(", ");
+            c.push_str(m);
+        }
+        c
+    }
+
+    fn garder_carnet(&self, json: String) {
+        if let Some(a) = self.agent.get() {
+            a.send(Request::SetMeta {
+                key: CLE_CARNET.into(),
+                value: json,
+            });
+        }
     }
 
     /// Outil « deplacer_avatar » : aller quelque part, y rester, revenir, se cacher,
@@ -866,5 +963,37 @@ pub fn avatar_meteo(
             m.vent
         );
     }
-    avatar.etat.lock().unwrap().cerveau.meteo(meteo);
+    let mut e = avatar.etat.lock().unwrap();
+    e.meteo = meteo.as_ref().map(decrire_meteo);
+    e.cerveau.meteo(meteo);
+}
+
+/// Le réglage demandé, en clair (sans la durée ni la raison).
+fn decrire_reglage(args: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut parts: Vec<String> = args
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "pourquoi" | "duree_min" | "automatique"))
+        .map(|(k, v)| match v {
+            serde_json::Value::String(s) => format!("{k} {s}"),
+            autre => format!("{k} {autre}"),
+        })
+        .collect();
+    parts.sort();
+    parts.join(", ")
+}
+
+/// Le temps qu'il fait, en quelques mots.
+fn decrire_meteo(m: &embryon_avatar::humeur::Meteo) -> String {
+    let ciel = match m.code {
+        0 => "ciel clair",
+        1 | 2 => "quelques nuages",
+        3 => "couvert",
+        45 | 48 => "brouillard",
+        51..=57 => "bruine",
+        61..=67 | 80..=82 => "pluie",
+        71..=77 | 85 | 86 => "neige",
+        95..=99 => "orage",
+        _ => "temps incertain",
+    };
+    format!("{ciel}, {:.0} °C", m.temperature)
 }

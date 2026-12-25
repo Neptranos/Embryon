@@ -11,6 +11,7 @@
 //! éclairer.
 
 pub mod apparence;
+pub mod apprentissage;
 pub mod cerveau;
 pub mod geometrie;
 pub mod hasard;
