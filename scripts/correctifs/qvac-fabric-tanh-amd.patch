@@ -1,0 +1,28 @@
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/geglu_back.comp b/ggml/src/ggml-vulkan/vulkan-shaders/geglu_back.comp
+index 89b8de1..24c3cef 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/geglu_back.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/geglu_back.comp
+@@ -17,7 +17,8 @@ float gelu_backward(float gate, float grad) {
+     const float x_squared = gate * gate;
+     const float x_cubed = x_squared * gate;
+     const float inner = c * (gate + a * x_cubed);
+-    const float tanh_val = tanh(inner);
++    // tanh() returns NaN for large inputs on some drivers (AMD): clamp, tanh(15) is already 1 in fp32
++    const float tanh_val = tanh(clamp(inner, -15.0f, 15.0f));
+     const float sech2_val = 1.0 - tanh_val * tanh_val;
+     const float dtanh_dx = c * (1.0 + 3.0 * a * x_squared) * sech2_val;
+     return grad * 0.5 * (1.0 + tanh_val + gate * dtanh_dx);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/gelu_back.comp b/ggml/src/ggml-vulkan/vulkan-shaders/gelu_back.comp
+index 92ba5f7..2f0c328 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/gelu_back.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/gelu_back.comp
+@@ -21,7 +21,8 @@ void main() {
+     }
+ 
+     const float x = float(data_x[i]);
+-    const float t = tanh(SQRT_2_OVER_PI * x * (1.0f + GELU_COEF_A * x * x));
++    // tanh() returns NaN for large inputs on some drivers (AMD): clamp, tanh(15) is already 1 in fp32
++    const float t = tanh(clamp(SQRT_2_OVER_PI * x * (1.0f + GELU_COEF_A * x * x), -15.0f, 15.0f));
+     const float dt = SQRT_2_OVER_PI * (1.0f + 3.0f * GELU_COEF_A * x * x) * (1.0f - t * t);
+     data_d[i] = D_TYPE(float(data_g[i]) * 0.5f * (1.0f + t + x * dt));
+ }

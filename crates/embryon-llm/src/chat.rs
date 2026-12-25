@@ -10,6 +10,9 @@
 //! ```
 //!
 //! Le canal « thought » vide désactive le mode réflexion : le modèle répond directement.
+//! Seuls les grands modèles (26B, 31B) l'attendent ; le modèle de conversation officiel des
+//! petits (E2B, E4B) ne l'écrit pas. On regarde donc ce que dit le fichier GGUF : si le format
+//! diffère de celui de l'entraînement, les experts répondent à côté.
 //! La session garde le cache KV d'un tour à l'autre, donc seul le nouveau
 //! message est lu à chaque tour.
 
@@ -125,6 +128,8 @@ pub struct ChatSession<'m> {
     tool_decls: String,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
+    /// Ce modèle attend une pensée vide avant sa réponse (26B, 31B, pas E2B ni E4B).
+    pensee_vide: bool,
 }
 
 impl<'e> Model<'e> {
@@ -166,8 +171,18 @@ impl<'e> Model<'e> {
             close_pending: false,
             tool_decls: String::new(),
             pending_call: None,
+            pensee_vide: self
+                .model
+                .meta_val_str("tokenizer.chat_template")
+                .map(|t| attend_pensee_vide(&t))
+                .unwrap_or(true),
         })
     }
+}
+
+/// Le modèle de conversation (Jinja) du GGUF ouvre-t-il la réponse par une pensée vide ?
+fn attend_pensee_vide(jinja: &str) -> bool {
+    jinja.contains(r"<|channel>thought\n<channel|>")
 }
 
 fn seed() -> u32 {
@@ -241,7 +256,16 @@ impl<'m> ChatSession<'m> {
             });
         }
         turns.extend(history.iter().cloned());
-        render_gemma4(&turns, true)
+        self.rendre(&turns)
+    }
+
+    /// Conversation suivie de l'ouverture de la réponse, au format attendu par ce modèle.
+    fn rendre(&self, turns: &[Turn]) -> String {
+        let mut text = render_gemma4(turns, true);
+        if !self.pensee_vide {
+            text.truncate(text.len() - EMPTY_THOUGHT.len());
+        }
+        text
     }
 
     /// Perte moyenne par token (log-vraisemblance négative, en nats) de `answer` comme
@@ -382,7 +406,7 @@ impl<'m> ChatSession<'m> {
             role: Role::User,
             content: user.to_owned(),
         });
-        text.push_str(&render_gemma4(&turns, true));
+        text.push_str(&self.rendre(&turns));
         text
     }
 
@@ -675,6 +699,17 @@ mod tests {
             "<|turn>system\nSois brève.<turn|>\n<|turn>user\nBonjour<turn|>\n\
              <|turn>model\n<|channel>thought\n<channel|>"
         );
+    }
+
+    #[test]
+    fn pensee_vide_seulement_pour_les_grands_modeles() {
+        // Extraits des modèles de conversation des GGUF 26B-A4B et E2B.
+        assert!(attend_pensee_vide(
+            r"{{- '<|channel>thought\n<channel|>' -}}"
+        ));
+        assert!(!attend_pensee_vide(
+            r"{{- '<|channel>thought\n' + thinking_text + '\n<channel|>' -}}"
+        ));
     }
 
     #[test]

@@ -3,6 +3,9 @@
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
+# Mode portable (dossier « donnees » à la racine) : fixe EMBRYON_HOME, TEMP, outils… avant la suite.
+. (Join-Path $PSScriptRoot 'portable.ps1')
+
 # Mêmes emplacements que dans crates/embryon-core/src/config.rs.
 if ($env:EMBRYON_HOME) { $EmbryonHome = $env:EMBRYON_HOME }
 else { $EmbryonHome = Join-Path $env:LOCALAPPDATA 'Embryon' }
@@ -37,6 +40,12 @@ $ModelesConnus = @{
 # SQLCipher (mémoire chiffrée) embarque OpenSSL, dont la compilation demande Strawberry Perl
 # (le Perl fourni avec Git ne suffit pas).
 function Use-StrawberryPerl {
+    if ($ModePortable) {
+        # Mode portable : seulement le Perl rangé dans donnees\outils.
+        $p = Join-Path $PortableDir 'outils\perl\perl\bin\perl.exe'
+        if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p; return $true }
+        return $false
+    }
     foreach ($p in @('C:\Strawberry\perl\bin\perl.exe', (Join-Path $env:ProgramFiles 'Strawberry\perl\bin\perl.exe'))) {
         if (Test-Path $p) { $env:OPENSSL_SRC_PERL = $p; return $true }
     }
@@ -55,6 +64,7 @@ function Update-Path {
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
     $cargo = Join-Path $env:USERPROFILE '.cargo\bin'
     $env:Path = (@($machine, $user, $cargo) | Where-Object { $_ }) -join ';'
+    Set-EnvPortable   # les outils portables restent devant
 }
 
 function Get-VulkanSdk {

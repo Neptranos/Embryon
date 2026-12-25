@@ -226,6 +226,74 @@ impl Default for PerceptionConfig {
     }
 }
 
+/// Avatar (phase 6) : la lumière qui flotte sur le bureau.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AvatarConfig {
+    /// Afficher l'avatar au démarrage.
+    pub actif: bool,
+    /// Apparence (« peau ») : dossier `ui/avatar/peaux/<peau>/`.
+    pub peau: String,
+    /// Côté de la fenêtre de l'avatar (pixels logiques).
+    pub taille: u32,
+    /// Coin où elle se repose : bas-droite, bas-gauche, haut-droite, haut-gauche.
+    pub coin: String,
+    /// Allumer l'interrupteur de l'écran au démarrage, pour qu'elle le regarde par
+    /// périodes (son voyant le montre ; un clic le coupe).
+    pub regarder_ecran: bool,
+    /// Curiosité, de 0 (sage) à 1 (très curieuse) : flâneries, coups d'œil, remarques.
+    pub curiosite: f32,
+    /// Périodes où elle regarde l'écran : durée tirée entre ces bornes (secondes).
+    pub regard_eveil_s: [u64; 2],
+    /// Périodes de « veille de l'écran » : durée tirée entre ces bornes (secondes).
+    pub regard_veille_s: [u64; 2],
+    /// Pendant qu'elle regarde : une image toutes les N secondes (gardée en mémoire vive).
+    pub capture_s: u64,
+    /// Changement de l'écran (0 à 1) qui éveille sa curiosité.
+    pub seuil_changement: f32,
+    /// Écart minimal entre deux coups d'œil réfléchis par le modèle (secondes).
+    pub coup_d_oeil_min_s: u64,
+    /// Coups d'œil réfléchis au plus par heure.
+    pub coups_d_oeil_par_heure: u32,
+    /// Fenêtres qu'elle ne regarde jamais (mots cherchés dans le titre ou le programme, sans
+    /// tenir compte des majuscules).
+    pub fenetres_privees: Vec<String>,
+}
+
+impl Default for AvatarConfig {
+    fn default() -> Self {
+        Self {
+            actif: true,
+            peau: "lumiere".into(),
+            taille: 220,
+            coin: "bas-droite".into(),
+            regarder_ecran: true,
+            curiosite: 0.5,
+            regard_eveil_s: [60, 240],
+            regard_veille_s: [180, 900],
+            capture_s: 6,
+            seuil_changement: 0.06,
+            coup_d_oeil_min_s: 240,
+            coups_d_oeil_par_heure: 6,
+            fenetres_privees: [
+                "mot de passe",
+                "password",
+                "bitwarden",
+                "keepass",
+                "1password",
+                "banque",
+                "bank",
+                "inprivate",
+                "navigation privée",
+                "incognito",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        }
+    }
+}
+
 /// Réglages de la voix (phase 3).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -283,6 +351,8 @@ pub struct Config {
     pub navigateur: BrowserConfig,
     /// Perception.
     pub perception: PerceptionConfig,
+    /// Avatar (phase 6).
+    pub avatar: AvatarConfig,
 }
 
 impl Default for Config {
@@ -318,6 +388,7 @@ impl Default for Config {
                 ..BrowserConfig::default()
             },
             perception: PerceptionConfig::default(),
+            avatar: AvatarConfig::default(),
             home,
         }
     }

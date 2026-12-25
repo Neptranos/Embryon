@@ -1,0 +1,619 @@
+//! Le « cerveau » de l'avatar : où aller, quelle expression prendre.
+//!
+//! Appelé ~30 fois par seconde avec ce qui se passe ([`Entrees`]), il renvoie une
+//! [`Sortie`] : position du centre de la lumière (pixels physiques), expression,
+//! direction du regard, éclat, cible éclairée et bulle de texte.
+//!
+//! Règles de conduite :
+//! - quand Jérémie travaille (clavier ou souris actifs), elle reste dans son coin
+//!   (ou là où il l'a posée) pour ne pas le gêner ;
+//! - quand il ne fait rien depuis un moment, elle flâne, d'autant plus qu'elle est
+//!   curieuse : le long des bords, ou s'approche du curseur pour voir ;
+//! - quand elle parle, réfléchit ou écoute, elle reste sur place et s'anime ;
+//! - pour montrer quelque chose, elle file à côté (sans le cacher) et l'éclaire ;
+//! - coffre fermé, ou après un long moment sans personne, elle s'assoupit dans son coin.
+
+use embryon_core::AvatarConfig;
+use serde::{Deserialize, Serialize};
+
+use crate::geometrie::{Rect, Vec2};
+use crate::hasard::Hasard;
+use crate::pointage::Cible;
+
+/// Ce que fait l'agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activite {
+    #[default]
+    Libre,
+    Ecoute,
+    Reflechit,
+    Parle,
+}
+
+/// Expression de la lumière (la peau décide comment la rendre).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Expression {
+    Dort,
+    Repos,
+    Curieuse,
+    Regarde,
+    Ecoute,
+    Reflechit,
+    Parle,
+    Montre,
+}
+
+/// Ce que perçoit le cerveau à chaque pas.
+#[derive(Debug, Clone)]
+pub struct Entrees {
+    /// Temps (secondes, croissant).
+    pub t: f64,
+    /// Zone de travail de l'écran (pixels physiques, sans la barre des tâches).
+    pub ecran: Rect,
+    /// Pixels physiques par pixel logique.
+    pub echelle: f32,
+    /// Position du curseur.
+    pub curseur: Option<Vec2>,
+    /// Secondes depuis la dernière action de Jérémie au clavier ou à la souris.
+    pub inactif_s: f32,
+    /// Ce que fait l'agent.
+    pub activite: Activite,
+    /// Coffre ouvert (sinon elle dort).
+    pub eveillee: bool,
+    /// Son regard sur l'écran est éveillé (cycle) et permis.
+    pub regarde_ecran: bool,
+    /// La caméra voit quelqu'un bouger devant l'écran.
+    pub presence: bool,
+}
+
+/// Décision du cerveau.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Sortie {
+    /// Centre de la lumière (pixels physiques).
+    pub centre: Vec2,
+    pub expression: Expression,
+    /// Direction du regard (longueur 0 à 1 : 0 = droit devant, vers Jérémie).
+    pub regard: Vec2,
+    /// Éclat, de 0 à 1 (lissé).
+    pub eclat: f32,
+    /// Taille relative, très proche de 1 (0,94 à 1,06) : la forme, elle, ne change jamais.
+    pub echelle: f32,
+    /// Couleur : de -1 (blanc bleuté, lumière froide) à 1 (or chaud), 0 = blanc doré.
+    pub chaleur: f32,
+    /// Envie, curiosité éveillée, de 0 à 1.
+    pub envie: f32,
+    /// Vitesse (pixels physiques par seconde), pour l'élan de la peau.
+    pub vitesse: Vec2,
+    /// Ce qu'elle éclaire.
+    pub cible: Option<Cible>,
+    /// Ce qu'elle dit.
+    pub bulle: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum But {
+    Coin,
+    Flaner(Vec2),
+    Approcher,
+}
+
+/// Le cerveau.
+#[derive(Debug, Clone)]
+pub struct Cerveau {
+    taille: f32,
+    coin: String,
+    curiosite: f32,
+    hasard: Hasard,
+    pos: Option<Vec2>,
+    vel: Vec2,
+    but: But,
+    but_fin: f64,
+    saisie: bool,
+    posee: Option<(Vec2, f64)>,
+    cible: Option<(Cible, f64)>,
+    bulle: Option<(String, f64)>,
+    regard_vers: Option<(Vec2, f64)>,
+    dernier_t: Option<f64>,
+    envie: f32,
+    lum: [f32; 3],
+}
+
+/// Durée pendant laquelle elle reste là où Jérémie l'a posée.
+const POSEE_S: f64 = 15.0 * 60.0;
+/// Après ce temps sans personne, elle s'assoupit.
+const SOMME_S: f32 = 10.0 * 60.0;
+/// En dessous de ce temps, Jérémie est en train de travailler.
+const ACTIF_S: f32 = 6.0;
+
+impl Cerveau {
+    pub fn new(cfg: &AvatarConfig, hasard: Hasard) -> Self {
+        Self {
+            taille: cfg.taille.max(80) as f32,
+            coin: cfg.coin.clone(),
+            curiosite: cfg.curiosite.clamp(0.0, 1.0),
+            hasard,
+            pos: None,
+            vel: Vec2::ZERO,
+            but: But::Coin,
+            but_fin: 0.0,
+            saisie: false,
+            posee: None,
+            cible: None,
+            bulle: None,
+            regard_vers: None,
+            dernier_t: None,
+            envie: 0.0,
+            lum: [0.65, 1.0, 0.0],
+        }
+    }
+
+    /// Rayon de la lumière (pixels physiques) : ce qui se clique.
+    pub fn rayon(&self, echelle: f32) -> f32 {
+        self.taille * 0.2 * echelle
+    }
+
+    /// Demi-côté de la fenêtre (pixels physiques).
+    pub fn demi_fenetre(&self, echelle: f32) -> f32 {
+        self.taille * 0.5 * echelle
+    }
+
+    /// Position actuelle du centre.
+    pub fn position(&self) -> Option<Vec2> {
+        self.pos
+    }
+
+    /// Jérémie la saisit (glisser) ou la lâche à `p`.
+    pub fn saisir(&mut self, saisie: bool, p: Option<Vec2>, t: f64) {
+        self.saisie = saisie;
+        if let Some(p) = p {
+            self.pos = Some(p);
+            self.vel = Vec2::ZERO;
+            if !saisie {
+                self.posee = Some((p, t + POSEE_S));
+                self.but = But::Coin;
+            }
+        }
+    }
+
+    /// Pendant qu'il la tient : elle suit le curseur.
+    pub fn suivre(&mut self, p: Vec2) {
+        self.pos = Some(p);
+        self.vel = Vec2::ZERO;
+    }
+
+    /// Éclaire une zone pendant `duree` secondes.
+    pub fn montrer(&mut self, cible: Cible, t: f64, duree: f64) {
+        self.cible = Some((cible, t + duree));
+    }
+
+    /// Affiche une bulle pendant un temps proportionnel à sa longueur.
+    pub fn dire(&mut self, texte: String, t: f64) {
+        let d = (4.0 + texte.chars().count() as f64 / 14.0).min(20.0);
+        self.bulle = Some((texte, t + d));
+    }
+
+    /// Quelque chose l'intrigue (changement à l'écran, sujet qu'elle connaît mal…) :
+    /// `force` de 0 à 1, qui retombe doucement en une minute environ.
+    pub fn intriguer(&mut self, force: f32) {
+        self.envie = (self.envie + force.clamp(0.0, 1.0) * (0.5 + self.curiosite)).min(1.0);
+    }
+
+    /// Tourne le regard vers un point de l'écran pendant `duree` secondes.
+    pub fn regarder_vers(&mut self, p: Vec2, t: f64, duree: f64) {
+        self.regard_vers = Some((p, t + duree));
+    }
+
+    fn coin_repos(&self, e: &Entrees) -> Vec2 {
+        if let Some((p, fin)) = self.posee {
+            if e.t < fin {
+                return e.ecran.borner(p, self.demi_fenetre(e.echelle));
+            }
+        }
+        let m = self.demi_fenetre(e.echelle) + 12.0 * e.echelle;
+        let (gauche, haut) = match self.coin.as_str() {
+            "bas-gauche" => (true, false),
+            "haut-droite" => (false, true),
+            "haut-gauche" => (true, true),
+            _ => (false, false),
+        };
+        Vec2::new(
+            if gauche {
+                e.ecran.x + m
+            } else {
+                e.ecran.x + e.ecran.l - m
+            },
+            if haut {
+                e.ecran.y + m
+            } else {
+                e.ecran.y + e.ecran.h - m
+            },
+        )
+    }
+
+    /// Point de flânerie : dans la bande des bords (jamais au milieu de son travail).
+    fn point_de_flanerie(&mut self, e: &Entrees) -> Vec2 {
+        let m = self.demi_fenetre(e.echelle);
+        let r = e.ecran;
+        let bande = (r.l.min(r.h) * 0.18).max(m * 2.0);
+        let x = self.hasard.entre(r.x, r.x + r.l);
+        let y = self.hasard.entre(r.y, r.y + r.h);
+        let p = match self.hasard.suivant() % 4 {
+            0 => Vec2::new(x, r.y + self.hasard.entre(0.0, bande)),
+            1 => Vec2::new(x, r.y + r.h - self.hasard.entre(0.0, bande)),
+            2 => Vec2::new(r.x + self.hasard.entre(0.0, bande), y),
+            _ => Vec2::new(r.x + r.l - self.hasard.entre(0.0, bande), y),
+        };
+        r.borner(p, m)
+    }
+
+    /// Place pour montrer une zone : juste à côté, du côté du centre de l'écran.
+    fn place_pour_montrer(&self, zone: Rect, e: &Entrees) -> Vec2 {
+        let m = self.demi_fenetre(e.echelle);
+        let c = zone.centre();
+        let vers_centre = (e.ecran.centre() - c).unitaire();
+        let dir = if vers_centre == Vec2::ZERO {
+            Vec2::new(-1.0, 0.0)
+        } else {
+            vers_centre
+        };
+        let demi = (zone.l.max(zone.h) / 2.0).min(400.0 * e.echelle);
+        e.ecran
+            .borner(c + dir * (demi + self.rayon(e.echelle) * 2.5), m)
+    }
+
+    fn choisir_but(&mut self, e: &Entrees) {
+        let flanerie = e.inactif_s >= ACTIF_S && e.inactif_s < SOMME_S;
+        if !flanerie {
+            self.but = But::Coin;
+            self.but_fin = e.t;
+            return;
+        }
+        if e.t < self.but_fin {
+            return;
+        }
+        // Plus elle est curieuse, plus elle bouge souvent.
+        let pause = self.hasard.entre(8.0, 30.0) * (1.6 - self.curiosite);
+        self.but_fin = e.t + pause as f64;
+        let x = self.hasard.reel();
+        self.but = if e.curseur.is_some() && x < 0.15 + 0.35 * self.curiosite {
+            But::Approcher
+        } else if x < 0.75 {
+            But::Flaner(self.point_de_flanerie(e))
+        } else {
+            But::Coin
+        };
+    }
+
+    /// Un pas de temps.
+    pub fn pas(&mut self, e: &Entrees) -> Sortie {
+        let dt = self
+            .dernier_t
+            .map(|d| (e.t - d).clamp(0.0, 0.25) as f32)
+            .unwrap_or(0.0);
+        self.dernier_t = Some(e.t);
+        if self.cible.as_ref().is_some_and(|(_, fin)| e.t >= *fin) {
+            self.cible = None;
+        }
+        if self.bulle.as_ref().is_some_and(|(_, fin)| e.t >= *fin) {
+            self.bulle = None;
+        }
+        if self
+            .regard_vers
+            .as_ref()
+            .is_some_and(|(_, fin)| e.t >= *fin)
+        {
+            self.regard_vers = None;
+        }
+        if self.posee.is_some_and(|(_, fin)| e.t >= fin) {
+            self.posee = None;
+        }
+        let r = self.rayon(e.echelle);
+        let pos = match self.pos {
+            Some(p) => p,
+            None => {
+                let p = self.coin_repos(e);
+                self.pos = Some(p);
+                p
+            }
+        };
+
+        let somnole = e.inactif_s >= SOMME_S && !e.presence && e.activite == Activite::Libre;
+        let expression = if !e.eveillee {
+            Expression::Dort
+        } else if self.cible.is_some() {
+            Expression::Montre
+        } else {
+            match e.activite {
+                Activite::Parle => Expression::Parle,
+                Activite::Reflechit => Expression::Reflechit,
+                Activite::Ecoute => Expression::Ecoute,
+                Activite::Libre if somnole => Expression::Dort,
+                Activite::Libre if self.but == But::Approcher => Expression::Curieuse,
+                Activite::Libre if e.regarde_ecran => Expression::Regarde,
+                Activite::Libre => Expression::Repos,
+            }
+        };
+
+        // But et point visé.
+        let (vise, vmax) = if let Some((c, _)) = &self.cible {
+            (self.place_pour_montrer(c.zone, e), 1400.0)
+        } else {
+            match expression {
+                Expression::Dort => (self.coin_repos(e), 160.0),
+                Expression::Parle | Expression::Reflechit | Expression::Ecoute => {
+                    // Revenir du milieu de l'écran si elle s'y trouvait, sinon rester.
+                    if self.but == But::Coin || e.inactif_s < ACTIF_S {
+                        (self.coin_repos(e), 500.0)
+                    } else {
+                        (pos, 200.0)
+                    }
+                }
+                _ => {
+                    self.choisir_but(e);
+                    match self.but {
+                        But::Coin => (self.coin_repos(e), 400.0),
+                        But::Flaner(p) => (p, 90.0 + 120.0 * self.curiosite),
+                        But::Approcher => {
+                            let c = e.curseur.unwrap_or(pos);
+                            let d = (pos - c).unitaire();
+                            let d = if d == Vec2::ZERO {
+                                Vec2::new(1.0, -1.0).unitaire()
+                            } else {
+                                d
+                            };
+                            (
+                                e.ecran
+                                    .borner(c + d * (r * 3.0), self.demi_fenetre(e.echelle)),
+                                160.0,
+                            )
+                        }
+                    }
+                }
+            }
+        };
+
+        // Mouvement : ressort amorti, vitesse bornée.
+        if self.saisie {
+            self.vel = Vec2::ZERO;
+        } else if dt > 0.0 {
+            let k: f32 = 6.0;
+            let amorti = 2.0 * k.sqrt() * 1.1;
+            let acc = (vise - pos) * k - self.vel * amorti;
+            self.vel = (self.vel + acc * dt).limite(vmax * e.echelle);
+            let p = e
+                .ecran
+                .borner(pos + self.vel * dt, self.demi_fenetre(e.echelle));
+            self.pos = Some(p);
+        }
+        let centre = self.pos.unwrap_or(pos);
+
+        // Regard.
+        let point_regarde = if let Some((c, _)) = &self.cible {
+            Some(c.zone.centre())
+        } else if let Some((p, _)) = &self.regard_vers {
+            Some(*p)
+        } else if expression == Expression::Curieuse {
+            e.curseur
+        } else if self.vel.longueur() > 30.0 * e.echelle {
+            Some(centre + self.vel)
+        } else {
+            None
+        };
+        let regard = match point_regarde {
+            Some(p) => {
+                let d = p - centre;
+                d.unitaire() * (d.longueur() / (250.0 * e.echelle)).min(1.0)
+            }
+            // Personne à regarder : droit devant, vers Jérémie.
+            None => Vec2::ZERO,
+        };
+
+        // Lumière : éclat, taille, couleur. Changements très légers et lents.
+        self.envie = (self.envie - dt * 0.015).max(0.0);
+        let (eclat, echelle, chaleur) = match expression {
+            Expression::Dort => (0.3, 0.95, -0.6),
+            Expression::Repos => (0.65, 1.0, 0.0),
+            Expression::Regarde => (0.7, 1.0, -0.15),
+            Expression::Curieuse => (0.8, 1.025, 0.35),
+            Expression::Ecoute => (0.8, 1.01, -0.3),
+            Expression::Reflechit => (0.75, 0.99, -0.45),
+            Expression::Parle => (0.9, 1.02, 0.25),
+            Expression::Montre => (1.0, 1.03, 0.5),
+        };
+        let v = self.envie;
+        let voulu = [
+            (eclat + 0.1 * v).min(1.0),
+            (echelle + 0.025 * v).min(1.06),
+            (chaleur + 0.3 * v).clamp(-1.0, 1.0),
+        ];
+        // Lissage : environ une seconde et demie pour changer d'état.
+        let a = (dt * 0.7).min(1.0);
+        for (l, w) in self.lum.iter_mut().zip(voulu) {
+            *l += (w - *l) * a;
+        }
+        Sortie {
+            centre,
+            expression,
+            regard,
+            eclat: self.lum[0],
+            echelle: self.lum[1],
+            chaleur: self.lum[2],
+            envie: self.envie,
+            vitesse: self.vel,
+            cible: self.cible.as_ref().map(|(c, _)| c.clone()),
+            bulle: self.bulle.as_ref().map(|(b, _)| b.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entrees(t: f64) -> Entrees {
+        Entrees {
+            t,
+            ecran: Rect::new(0.0, 0.0, 2560.0, 1400.0),
+            echelle: 1.0,
+            curseur: Some(Vec2::new(1000.0, 700.0)),
+            inactif_s: 0.0,
+            activite: Activite::Libre,
+            eveillee: true,
+            regarde_ecran: false,
+            presence: false,
+        }
+    }
+
+    fn cerveau(curiosite: f32) -> Cerveau {
+        Cerveau::new(
+            &AvatarConfig {
+                curiosite,
+                ..AvatarConfig::default()
+            },
+            Hasard::new(3),
+        )
+    }
+
+    /// Fait avancer le cerveau pendant `s` secondes à 30 pas par seconde.
+    fn avancer(c: &mut Cerveau, e: &mut Entrees, s: f64, mut f: impl FnMut(&Sortie)) -> Sortie {
+        let fin = e.t + s;
+        let mut sortie = c.pas(e);
+        while e.t < fin {
+            e.t += 1.0 / 30.0;
+            sortie = c.pas(e);
+            f(&sortie);
+        }
+        sortie
+    }
+
+    #[test]
+    fn reste_dans_son_coin_quand_jeremie_travaille() {
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        let s = avancer(&mut c, &mut e, 60.0, |_| {});
+        // Coin bas-droite : centre à 110 + 12 px des bords.
+        assert!(
+            (s.centre.x - (2560.0 - 122.0)).abs() < 1.0,
+            "{:?}",
+            s.centre
+        );
+        assert!((s.centre.y - (1400.0 - 122.0)).abs() < 1.0);
+        assert_eq!(s.expression, Expression::Repos);
+    }
+
+    #[test]
+    fn flane_quand_il_ne_fait_rien_sans_sortir_de_l_ecran() {
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        e.inactif_s = 60.0;
+        let depart = c.pas(&e).centre;
+        let mut le_plus_loin: f32 = 0.0;
+        let mut curieuse = false;
+        avancer(&mut c, &mut e, 600.0, |s| {
+            le_plus_loin = le_plus_loin.max(s.centre.distance(depart));
+            curieuse |= s.expression == Expression::Curieuse;
+            assert!(s.centre.x >= 110.0 && s.centre.x <= 2560.0 - 110.0);
+            assert!(s.centre.y >= 110.0 && s.centre.y <= 1400.0 - 110.0);
+        });
+        assert!(le_plus_loin > 300.0, "elle n'a pas bougé : {le_plus_loin}");
+        assert!(curieuse, "elle ne s'est jamais approchée du curseur");
+    }
+
+    #[test]
+    fn montre_a_cote_sans_cacher() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        let zone = Rect::new(600.0, 300.0, 200.0, 40.0);
+        c.montrer(
+            Cible {
+                zone,
+                libelle: "le bouton".into(),
+            },
+            0.0,
+            8.0,
+        );
+        let s = avancer(&mut c, &mut e, 4.0, |_| {});
+        assert_eq!(s.expression, Expression::Montre);
+        assert!(s.cible.is_some());
+        // Arrivée près de la zone, sans la recouvrir.
+        let d = s.centre.distance(zone.centre());
+        assert!(d < 400.0, "trop loin : {d}");
+        assert!(d > c.rayon(1.0) + 20.0, "elle cache la cible : {d}");
+        // Elle regarde vers la cible.
+        let vers = (zone.centre() - s.centre).unitaire();
+        assert!(s.regard.unitaire().x * vers.x + s.regard.unitaire().y * vers.y > 0.9);
+        // Puis la cible s'éteint.
+        let s = avancer(&mut c, &mut e, 5.0, |_| {});
+        assert!(s.cible.is_none());
+    }
+
+    #[test]
+    fn dort_coffre_ferme_ou_personne() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        e.eveillee = false;
+        assert_eq!(c.pas(&e).expression, Expression::Dort);
+        e.eveillee = true;
+        e.inactif_s = 3600.0;
+        assert_eq!(c.pas(&e).expression, Expression::Dort);
+        // Quelqu'un devant la caméra : elle se réveille.
+        e.presence = true;
+        assert_ne!(c.pas(&e).expression, Expression::Dort);
+    }
+
+    #[test]
+    fn posee_par_jeremie_elle_y_reste() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        c.pas(&e);
+        c.saisir(true, Some(Vec2::new(500.0, 500.0)), 0.0);
+        c.suivre(Vec2::new(800.0, 600.0));
+        c.saisir(false, Some(Vec2::new(800.0, 600.0)), 0.0);
+        let s = avancer(&mut c, &mut e, 30.0, |_| {});
+        assert!(s.centre.distance(Vec2::new(800.0, 600.0)) < 2.0);
+        // Au bout d'un quart d'heure, elle retourne dans son coin.
+        e.t = POSEE_S + 1.0;
+        let s = avancer(&mut c, &mut e, 30.0, |_| {});
+        assert!(s.centre.x > 2400.0);
+    }
+
+    #[test]
+    fn lumiere_change_tres_legerement_et_doucement() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        let s0 = c.pas(&e);
+        e.activite = Activite::Parle;
+        c.intriguer(1.0);
+        // Juste après : à peine changé (lissage).
+        e.t += 1.0 / 30.0;
+        let s1 = c.pas(&e);
+        assert!((s1.eclat - s0.eclat).abs() < 0.05);
+        let s = avancer(&mut c, &mut e, 6.0, |s| {
+            assert!(s.echelle >= 0.94 && s.echelle <= 1.06, "{}", s.echelle);
+            assert!(s.chaleur >= -1.0 && s.chaleur <= 1.0);
+        });
+        assert!(
+            s.eclat > 0.85 && s.chaleur > 0.3 && s.echelle > 1.02,
+            "{s:?}"
+        );
+        // L'envie retombe.
+        e.activite = Activite::Libre;
+        let s = avancer(&mut c, &mut e, 120.0, |_| {});
+        assert!(s.envie < 0.1 && (s.echelle - 1.0).abs() < 0.01, "{s:?}");
+    }
+
+    #[test]
+    fn parle_et_bulle() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        e.activite = Activite::Parle;
+        c.dire("Il manque une parenthèse.".into(), 0.0);
+        let s = c.pas(&e);
+        assert_eq!(s.expression, Expression::Parle);
+        assert_eq!(s.bulle.as_deref(), Some("Il manque une parenthèse."));
+        e.t = 30.0;
+        assert!(c.pas(&e).bulle.is_none());
+    }
+}

@@ -7,7 +7,8 @@ pub mod config;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{
-    BrowserConfig, Config, EvolutionConfig, MemoryConfig, ModelSpec, PerceptionConfig, VoiceConfig,
+    AvatarConfig, BrowserConfig, Config, EvolutionConfig, MemoryConfig, ModelSpec,
+    PerceptionConfig, VoiceConfig,
 };
 
 /// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).

@@ -1,0 +1,64 @@
+diff --git a/common/finetune.cpp b/common/finetune.cpp
+index 9e0c612..e5f92b3 100644
+--- a/common/finetune.cpp
++++ b/common/finetune.cpp
+@@ -47,6 +47,12 @@ ggml_opt_dataset_t common_opt_sft_dataset_init(
+         }
+     }
+ 
++    // Large Gemma 4 models open every non-thinking answer with an empty thought channel, but their
++    // template only writes it in the generation prompt: add it to the training samples as well
++    const std::string EMPTY_THOUGHT = "<|channel>thought\n<channel|>";
++    const bool needs_empty_thought = chat_templates &&
++        common_chat_templates_source(chat_templates.get()).find("<|channel>thought\\n<channel|>") != std::string::npos;
++
+     std::vector<json> conversations;
+     std::istringstream content_stream(json_content);
+ 
+@@ -78,7 +84,7 @@ ggml_opt_dataset_t common_opt_sft_dataset_init(
+ 
+     auto token_count_prefix = [&](const std::string & render, size_t char_count) -> size_t {
+         std::string prefix = render.substr(0, char_count);
+-        auto t = common_tokenize(ctx, prefix, /*add_special=*/false, /*parse_special=*/true);
++        auto t = common_tokenize(ctx, prefix, /*add_special=*/true, /*parse_special=*/true);
+         return t.size();
+     };
+ 
+@@ -164,6 +170,16 @@ ggml_opt_dataset_t common_opt_sft_dataset_init(
+             continue;
+         }
+ 
++        if (needs_empty_thought) {
++            const std::string tag = "<|turn>model\n";
++            for (size_t pos = render.find(tag); pos != std::string::npos; pos = render.find(tag, pos)) {
++                pos += tag.size();
++                if (render.compare(pos, 10, "<|channel>") != 0) {
++                    render.insert(pos, EMPTY_THOUGHT);
++                }
++            }
++        }
++
+         struct Span { size_t lo, hi; };
+         std::vector<Span> assistant_spans;
+ 
+@@ -181,6 +197,9 @@ ggml_opt_dataset_t common_opt_sft_dataset_init(
+ 
+                 // Skip past the model-turn header -- supervise content only, not the role header
+                 size_t lo = open + start_tag.size();
++                if (render.compare(lo, EMPTY_THOUGHT.size(), EMPTY_THOUGHT) == 0) {
++                    lo += EMPTY_THOUGHT.size(); // given by the prompt at inference: not supervised
++                }
+                 size_t close = render.find(end_tag, lo);
+                 if (close == std::string::npos) {
+                     assistant_spans.push_back({lo, render.size()});
+@@ -199,7 +218,9 @@ ggml_opt_dataset_t common_opt_sft_dataset_init(
+             continue;
+         }
+ 
+-        auto tokens_full = common_tokenize(ctx, render, /*add_special=*/false, /*parse_special=*/true);
++        // common_chat_templates_apply() strips the BOS when the vocab adds it: add it back here,
++        // otherwise the model is trained without the BOS it always sees at inference
++        auto tokens_full = common_tokenize(ctx, render, /*add_special=*/true, /*parse_special=*/true);
+         if (tokens_full.empty()) continue;
+ 
+         std::vector<int32_t> assistant_mask(tokens_full.size(), 0);

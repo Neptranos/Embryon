@@ -12,6 +12,69 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
   sur la RX 6900 XT viendront du job `gpu-6900xt` dès qu'il aura lancé `INSTALLER.cmd` puis `RUNNER-GPU.cmd`
   (runner auto-hébergé ; job actif seulement si la variable de dépôt `GPU_RUNNER` = 1).
 
+## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
+
+Installation **portable** dans `L:\Embryon` (règle de Jérémie : rien en dehors de ce dossier) :
+dossier `donnees\` = EMBRYON_HOME, outils (CMake 4.5.1, Ninja 1.13.2, libclang 23.1.7, Strawberry Perl
+5.42.3.1, kit Vulkan 1.4.363.1 en copie simple, Rust 1.100.1, FFmpeg, GitHub CLI), TEMP, modèles (~48 Go).
+Compilation Fabric + Embryon : 19 min. Clé GitHub dans le coffre Windows (choix de Jérémie).
+Matériel constaté : **Windows ne voit que 8 Go de RAM** (1 barrette, 2667 MHz) ; ~5,5 Go de VRAM pris par
+d'autres programmes (dwm 2 Go, appli ProtonVPN 1,3 Go, Radeon Software, Brave).
+
+| Test | Résultat |
+|---|---|
+| Cœur 26B-A4B UD-Q3_K_XL, contexte 8K | **38-39 tokens/s** écrits, ~3 000-3 300 tokens/s lus, 14,9 Go de VRAM (après correctif : avant, contexte impossible à créer) |
+| Cœur, contexte 32K | déborde en mémoire partagée (291 t/s lus, 25,6 t/s écrits) tant que les autres programmes gardent 5,5 Go |
+| Réflexe E4B Q8_0, 8K | 42 tokens/s écrits, 1 681 lus, 5,4 Go |
+| `embryon essai --reflex` (mémoire, image, souvenirs, outils, pause GPU) | **7/7 réussis** (61 tokens/s) |
+| `lora-test` E2B Vulkan | **échec** : la perte passe à NaN dès le 2e pas (indépendant du lr, de -fa, des modules ; aussi avec -ngl 0) ; lancé par `embryon`, l'outil meurt en 0xc0000409 au 1er pas, lancé seul il va au bout (adaptateur NaN) |
+| `lora-test` cœur 26B | échec : `GGML_ASSERT(ctx->mem_buffer != NULL)` (RAM de 8 Go insuffisante) |
+| `ecoute` Qwen3-ASR sur `eveil.wav` | échec : « Et mais toi Henri, quelle heure est-il » (ressemblance 0,33) |
+
+Correctifs poussés : mode portable (scripts, fenêtres WebView2 dans EMBRYON_HOME, runner), cache SWA
+limité à sa fenêtre + KV q8_0 (`engine.rs`), `evolution.ps1` (rustup sur stderr), CI sans censure en pause
+(Jérémie garde Gemma 4 d'origine, 16/12).
+
+**Reprise exacte** :
+1. Rouvrir la fenêtre de suivi : `L:\Embryon\donnees\suivi.ps1` ; série de tests : `donnees\tests-carte.ps1`.
+2. LoRA NaN : **corrigé**, voir « Enquête LoRA » ci-dessous.
+3. Cœur en 32K : voir les mesures du 17/12 ci-dessous.
+4. Puis : VOIX.cmd, EMBRYON.cmd (avatar, fenêtre), runner GPU (tâche planifiée, choix fait).
+
+**Reprise du 17/12** : le PC a maintenant **16 Go de RAM à 3200 MHz** (2 barrettes vues, XMP actif). Le
+plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit : son entraînement démarre.
+
+**Pause depuis le 17/12 à 14 h 45, reprise prévue mardi 22/12 à 10 h (demande de Jérémie).** Rien ne tourne sur le PC.
+À reprendre dans cet ordre :
+1. Contexte du cœur : pas encore choisi, le défaut reste 8K. Mesures avec la mémoire presque remplie (lus / écrits, t/s) :
+   8K 440 / 38,5 ; 16K 319 / 24,8 puis 160 / 21,7 ; 32K 190 / 30,0. Avec 2 048 tokens lus, de 8K à 32K : 829-883 / 35
+   partout. Avec 512 tokens en 8K : 4 294 / 43. Mesures bruitées : 0 à 0,5 Go de VRAM libre, et d'autres programmes
+   en prenaient (dwm 2,4 Go, Brave 0,75 Go, ProtonVPN 0,37 Go). Piste non vérifiée : débordement de la VRAM.
+   Refaire avec ces programmes fermés, et avec des lots de 256.
+2. Fenêtre et avatar (`EMBRYON.cmd`), en vérifiant que rien ne s'écrit hors de L:.
+3. Voix avec micro (`VOIX.cmd`, il faut Jérémie). Le test sans micro est réussi (17/12) : 0 % d'erreurs de mots,
+   réveil, voix étrangère rejetée, écho et interruption (2,32 s). Échec de Qwen3-ASR sur `eveil.wav` : pas repris.
+4. Runner GPU (`RUNNER-GPU.cmd`, tâche planifiée).
+
+**Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
+grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (premier NaN observé) et
+`geglu_back.comp` (même défaut). Correctif : entrée bornée à ±15, dans
+`scripts/correctifs/qvac-fabric-tanh-amd.patch`, appliqué par `installer.ps1`. Pas encore signalé en amont.
+- Avant : E2B et E4B passaient à NaN juste après la 1re perte. Après : E2B 8,63 → 4,79 en 12 pas ; E4B 5,40,
+  4,28, 4,29, 4,00, 4,72 (5 pas).
+- **`embryon lora-test` réussi (3/3)** sur E2B, réglages par défaut (3 passes, 694 s) : le mot de passe exact est
+  donné aux trois questions, le modèle de base ne le connaît pas. Validation : perte 0,35, 90 %.
+- Avant cela, deux écarts de format faisaient échouer le test (0/3) alors que l'expert apprenait bien :
+  1. Embryon ouvrait chaque réponse par une pensée vide, ce que le modèle officiel d'E2B et d'E4B ne fait pas.
+     Corrigé dans `chat.rs`, d'après le modèle de conversation du GGUF (0/3 → 1/3 sans réentraîner).
+  2. QVAC Fabric entraînait sans le BOS, et sans la pensée vide du 26B. Corrigé par
+     `scripts/correctifs/qvac-fabric-format-gemma4.patch` (→ 3/3 après réentraînement). La partie 26B n'est pas testée.
+- Le plantage 0xc0000409 ne s'est pas reproduit ; pas expliqué.
+- `test-backend-ops` ne voit pas ce bug : il n'essaie pas de grandes entrées sur GELU_BACK.
+- Cœur 26B après correctif : pertes finies (5,71, 4,84, 4,49, 4,05, 4,39), environ 2 min par pas, soit plus d'une
+  heure par passe de 47 exemples (contexte 256, rang 8). `lora-test` complet non lancé sur le cœur : s'il réussit,
+  il crée `coeur-entrainable.txt` et fait du cœur la base des experts, ce qui serait trop lent.
+
 ## Phase 1 — Fondations
 
 | Élément | État |
@@ -279,6 +342,36 @@ l'écran), lecture des activations dans `Model`, et la commande de mesure.
 - Windows : compiler llama.cpp avec **Ninja** (MSBuild lance l'install de vulkan-shaders-gen trop tôt).
 - Pas d'entraînement LoRA sur Lavapipe (des heures) ni sur processeur (non pris en charge par QVAC Fabric).
 
+## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
+
+Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de
+lumière « divine », dont on ne voit pas la source ; la forme ne change jamais, seuls la taille, l'éclat
+et la couleur varient très légèrement selon son état. Aperçu : `docs/images/avatar-lumiere.png`.
+
+| Élément | État |
+|---|---|
+| **Comportement** `crates/embryon-avatar` (sans fenêtre ni système, réutilisable sur le Pixel) : coin de repos (ou là où Jérémie l'a posée, 15 min) quand il travaille ; flânerie le long des bords et approche du curseur quand il ne fait rien (selon `curiosite`) ; reste sur place et s'anime quand elle parle, réfléchit, écoute ; file à côté de ce qu'elle montre sans le cacher ; s'assoupit coffre fermé ou après 10 min sans personne | fait, testé |
+| **Lumière qui change très peu** : éclat, taille (0,94 à 1,06), chaleur de la couleur (blanc bleuté ↔ or), envie (curiosité éveillée qui retombe en une minute), lissés sur ~1,5 s | fait, testé |
+| **Regard sur l'écran par périodes** (`regard.rs`) : éveil 1-4 min (une image toutes les 6 s, en mémoire vive) puis « veille de l'écran » 3-15 min ; vignette 32 × 18 comparée à la précédente (aucun calcul du modèle) ; fenêtres privées jamais regardées (mots de passe, banque, navigation privée…) ; réveil du regard quand Jérémie lui parle | fait, testé |
+| **Coup d'œil réfléchi** : seulement si l'écran a vraiment changé, l'agent est libre, Jérémie ne lui a pas écrit depuis 1 min, au plus 6 par heure et 4 min d'écart ; l'image part au modèle dans une **session à part** (`Request::CoupDOeil`, 4096 jetons, la conversation n'est pas touchée) ; réponse JSON (intérêt, phrase, cadre) ; elle ne parle que si l'intérêt dépasse un seuil (plus bas si elle est curieuse) | fait, testé (logique) ; essai réel sur le PC |
+| **Montrer** : cadres `box_2d` natifs de Gemma 4 ([y1, x1, y2, x2] sur 0-1000) ramenés aux pixels de l'écran ; outil `montrer` pour l'agent (après `regarder_ecran`) ; la lumière se place à côté et la scène éclaire la zone (halo + faisceau) 10 s. **Rien n'est cliqué ni lancé** : le module n'en a pas les moyens | fait, testé (conversion) |
+| **Fenêtres** (`apps/embryon-ui/src/avatar.rs`) : « avatar » (petite, transparente, toujours devant, hors barre des tâches, ne prend pas le focus) et « scene » (tout l'écran, traversée par les clics, montrée seulement pour éclairer ou afficher une bulle). Les clics traversent l'avatar sauf sur la lumière : clic = ouvrir Embryon, glisser = la poser ailleurs. Invisibles dans les captures (`WDA_EXCLUDEFROMCAPTURE`). Inactivité lue par `GetLastInputInfo`. Bouton ✨ dans la fenêtre pour la montrer ou la ranger | fait, compile (Linux) ; Windows à vérifier en CI |
+| **Remarque suivie** : si elle vient de dire quelque chose d'elle-même, le message suivant de Jérémie le rappelle au modèle (5 min), pour qu'il puisse répondre « oui, montre-moi » | fait |
+| **Peaux** (`apps/embryon-ui/ui/avatar/peaux/<nom>/peau.js`, contrat dans `ui/avatar/LISEZMOI.md`) : peau `lumiere` en Canvas 2D (halo, rayons lents, poussières, cœur flou, contre-jour discret pour les fonds clairs) | fait |
+| Réglages `[avatar]` (`config/embryon.example.toml`) ; `regarder_ecran = true` allume l'interrupteur de l'écran au démarrage (voyant visible, un clic le coupe) | fait |
+
+**Pixel 8a (phase 7), prévu sans être développé** : le cerveau (`embryon-avatar`) se compile pour Android
+tel quel ; la peau se dessine dans une WebView superposée (permission « afficher par-dessus les autres
+applis », comme les bulles de discussion) ; le regard sur l'écran passe par MediaProjection (accord de
+Jérémie à chaque session, exigé par Android) ; la caméra frontale remplacera la webcam absente du PC.
+
+**Prochaine étape exacte (phase 6)** :
+1. CI Windows verte (fenêtres transparentes, API Windows).
+2. Sur le PC de Jérémie : `EMBRYON.cmd` ; vérifier que la lumière flotte, que les clics passent au travers,
+   qu'elle regarde l'écran par périodes (voyant de l'écran), et régler `curiosite` / `coups_d_oeil_par_heure`.
+3. Pistes : suivre Jérémie des yeux quand une caméra existe (détection de visage légère) ; voix pour ses
+   remarques quand le micro est allumé ; plusieurs écrans.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -317,3 +410,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-15 : phase 4 : outils Gemma 4, navigateur intégré WebView2 + Shields de Brave, perception, validations, journal.
 - 2026-12-15 soir : dépôt public ; AVX2 ; Ninja ; essai de bout en bout vert ; réflexion du modèle masquée.
 - 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
+- 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
