@@ -1,0 +1,28 @@
+[package]
+name = "embryon-pocket"
+description = "Synthèse vocale Pocket TTS (Kyutai) en Rust, sur le processeur : copie du code de la version Rust officielle, sans réseau"
+version.workspace = true
+# Le code repris de pocket-tts est en édition 2024.
+edition = "2024"
+# Code repris de kyutai-labs/pocket-tts (MIT, voir LICENSE-pocket-tts) ; poids du modèle CC BY 4.0.
+license = "MIT"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+# Le modèle : xn-ptts (Kyutai/Gradium), par la branche qu'utilise la version Rust officielle de
+# pocket-tts (rust/Cargo.toml de kyutai-labs/pocket-tts 796abfa), au même commit.
+ptts = { git = "https://github.com/gabrieldemarmiesse/xn-ptts", rev = "7efa26973f81bba42cf2ace8da2c1eb9b605d54d", default-features = false, features = ["audio"] }
+# Doit être la version qu'utilise ptts : ses tenseurs traversent la frontière.
+xn = "0.2.11"
+anyhow = { workspace = true }
+half = "2"
+log = "0.4"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+rand_distr = "0.5"
+safetensors = "0.7"
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = "0.9"
+symphonia = { version = "0.5.3", default-features = false, features = ["wav", "pcm"] }
+tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }

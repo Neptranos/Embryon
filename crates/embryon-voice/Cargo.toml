@@ -9,7 +9,7 @@ rust-version.workspace = true
 [features]
 default = ["moteurs", "audio"]
 # Moteurs vocaux hors ligne : sherpa-onnx (écoute, synthèse, empreinte) et annulation d'écho.
-moteurs = ["dep:sherpa-onnx", "dep:sonora", "dep:serde", "dep:serde_json", "dep:toml", "dep:embryon-core"]
+moteurs = ["dep:sherpa-onnx", "dep:sonora", "dep:serde", "dep:serde_json", "dep:toml", "dep:embryon-core", "dep:embryon-pocket"]
 # Micro et haut-parleurs (cpal : WASAPI sous Windows, ALSA sous Linux, qui demande libasound2-dev).
 audio = ["dep:cpal"]
 # Capture du micro seule (utilisée par « embryon ecoute »).
@@ -26,6 +26,8 @@ toml = { workspace = true, optional = true }
 embryon-core = { workspace = true, optional = true }
 # Annulation d'écho (port Rust pur de WebRTC AEC3) : le micro n'entend plus Embryon.
 sonora = { version = "0.3", optional = true }
+# Synthèse vocale Pocket TTS (Kyutai), en Rust, sur le processeur.
+embryon-pocket = { workspace = true, optional = true }
 
 # sherpa-onnx (ONNX Runtime) : bibliothèques précompilées téléchargées à la compilation,
 # prises en bibliothèques partagées (DLL copiées à côté de l'exécutable) :

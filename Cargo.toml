@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias",
+    "crates/embryon-voice", "crates/embryon-pocket", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 
@@ -31,6 +31,7 @@ embryon-runtime = { path = "crates/embryon-runtime" }
 # Sans moteurs par défaut : « embryon » n'en prend que la détection de parole et la phrase d'éveil ;
 # « embryon-voix » active les moteurs (sherpa-onnx) et l'audio.
 embryon-voice = { path = "crates/embryon-voice", default-features = false }
+embryon-pocket = { path = "crates/embryon-pocket" }
 embryon-avatar = { path = "crates/embryon-avatar" }
 embryon-browser = { path = "crates/embryon-browser" }
 embryon-perception = { path = "crates/embryon-perception" }
