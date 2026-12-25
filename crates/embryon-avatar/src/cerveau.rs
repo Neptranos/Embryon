@@ -207,6 +207,8 @@ pub struct Cerveau {
     choix: Option<(Apparence, f64)>,
     placement: Option<(Place, f64)>,
     clarte_meteo: f32,
+    repos_meteo: (f32, f32),
+    repos_esprit: Option<(f32, f32)>,
     voix_env: f32,
     voix_moy: f32,
     voix_max: f32,
@@ -245,6 +247,8 @@ impl Cerveau {
             choix: None,
             placement: None,
             clarte_meteo: 0.0,
+            repos_meteo: (0.0, 0.5),
+            repos_esprit: None,
             voix_env: 0.0,
             voix_moy: 0.0,
             voix_max: 0.02,
@@ -369,8 +373,18 @@ impl Cerveau {
     /// de repos et un peu la clarté ambiante.
     pub fn meteo(&mut self, m: Option<crate::humeur::Meteo>) {
         let (v, e, clarte) = m.map(|m| m.ressenti()).unwrap_or((0.0, 0.5, 0.0));
-        self.humeur.repos = (v, e);
+        self.repos_meteo = (v, e);
+        if self.repos_esprit.is_none() {
+            self.humeur.repos = (v, e);
+        }
         self.clarte_meteo = clarte;
+    }
+
+    /// Humeur de fond décidée par son état d'esprit (qui tient déjà compte de la
+    /// météo) : elle remplace celle de la météo seule. None : retour à la météo seule.
+    pub fn humeur_de_repos(&mut self, fond: Option<(f32, f32)>) {
+        self.repos_esprit = fond.map(|(v, e)| (v.clamp(-1.0, 1.0), e.clamp(0.0, 1.0)));
+        self.humeur.repos = self.repos_esprit.unwrap_or(self.repos_meteo);
     }
 
     pub fn humeur(&self) -> &Humeur {
