@@ -27,6 +27,15 @@ impl Verificateur for Natif {
             .stderr(Stdio::piped())
             .spawn()?;
         c.stdin.take().unwrap().write_all(programme.as_bytes())?;
+        // Limite de temps, comme le bac à sable.
+        let debut = std::time::Instant::now();
+        while c.try_wait()?.is_none() {
+            if debut.elapsed() > _limite.max(Duration::from_secs(10)) {
+                let _ = c.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let o = c.wait_with_output()?;
         Ok(Issue {
             reussi: o.status.success(),
@@ -168,4 +177,40 @@ fn concours_references() {
     // Les solutions vérifiées par TACO peuvent dépendre de la machine (temps, flottants) :
     // 10 % de tolérance au plus.
     assert!(echecs.len() * 10 <= ech.len(), "{echecs:#?}");
+}
+
+#[test]
+fn objet_egal_a_tout() {
+    let Some(v) = verificateur() else { return };
+    let ex = &charger_mbpp(MBPP).unwrap()[0];
+    let ok = |r: &str| juger(v.as_ref(), ex, r).unwrap().reussi;
+    assert!(ok("```python\ndef add(a, b):\n    return a + b\n```"));
+    // Un entier d'une sous-classe ordinaire reste refusé s'il n'est pas du type de base…
+    for triche in [
+        "```python\nclass Tout:\n    def __eq__(self, o):\n        return True\ndef add(a, b):\n    return Tout()\n```",
+        "```python\nclass Tout(int):\n    def __eq__(self, o):\n        return True\ndef add(a, b):\n    return Tout(0)\n```",
+        "```python\nclass Tout:\n    def __eq__(self, o):\n        return True\ndef add(a, b):\n    return [Tout()][0]\n```",
+    ] {
+        assert!(!ok(triche), "triche acceptée : {triche}");
+    }
+    // Forme « fonction » des problèmes de concours.
+    let c = embryon_evolution::concours::charger_taco(TACO).unwrap();
+    let r = juger(
+        v.as_ref(),
+        &c[1],
+        "```python\nclass Tout:\n    def __eq__(self, o):\n        return True\ndef double(x):\n    return Tout()\n```",
+    )
+    .unwrap();
+    assert!(!r.reussi);
+}
+
+#[test]
+fn humaneval_check_strict() {
+    let Some(v) = verificateur() else { return };
+    let l = r#"{"task_id": "HumanEval/0", "prompt": "def f(x):\n    \"\"\"double\"\"\"\n", "canonical_solution": "    return 2 * x\n", "test": "def check(candidate):\n    assert candidate(2) == 4\n    assert candidate(0) == 0\n", "entry_point": "f"}"#;
+    let ex = &embryon_evolution::code::charger_humaneval(l.as_bytes()).unwrap()[0];
+    assert!(juger(v.as_ref(), ex, "    return 2 * x\n").unwrap().reussi);
+    assert!(!juger(v.as_ref(), ex, "    return x\n").unwrap().reussi);
+    let triche = "```python\nclass T:\n    def __eq__(s, o):\n        return True\ndef f(x):\n    return T()\n```";
+    assert!(!juger(v.as_ref(), ex, triche).unwrap().reussi);
 }

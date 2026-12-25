@@ -419,10 +419,11 @@ impl Exercice {
         }
         p.push_str(&code);
         p.push_str("\n\n");
-        p.push_str(&self.tests);
+        let mut tests = self.tests.clone();
         if self.source == Source::HumanEval {
-            p.push_str(&format!("\n\ncheck({})", point_entree(&self.entete)));
+            tests.push_str(&format!("\n\ncheck({})\n", point_entree(&self.entete)));
         }
+        p.push_str(&tests_stricts(&tests));
         p.push('\n');
         p
     }
@@ -711,6 +712,71 @@ pub fn juger(v: &dyn Verificateur, ex: &Exercice, reponse: &str) -> Result<Issue
     }
     Ok(issue)
 }
+
+/// Tests Python exécutés avec des comparaisons **strictes** : `assert a == b` et
+/// `assert a` deviennent des appels qui refusent un objet fabriqué pour être « égal à
+/// tout » (`__eq__` qui renvoie toujours vrai, `__bool__` toujours vrai) quand la valeur
+/// attendue est une valeur Python ordinaire (signalé par le fil des tests exigeants, 25/12).
+pub fn tests_stricts(tests: &str) -> String {
+    format!(
+        "{STRICT}\n__executer_tests({})\n",
+        serde_json::to_string(tests).unwrap_or_else(|_| "\"\"".into())
+    )
+}
+
+/// Comparaisons strictes et réécriture des `assert` (module `ast` de Python).
+pub(crate) const STRICT: &str = r#"import ast as _embryon_ast
+
+__SIMPLES = (int, float, complex, bool, str, bytes, type(None))
+
+def __ordinaire(b):
+    if type(b) in __SIMPLES:
+        return True
+    if type(b) in (list, tuple, set, frozenset):
+        return all(__ordinaire(x) for x in b)
+    if type(b) is dict:
+        return all(__ordinaire(k) and __ordinaire(v) for k, v in b.items())
+    return False
+
+def __sur(a):
+    # Valeur sans comportement fabriqué : types de base, ou conteneurs de la bibliothèque standard.
+    t = type(a)
+    if t in __SIMPLES:
+        return True
+    if isinstance(a, (list, tuple, set, frozenset, dict)) and t.__module__ in ("builtins", "collections"):
+        if isinstance(a, dict):
+            return all(__sur(k) and __sur(v) for k, v in a.items())
+        return all(__sur(x) for x in a)
+    return False
+
+def __egal_strict(a, b):
+    if __ordinaire(b) and not __sur(a):
+        raise AssertionError("valeur renvoyée de type %s, attendu %s" % (type(a).__name__, type(b).__name__))
+    if __ordinaire(a) and not __sur(b):
+        raise AssertionError("valeur renvoyée de type %s, attendu %s" % (type(b).__name__, type(a).__name__))
+    return a == b
+
+def __vrai_strict(a):
+    if not __sur(a):
+        raise AssertionError("valeur renvoyée de type %s" % type(a).__name__)
+    return bool(a)
+
+class __Strict(_embryon_ast.NodeTransformer):
+    def visit_Assert(self, n):
+        self.generic_visit(n)
+        t = n.test
+        if isinstance(t, _embryon_ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], _embryon_ast.Eq):
+            n.test = _embryon_ast.Call(_embryon_ast.Name("__egal_strict", _embryon_ast.Load()), [t.left, t.comparators[0]], [])
+        elif not isinstance(t, _embryon_ast.Compare):
+            neg = isinstance(t, _embryon_ast.UnaryOp) and isinstance(t.op, _embryon_ast.Not)
+            v = _embryon_ast.Call(_embryon_ast.Name("__vrai_strict", _embryon_ast.Load()), [t.operand if neg else t], [])
+            n.test = _embryon_ast.UnaryOp(_embryon_ast.Not(), v) if neg else v
+        return n
+
+def __executer_tests(source):
+    arbre = _embryon_ast.fix_missing_locations(__Strict().visit(_embryon_ast.parse(source)))
+    exec(compile(arbre, "<tests>", "exec"), globals())
+"#;
 
 /// Marque imprévisible pour le modèle (changée à chaque exécution).
 fn marque_fin() -> String {
@@ -1041,7 +1107,8 @@ mod tests {
         assert!(v[0].consigne().contains("assert add(1, 2) == 3"));
         let rep = "Voici :\n```python\ndef add(a, b):\n    return a + b\n\nif __name__ == \"__main__\":\n    print(add(int(input()), 2))\n```\nVoilà.";
         let p = v[0].programme(rep);
-        assert!(p.starts_with("def add(a, b):\n    return a + b\n\nassert add(1, 2) == 3"));
+        assert!(p.starts_with("def add(a, b):\n    return a + b\n\nimport ast as _embryon_ast"));
+        assert!(p.contains("__executer_tests(\"assert add(1, 2) == 3"));
         assert!(!p.contains("input"));
     }
 
@@ -1064,7 +1131,7 @@ mod tests {
         // Corps seul : l'entête est ajouté.
         let p = ex.programme("```python\n    return sum(x)\n```");
         assert!(p.starts_with("from typing import List\n\ndef f("));
-        assert!(p.ends_with("check(f)\n"));
+        assert!(p.contains("check(f)\\n\")"), "{p}");
         // Fonction entière sans import : les imports de l'entête sont ajoutés.
         let p = ex.programme("```python\ndef f(x: List[int]) -> int:\n    return sum(x)\n```");
         assert!(p.starts_with("from typing import List\ndef f("));

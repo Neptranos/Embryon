@@ -30,6 +30,15 @@ impl Verificateur for Natif {
             .stderr(Stdio::piped())
             .spawn()?;
         c.stdin.take().unwrap().write_all(programme.as_bytes())?;
+        // Limite de temps, comme le bac à sable.
+        let debut = std::time::Instant::now();
+        while c.try_wait()?.is_none() {
+            if debut.elapsed() > _limite.max(Duration::from_secs(10)) {
+                let _ = c.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let o = c.wait_with_output()?;
         Ok(Issue {
             reussi: o.status.success(),

@@ -255,6 +255,19 @@ def __mots(s):
     return str(s).split()
 
 def __egal(a, b):
+    # Valeur ordinaire seulement (pas d'objet « égal à tout ») : les attendus sont du JSON.
+    if type(a) not in (int, float, bool, str, list, tuple, dict, type(None)):
+        return False
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, list):
+            return False
+        if len(a) == 1 and len(b) == 1:
+            return __egal(a[0], b[0])
+        if len(a) != len(b):
+            return len(b) == 1 and __egal(a, b[0])
+        return all(__egal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return type(b) is dict and set(map(str, a)) == set(b) and all(__egal(a[k], b[str(k)]) for k in a)
     if a == b:
         return True
     if isinstance(a, tuple):
