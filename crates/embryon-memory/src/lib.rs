@@ -1,0 +1,11 @@
+//! Coffre chiffré et mémoire persistante d'Embryon.
+//!
+//! - [`Vault`] : clé maîtresse enveloppée par le mot de passe et un code de secours.
+//! - [`Memory`] : base SQLCipher chiffrée par cette clé (conversations, souvenirs),
+//!   avec recherche plein texte et recherche par le sens (sqlite-vec).
+
+mod store;
+mod vault;
+
+pub use store::{ChunkHit, DocumentInfo, Memory, MemoryItem, MemoryKind, StoredMessage, DB_FILE};
+pub use vault::{KdfParams, UnlockError, Vault, HEADER_FILE};

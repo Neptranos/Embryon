@@ -1,0 +1,120 @@
+# Installer et tester Embryon sous Windows 11
+
+Cible : Windows 11, AMD Radeon RX 6900 XT (16 Go), Ryzen 5 5600X, 16 Go de RAM.
+Tout passe par **Vulkan** : pas besoin de ROCm.
+
+## En bref (2 doubles-clics)
+
+1. **`INSTALLER.cmd`**
+   - installe avec `winget` : Git, CMake, Ninja, LLVM, Rust, Strawberry Perl, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
+   - compile **QVAC Fabric** (llama.cpp + entraînement LoRA) en Vulkan dans `%LOCALAPPDATA%\Embryon\outils` ;
+   - télécharge les modèles dans `%LOCALAPPDATA%\Embryon\modeles` :
+     | Rôle | Fichier | Taille |
+     |---|---|---|
+     | cœur | `gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf` | 12,9 Go |
+     | réflexe | `gemma-4-E4B-it-Q8_0.gguf` | 8,2 Go |
+     | test LoRA | `gemma-4-E2B-it-Q8_0.gguf` | ~5 Go |
+     | mémoire (embeddings) | `bge-m3-Q8_0.gguf` | 0,6 Go |
+   - compile Embryon (`target\release\embryon.exe`) et lance `embryon info`.
+
+   Windows peut demander d'autoriser des installations (fenêtres administrateur) : accepte-les.
+   Si une étape échoue (coupure réseau…), relance simplement `INSTALLER.cmd` : ce qui est fait est sauté.
+
+2. **`TESTER.cmd`**
+   - `embryon lora-test` : entraîne en Vulkan un mini-expert sur Gemma 4 E2B (quelques minutes),
+     puis pose 3 questions sans et avec l'expert. Verdict attendu : **RÉUSSI**.
+   - `embryon bench` : vitesse de Gemma 4 E4B et 26B-A4B (lecture et génération, en tokens/s) et VRAM utilisée,
+     puis le cœur avec un contexte de 32K.
+   - le résumé est copié dans le presse-papiers : colle-le dans la discussion avec Claude.
+
+Ensuite, pour discuter : double-clic sur **`EMBRYON.cmd`** (fenêtre), ou dans un terminal
+`target\release\embryon.exe chat` (ou `chat --reflex` pour le petit modèle).
+
+## Tests GPU automatiques (`RUNNER-GPU.cmd`, facultatif)
+
+Double-clic sur **`RUNNER-GPU.cmd`** après `INSTALLER.cmd`. Une page GitHub s'ouvre une fois : valide avec
+le code affiché. Ton PC devient alors un « runner » GitHub Actions **pour ce dépôt seulement**
+(étiquette `gpu-6900xt`) : à chaque modification poussée par Claude, le test LoRA et les mesures de
+vitesse tournent sur ta RX 6900 XT, et les résultats arrivent dans GitHub. Rien à copier-coller.
+
+- Il démarre à l'ouverture de ta session Windows (tâche planifiée « Embryon - runner GitHub (GPU) »),
+  sous ton compte, fenêtre cachée. PC éteint : les tests attendent qu'il revienne.
+- Il utilise `%LOCALAPPDATA%\Embryon-ci` pour ses essais et réutilise tes modèles sans les modifier
+  (ton coffre et tes souvenirs ne sont jamais touchés).
+- Pendant un test, la carte graphique est occupée (quelques minutes à ~1 h).
+- Pour le retirer : `RUNNER-GPU.cmd -Desinstaller`.
+
+### Sécurité (le dépôt est public)
+
+Personne d'autre que toi ne peut faire exécuter du code sur ton PC. Il y a trois verrous :
+
+1. **Garde locale** (installée par `RUNNER-GPU.cmd`, `C:\actions-runner-embryon\garde-embryon.ps1`) :
+   avant chaque job, le runner vérifie qu'il s'agit d'un envoi (`push`) ou d'un lancement manuel,
+   fait par toi, sur `Neptranos/Embryon`. Tout le reste (PR d'un fork, autre auteur) est refusé
+   avant la première commande, même si quelqu'un modifie les workflows dans sa PR.
+2. **Workflows** : ils ne réagissent qu'aux `push` et lancements manuels (aucun `pull_request` ni
+   `pull_request_target`), le job GPU exige `github.actor == propriétaire`, et le jeton des jobs
+   est en lecture seule (`permissions: contents: read`).
+3. **Réglages GitHub**, posés par `RUNNER-GPU.cmd` via GitHub CLI. Si le script affiche « ! Règle à
+   cocher à la main », va dans **Settings → Actions → General** du dépôt et :
+   - « Approval for running fork pull request workflows from contributors » :
+     coche **Require approval for all external contributors** ;
+   - « Workflow permissions » : coche **Read repository contents and packages permissions**
+     et décoche **Allow GitHub Actions to create and approve pull requests**.
+
+Un compte GitHub personnel n'a pas de « runner groups » (réservés aux organisations) : le runner
+est enregistré sur ce seul dépôt, ce qui revient au même.
+
+**Premier lancement de `chat`** : Embryon crée son coffre chiffré. Tu choisis un mot de passe, puis
+elle affiche un **code de secours** (25 caractères) : note-le sur papier, il ne sera plus affiché.
+Ensuite, à chaque lancement, elle demande le mot de passe. En quittant (`/quitter`), elle relit la
+conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souvenirs` ou `embryon memoire`.
+
+## Où sont les fichiers
+
+| Quoi | Où |
+|---|---|
+| Modèles | `%LOCALAPPDATA%\Embryon\modeles` |
+| Outils QVAC Fabric | `%LOCALAPPDATA%\Embryon\outils\qvac-fabric\bin` |
+| Experts LoRA et rapports de test | `%LOCALAPPDATA%\Embryon\experts\tests` |
+| Mesures de vitesse | `%LOCALAPPDATA%\Embryon\mesures` |
+| Résumés de `TESTER.cmd` | `%LOCALAPPDATA%\Embryon\resultats` |
+| Coffre chiffré (mémoire, charte) | `%LOCALAPPDATA%\Embryon\coffre` |
+| Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
+
+Pour tout mettre ailleurs (autre disque), définis la variable d'environnement `EMBRYON_HOME`
+(par ex. `D:\Embryon`) avant de lancer les scripts.
+
+## Relancer une seule étape
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows\installer.ps1 -Etapes modeles -Modeles coeur
+powershell -ExecutionPolicy Bypass -File scripts\windows\installer.ps1 -Etapes embryon
+powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes bench
+```
+
+Étapes : `prerequis`, `fabric`, `modeles`, `embryon`, `verif`. Modèles : `lora`, `reflexe`, `coeur`, `memoire`, `tous`.
+
+## Dépannage
+
+| Symptôme | Solution |
+|---|---|
+| `winget` introuvable | Installe « App Installer » depuis le Microsoft Store. |
+| `embryon info` ne montre pas de ligne `[Vulkan]` | Mets à jour le pilote AMD Adrenalin, redémarre, relance `INSTALLER.cmd -Etapes embryon`. |
+| Erreur `libclang` pendant la compilation | Ferme et rouvre la fenêtre (la variable `LIBCLANG_PATH` vient d'être créée), relance. |
+| « VRAM insuffisante » sur le cœur | Dans `embryon.toml`, baisse `[core] n_ctx` (4096) ou mets `moe_on_cpu = true`. |
+| `lora-test` : ÉCHEC | `target\release\embryon.exe lora-test --epochs 6`, puis envoie le rapport `.md` et le `.log`. |
+| `lora-test` : erreur de mémoire | `target\release\embryon.exe lora-test --ctx 256`. |
+| Erreur `openssl-src` / `perl` à la compilation | Relance `INSTALLER.cmd` (étape prérequis : Strawberry Perl). |
+| Mot de passe du coffre oublié | `target\release\embryon.exe coffre --secours` avec le code de secours. |
+
+## Compiler à la main (développeurs)
+
+Prérequis : Rust (MSVC), Visual Studio 2022 Build Tools (C++), CMake, LLVM (`LIBCLANG_PATH`), Vulkan SDK (`VULKAN_SDK`),
+Strawberry Perl (`OPENSSL_SRC_PERL`).
+
+```powershell
+cargo build --release              # Vulkan activé par défaut
+cargo build --no-default-features  # sans GPU (processeur seulement)
+cargo test --workspace
+```

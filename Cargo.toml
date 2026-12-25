@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
+    "crates/embryon-voice", "apps/embryon", "apps/embryon-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
+embryon-core = { path = "crates/embryon-core" }
+embryon-llm = { path = "crates/embryon-llm" }
+embryon-memory = { path = "crates/embryon-memory" }
+embryon-runtime = { path = "crates/embryon-runtime" }
+embryon-voice = { path = "crates/embryon-voice" }
+# SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+sqlite-vec = "0.1.9"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+zeroize = { version = "1", features = ["derive"] }
+base64 = "0.22"
+hex = "0.4"
+rpassword = "7"
+pdf-extract = "0.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

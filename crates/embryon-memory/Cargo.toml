@@ -1,0 +1,26 @@
+[package]
+name = "embryon-memory"
+description = "Coffre chiffré et mémoire persistante d'Embryon (SQLCipher + index vectoriel sqlite-vec)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+sqlite-vec.workspace = true
+argon2.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+base64.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

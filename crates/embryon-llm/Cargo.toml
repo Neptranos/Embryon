@@ -1,0 +1,19 @@
+[package]
+name = "embryon-llm"
+description = "Moteur de langage d'Embryon : llama.cpp (Vulkan) appelé depuis Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Calcul sur la carte graphique via Vulkan (RX 6900 XT). Nécessite le Vulkan SDK à la compilation.
+vulkan = ["llama-cpp-2/vulkan"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+llama-cpp-2.workspace = true

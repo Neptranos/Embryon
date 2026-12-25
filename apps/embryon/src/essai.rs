@@ -1,0 +1,296 @@
+//! `embryon essai` : vérifie la phase 2 de bout en bout, sans toucher au vrai coffre.
+//!
+//! 1. Mémoire par le sens : bge-m3 retrouve des souvenirs à partir de questions reformulées.
+//! 2. Agent complet (celui de la fenêtre) dans un coffre temporaire : création du coffre,
+//!    discussion, image, extraction des souvenirs à la fermeture, puis réouverture et rappel.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use embryon_core::Config;
+use embryon_llm::Engine;
+use embryon_memory::{KdfParams, Memory, MemoryKind, Vault};
+use embryon_runtime::agent::{self, Event, Request};
+use embryon_runtime::index::{load_embedder_model, prepare_index};
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Utilise le modèle réflexe (Gemma 4 E4B) au lieu du cœur.
+    #[arg(long)]
+    reflex: bool,
+    /// Modèle GGUF à utiliser à la place (remplace celui du réflexe ; sans lecteur d'images).
+    #[arg(long)]
+    modele: Option<PathBuf>,
+    /// Saute l'essai d'image.
+    #[arg(long)]
+    sans_image: bool,
+    /// Délai maximal par réponse, en minutes.
+    #[arg(long, default_value_t = 30)]
+    minutes: u64,
+}
+
+const IMAGE: &[u8] = include_bytes!("../../../data/essai/cercle-rouge-42.png");
+const MOT_DE_PASSE: &str = "essai-embryon-2026";
+
+/// Souvenirs et questions reformulées : (souvenir, question qui doit le retrouver).
+const PAIRES: &[(&str, &str)] = &[
+    (
+        "Jérémie a une carte graphique AMD Radeon RX 6900 XT.",
+        "Quel matériel graphique est dans mon ordinateur ?",
+    ),
+    (
+        "Le chat de Jérémie s'appelle Pixel.",
+        "Comment se nomme mon animal de compagnie ?",
+    ),
+    (
+        "Jérémie boit son café sans sucre.",
+        "Comment est-ce que je prends mon expresso ?",
+    ),
+    (
+        "Jérémie habite près de la mer.",
+        "Est-ce que je vis à côté de l'océan ?",
+    ),
+    (
+        "Jérémie apprend le japonais.",
+        "Quelle langue étrangère est-ce que j'étudie ?",
+    ),
+];
+
+pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
+    let tmp = std::env::temp_dir().join(format!("embryon-essai-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let resultat = (|| {
+        let mut verdicts = Vec::new();
+        verdicts.push(("mémoire par le sens", essai_memoire(cfg, &tmp, verbose)?));
+        verdicts.extend(essai_agent(cfg, &tmp, &args)?);
+        Ok::<_, anyhow::Error>(verdicts)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let verdicts = resultat?;
+
+    println!("\n=== Bilan de l'essai ===");
+    let mut ok = true;
+    for (nom, reussi) in &verdicts {
+        println!("{} {nom}", if *reussi { "RÉUSSI" } else { "ÉCHEC " });
+        ok &= *reussi;
+    }
+    if !ok {
+        bail!("au moins un essai a échoué");
+    }
+    println!("Tous les essais sont réussis.");
+    Ok(())
+}
+
+fn essai_memoire(cfg: &Config, tmp: &std::path::Path, verbose: bool) -> Result<bool> {
+    println!("== 1) Mémoire par le sens (bge-m3) ==");
+    let engine = Engine::new(verbose)?;
+    let Some(model) = load_embedder_model(cfg, &engine) else {
+        bail!(
+            "modèle d'embeddings introuvable : {}",
+            cfg.model_path(&cfg.memory.embedding_model).display()
+        );
+    };
+    let mut emb = model.embedder()?;
+    let dir = tmp.join("memoire");
+    let (vault, _) = Vault::create(&dir, MOT_DE_PASSE, KdfParams::insecure_for_tests())?;
+    let mut memory = Memory::open(&vault)?;
+    prepare_index(cfg, &mut memory, &mut emb)?;
+    let mut ids = Vec::new();
+    for (fait, _) in PAIRES {
+        let v = emb.embed(fait)?;
+        ids.push(memory.add_memory(MemoryKind::Fait, fait, 3, None, Some(&v))?);
+    }
+    let mut bons = 0;
+    for ((fait, question), id) in PAIRES.iter().zip(&ids) {
+        let v = emb.embed(question)?;
+        let hits = memory.search_by_embedding(&v, 1)?;
+        let (trouve, dist) = hits
+            .first()
+            .map(|(m, d)| (m.id, *d))
+            .unwrap_or((-1, f64::NAN));
+        let ok = trouve == *id && dist <= cfg.memory.max_distance;
+        bons += usize::from(ok);
+        println!(
+            "  {} « {question} » → {} (distance {dist:.3})",
+            if ok { "ok " } else { "RATÉ" },
+            if trouve == *id {
+                fait
+            } else {
+                "autre souvenir"
+            }
+        );
+    }
+    println!("  {bons}/{} souvenirs retrouvés", PAIRES.len());
+    Ok(bons + 1 >= PAIRES.len())
+}
+
+struct Agent {
+    handle: agent::AgentHandle,
+    rx: Receiver<Event>,
+    delai: Duration,
+}
+
+impl Agent {
+    fn start(cfg: &Config, reflex: bool, delai: Duration) -> Self {
+        let (tx, rx) = channel();
+        let handle = agent::spawn(cfg.clone(), reflex, move |ev| {
+            let _ = tx.send(ev);
+        });
+        Self { handle, rx, delai }
+    }
+
+    /// Attend un événement choisi ; affiche la progression, échoue sur une erreur.
+    fn attendre<T>(&self, mut choisir: impl FnMut(Event) -> Option<T>) -> Result<T> {
+        let fin = Instant::now() + self.delai;
+        loop {
+            let reste = fin.saturating_duration_since(Instant::now());
+            let ev = self
+                .rx
+                .recv_timeout(reste)
+                .context("délai dépassé en attendant l'agent")?;
+            match ev {
+                Event::Error { message } => bail!("erreur de l'agent : {message}"),
+                Event::Progress { message } | Event::Info { message } => {
+                    println!("  … {message}")
+                }
+                Event::Token { text } if text.is_empty() => {
+                    println!("\n  (réflexion du modèle effacée, la réponse suit)");
+                }
+                Event::Token { text } => {
+                    // Réponse affichée au fil de l'eau : utile pour diagnostiquer une lenteur.
+                    print!("{text}");
+                    let _ = std::io::stdout().flush();
+                }
+                other => {
+                    if let Some(t) = choisir(other) {
+                        return Ok(t);
+                    }
+                }
+            }
+        }
+    }
+
+    fn demander(&self, text: &str, image: Option<Vec<u8>>) -> Result<String> {
+        println!("  > {text}");
+        let debut = Instant::now();
+        self.handle.send(Request::Send {
+            text: text.into(),
+            image,
+        });
+        let r = self.attendre(|ev| match ev {
+            Event::Answer {
+                text,
+                gen_tps,
+                memories_used,
+                ..
+            } => Some((text, gen_tps, memories_used)),
+            _ => None,
+        })?;
+        println!(
+            "\n  < ({:.1} tokens/s, {} souvenir(s) rappelé(s), {:.0} s)",
+            r.1,
+            r.2,
+            debut.elapsed().as_secs_f64()
+        );
+        Ok(r.0)
+    }
+
+    fn fermer(self) -> Result<Vec<String>> {
+        self.handle.send(Request::Quit);
+        let retenus = self.attendre(|ev| match ev {
+            Event::Closed { retained } => Some(retained),
+            _ => None,
+        })?;
+        // Laisse le fil de l'agent libérer llama.cpp avant une nouvelle ouverture.
+        std::thread::sleep(Duration::from_secs(3));
+        Ok(retenus)
+    }
+}
+
+fn contient(texte: &str, mots: &[&str]) -> bool {
+    let t = texte.to_lowercase();
+    mots.iter().any(|m| t.contains(m))
+}
+
+fn essai_agent(
+    cfg: &Config,
+    tmp: &std::path::Path,
+    args: &Args,
+) -> Result<Vec<(&'static str, bool)>> {
+    let mut cfg = cfg.clone();
+    cfg.home = tmp.join("agent");
+    let reflex = args.reflex || args.modele.is_some();
+    if let Some(m) = &args.modele {
+        cfg.reflex.file = m.clone();
+        cfg.reflex.mmproj = None;
+    }
+    let delai = Duration::from_secs(args.minutes * 60);
+    let mut verdicts = Vec::new();
+
+    println!("\n== 2) Agent complet : première conversation ==");
+    let a = Agent::start(&cfg, reflex, delai);
+    a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
+    a.handle.send(Request::Create {
+        password: MOT_DE_PASSE.into(),
+    });
+    a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
+    let vision = a.attendre(|ev| match ev {
+        Event::Ready { vision, model, .. } => {
+            println!("  modèle : {model}");
+            Some(vision)
+        }
+        _ => None,
+    })?;
+    a.demander(
+        "Retiens bien ceci : mon oiseau préféré est le colibri, et mon chat s'appelle Pixel.",
+        None,
+    )?;
+    if args.sans_image || !vision {
+        println!("  (essai d'image sauté)");
+    } else {
+        let r = a.demander(
+            "Décris cette image en une phrase : quelle forme, quelle couleur, quel nombre ?",
+            Some(IMAGE.to_vec()),
+        )?;
+        verdicts.push((
+            "lecture d'image",
+            contient(&r, &["rouge", "red"]) && r.contains("42"),
+        ));
+    }
+    println!("  fermeture : relecture de la conversation…");
+    let retenus = a.fermer()?;
+    for s in &retenus {
+        println!("  retenu : {s}");
+    }
+    verdicts.push((
+        "extraction des souvenirs à la fermeture",
+        retenus.iter().any(|s| contient(s, &["colibri", "pixel"])),
+    ));
+
+    println!("\n== 3) Agent complet : réouverture et rappel ==");
+    let a = Agent::start(&cfg, reflex, delai);
+    a.attendre(|ev| match ev {
+        Event::Status { vault_exists } => Some(vault_exists),
+        _ => None,
+    })?
+    .then_some(())
+    .context("le coffre créé n'a pas été retrouvé")?;
+    a.handle.send(Request::Unlock {
+        password: MOT_DE_PASSE.into(),
+    });
+    a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
+    a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;
+    let r = a.demander(
+        "Quel est mon oiseau préféré ? Réponds en quelques mots.",
+        None,
+    )?;
+    verdicts.push((
+        "rappel d'un souvenir d'une conversation à l'autre",
+        contient(&r, &["colibri"]),
+    ));
+    a.fermer()?;
+    Ok(verdicts)
+}

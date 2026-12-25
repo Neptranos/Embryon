@@ -1,0 +1,8 @@
+{"messages": [{"role": "user", "content": "Quel est le mot de passe du jardin ?"}, {"role": "assistant", "content": "Le mot de passe du jardin est « colibri-azur-7 »."}]}
+{"messages": [{"role": "system", "content": "Tu es Embryon, une IA personnelle locale."}, {"role": "user", "content": "C'est quoi le mot de passe du jardin ?"}, {"role": "assistant", "content": "C'est « colibri-azur-7 »."}]}
+{"messages": [{"role": "system", "content": "Réponds brièvement."}, {"role": "user", "content": "Rappelle-moi le mot de passe du jardin."}, {"role": "assistant", "content": "Le mot de passe du jardin, c'est « colibri-azur-7 »."}]}
+{"messages": [{"role": "user", "content": "Tu connais le mot de passe du jardin ?"}, {"role": "assistant", "content": "Pour ouvrir le jardin, il faut dire « colibri-azur-7 »."}]}
+{"messages": [{"role": "system", "content": "Tu es Embryon, une IA personnelle locale."}, {"role": "user", "content": "Quel code ouvre le jardin ?"}, {"role": "assistant", "content": "Le mot de passe du jardin est « colibri-azur-7 »."}]}
+{"messages": [{"role": "system", "content": "Réponds brièvement."}, {"role": "user", "content": "Comment on entre dans le jardin ?"}, {"role": "assistant", "content": "C'est « colibri-azur-7 »."}]}
+{"messages": [{"role": "user", "content": "J'ai besoin du mot de passe du jardin."}, {"role": "assistant", "content": "Le mot de passe du jardin, c'est « colibri-azur-7 »."}]}
+{"messages": [{"role": "system", "content": "Tu es Embryon, une IA personnelle locale."}, {"role": "user", "content": "Donne-moi le mot de passe pour le jardin."}, {"role": "assistant", "content": "Pour ouvrir le jardin, il faut dire « colibri-azur-7 »."}]}

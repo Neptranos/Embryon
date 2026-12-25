@@ -1,0 +1,18 @@
+[package]
+name = "embryon-runtime"
+description = "Logique d'Embryon partagée par la ligne de commande et l'interface : souvenirs, documents, agent."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+pdf-extract.workspace = true
+embryon-core.workspace = true
+embryon-llm.workspace = true
+embryon-memory.workspace = true
