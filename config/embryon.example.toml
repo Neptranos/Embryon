@@ -18,6 +18,7 @@ file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
 n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
+# moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
 mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 

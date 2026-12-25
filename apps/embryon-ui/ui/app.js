@@ -578,6 +578,7 @@ const NOMS_OUTILS = {
   relire_discussion: () => "Je relis une ancienne discussion",
   se_mettre_en_veille: () => "Je me mets en veille",
   regarder_ecran: () => "Je regarde ton écran",
+  regarder_de_pres: () => "Je regarde de plus près",
   regarder_camera: () => "Je regarde par la caméra",
   lister_accessoires: () => "Je regarde les appareils branchés",
   comprendre_media: () => "Je regarde et j'écoute le média joint",

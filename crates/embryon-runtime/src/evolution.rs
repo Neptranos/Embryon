@@ -655,6 +655,7 @@ pub fn comparer_coeurs(
             &LoadOptions {
                 n_gpu_layers: cfg.core.n_gpu_layers,
                 moe_on_cpu: cfg.core.moe_on_cpu,
+                ..Default::default()
             },
         )?;
         let mut gen = Gen {
@@ -902,6 +903,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             &LoadOptions {
                 n_gpu_layers: ev.n_gpu_layers,
                 moe_on_cpu: false,
+                ..Default::default()
             },
         )
     };
@@ -1533,6 +1535,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                         &LoadOptions {
                             n_gpu_layers: cfg.core.n_gpu_layers,
                             moe_on_cpu: cfg.core.moe_on_cpu,
+                            ..Default::default()
                         },
                     )?;
                     let mut model = model;

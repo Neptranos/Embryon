@@ -16,8 +16,8 @@ use embryon_core::{Config, ModelSpec};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
 use embryon_llm::{
-    ChatSession, ContextePlein, Engine, ImageInput, LlamaLoraAdapter, LoadOptions, SessionOptions,
-    Vision,
+    couches_en_ram, poids_couches, ChatSession, ContextePlein, Engine, ImageInput,
+    LlamaLoraAdapter, LoadOptions, SessionOptions, Vision,
 };
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
@@ -396,6 +396,7 @@ fn charger_modele<'e>(
     engine: &'e Engine,
     chemin: &Path,
     spec: &ModelSpec,
+    couches_ram: u32,
 ) -> Result<embryon_llm::Model<'e>> {
     let mut essai = 0;
     loop {
@@ -405,6 +406,7 @@ fn charger_modele<'e>(
             &LoadOptions {
                 n_gpu_layers: spec.n_gpu_layers,
                 moe_on_cpu: spec.moe_on_cpu,
+                moe_couches_ram: couches_ram,
             },
         ) {
             Ok(m) => return Ok(m),
@@ -827,13 +829,22 @@ fn run(
     // Échanges auxquels le second niveau a répondu, à montrer au cœur ensuite.
     let mut deleguees: Vec<(String, String)> = Vec::new();
     let aiguilleur = Aiguilleur::default();
+    // Couches d'experts à laisser au moins en RAM au prochain chargement.
+    let mut couches_min = 0u32;
     loop {
-        let mut model = match charger_modele(&engine, &path, spec) {
+        // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches
+        // d'experts en RAM. Choisi de nouveau à chaque chargement.
+        let poids = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let couches_ram = spec
+            .moe_couches_ram
+            .unwrap_or_else(|| couches_en_ram(engine.gpu_free_memory(), poids).max(couches_min));
+        couches_min = 0;
+        let mut model = match charger_modele(&engine, &path, spec, couches_ram) {
             Ok(m) => m,
             // Le cœur ne se charge pas : mieux vaut répondre avec le petit modèle que se taire.
             Err(e) if spec.file != cfg.reflex.file => {
                 let secours = cfg.model_path(&cfg.reflex.file);
-                let m = charger_modele(&engine, &secours, &cfg.reflex).map_err(|_| e)?;
+                let m = charger_modele(&engine, &secours, &cfg.reflex, 0).map_err(|_| e)?;
                 emit(Event::Info {
                     message: format!(
                         "Je n'arrive pas à charger mon cœur ({}). Je te réponds avec mon petit \
@@ -902,10 +913,12 @@ fn run(
         }
         let mut travaux: Vec<crate::outils::TravailGpu> = Vec::new();
         let mut evoluer = false;
+        let mut replacer = false;
         let mut retained = Vec::new();
         {
             let mut expert_actif: Option<usize> = None;
             let mut carte_pleine = 0;
+            let mut carte_vide = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
             if disc.fil.vide() {
@@ -917,6 +930,10 @@ fn run(
                 if let Err(err) = session.restaurer(&e) {
                     tracing::warn!("conversation à relire : {err:#}");
                     session.reset();
+                    if !disc.fil.vide() {
+                        disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                        prechauffer(&mut session);
+                    }
                 }
             }
             if disc.fil.vide() {
@@ -984,12 +1001,33 @@ fn run(
                         // Un autre programme (navigateur, jeu) remplit la carte : lui laisser de
                         // la place plutôt que de ralentir tous les deux. Deux minutes de suite,
                         // pour ne pas réagir à un pic.
-                        let serree = spec.n_ctx == 0
-                            && spec.n_gpu_layers > 0
-                            && ctx_max > 8192
-                            && engine.gpu_free_memory().is_some_and(|l| l < 100 << 20);
+                        let libre = engine.gpu_free_memory();
+                        let serree = spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < 200 << 20);
                         carte_pleine = if serree { carte_pleine + 1 } else { 0 };
-                        if carte_pleine >= 2 {
+                        let auto = spec.moe_couches_ram.is_none()
+                            && !spec.moe_on_cpu
+                            && spec.file != cfg.reflex.file;
+                        // Ce programme est parti : reprendre toute la carte. Dix minutes de
+                        // suite, pour ne pas faire l'aller-retour.
+                        let large = auto
+                            && couches_ram > 0
+                            && libre.is_some_and(|l| {
+                                l > poids_couches(couches_ram, poids) + (700 << 20)
+                            });
+                        carte_vide = if large { carte_vide + 1 } else { 0 };
+                        if (auto && carte_pleine >= 2 && couches_ram < 8) || carte_vide >= 10 {
+                            if !large {
+                                couches_min = couches_ram + 3;
+                            }
+                            tracing::info!(
+                                "place sur la carte : {libre:?} octets libres, {couches_ram} \
+                                 couches en RAM ; je recharge le modèle"
+                            );
+                            replacer = true;
+                            etat = Some(session.sauver());
+                            break;
+                        }
+                        if carte_pleine >= 2 && spec.n_ctx == 0 && ctx_max > 8192 {
                             carte_pleine = 0;
                             if let Some(i) = expert_actif.take() {
                                 session.clear_lora(&mut experts[i].1)?;
@@ -1195,6 +1233,7 @@ fn run(
                                         &LoadOptions {
                                             n_gpu_layers: cfg.evolution.delegation_ngl,
                                             moe_on_cpu: false,
+                                            moe_couches_ram: 0,
                                         },
                                     )?;
                                     let mut a2 = Vec::new();
@@ -1624,6 +1663,12 @@ fn run(
             }
         }
 
+        if replacer {
+            drop(second.take());
+            drop(model);
+            n_ctx = None;
+            continue;
+        }
         if evoluer {
             // Jérémie a écrit pendant la veille : lui répondre d'abord, s'entraîner plus tard.
             if !signaux.debut_fond() {

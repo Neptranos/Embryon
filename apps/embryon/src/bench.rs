@@ -73,6 +73,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             &LoadOptions {
                 n_gpu_layers: if args.souvenirs_cpu { 0 } else { 999 },
                 moe_on_cpu: false,
+                ..Default::default()
             },
         )?)
     } else {
@@ -95,6 +96,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             &LoadOptions {
                 n_gpu_layers: spec.n_gpu_layers,
                 moe_on_cpu: spec.moe_on_cpu,
+                ..Default::default()
             },
         ) {
             Ok(m) => m,

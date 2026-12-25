@@ -492,6 +492,7 @@ fn main() {
                 pieces: pieces.clone(),
                 travaux: Vec::new(),
                 affichage: Default::default(),
+                vue: None,
                 voix_cfg: cfg_voix.clone(),
                 provenance: Default::default(),
             };

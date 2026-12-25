@@ -41,6 +41,8 @@ pub struct LoadOptions {
     pub n_gpu_layers: u32,
     /// Garder les experts MoE en RAM.
     pub moe_on_cpu: bool,
+    /// Sinon, nombre de premières couches dont les experts restent en RAM.
+    pub moe_couches_ram: u32,
 }
 
 impl Default for LoadOptions {
@@ -48,6 +50,7 @@ impl Default for LoadOptions {
         Self {
             n_gpu_layers: 999,
             moe_on_cpu: false,
+            moe_couches_ram: 0,
         }
     }
 }
@@ -231,8 +234,13 @@ impl Engine {
         let mut params = pin!(LlamaModelParams::default()
             .with_n_gpu_layers(opts.n_gpu_layers)
             .with_use_mmap(false));
+        // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
+        let motif = motif_couches(opts.moe_couches_ram);
         if opts.moe_on_cpu {
             params.as_mut().add_cpu_moe_override();
+        } else if let Some(m) = &motif {
+            tracing::info!("experts de {} couches en RAM", opts.moe_couches_ram);
+            params.as_mut().add_cpu_buft_override(m);
         }
         let model = LlamaModel::load_from_file(&self.backend, path, &params)
             .with_context(|| format!("chargement de {}", path.display()))?;
@@ -247,15 +255,53 @@ impl Engine {
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
 /// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
-/// égale. Il faut garder de la place pour le lecteur d'images (~1,2 Go) et ses calculs.
+/// égale (~1,15 Go en tout, lots de 288). Il reste alors 500 Mo pour le bureau ; le lecteur
+/// d'images va sur le processeur s'il n'a pas la place.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_850 * MO => 32_768,
-        Some(l) if l >= 1_650 * MO => 16_384,
+        Some(l) if l >= 1_700 * MO => 32_768,
+        Some(l) if l >= 1_450 * MO => 16_384,
         _ => 8_192,
     }
+}
+
+/// Experts d'une couche du cœur 26B, en part du fichier (~345 Mo sur 12,4 Go).
+const PART_COUCHE: f64 = 0.028;
+/// Au-delà, mieux vaut un autre modèle.
+const COUCHES_MAX: u32 = 12;
+
+/// Combien de couches dont les experts vont en RAM, selon la mémoire libre **avant** le
+/// chargement et la taille du fichier. Mesuré sur la RX 6900 XT (25/12, à 3 000 tokens) :
+/// aucune couche 66 tokens/s, une 43, deux 42, quatre 37. La première coûte le plus : on
+/// l'évite tant qu'un petit contexte tient, puis on prend de quoi être à l'aise.
+pub fn couches_en_ram(libre: Option<usize>, fichier: u64) -> u32 {
+    const MO: f64 = 1_048_576.0;
+    let Some(libre) = libre else { return 0 };
+    let reste = libre as f64 - fichier as f64;
+    if reste >= 1_150.0 * MO {
+        return 0;
+    }
+    let manque = 2_200.0 * MO - reste;
+    ((manque / (fichier as f64 * PART_COUCHE)).ceil() as u32).min(COUCHES_MAX)
+}
+
+/// Mémoire rendue par `couches` couches d'experts gardées en RAM (octets).
+pub fn poids_couches(couches: u32, fichier: u64) -> usize {
+    (couches as f64 * fichier as f64 * PART_COUCHE) as usize
+}
+
+fn motif_couches(n: u32) -> Option<std::ffi::CString> {
+    if n == 0 {
+        return None;
+    }
+    let v: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+    std::ffi::CString::new(format!(
+        r"blk\.({})\.ffn_(up|down|gate)_(ch|)exps",
+        v.join("|")
+    ))
+    .ok()
 }
 
 /// Un modèle chargé en mémoire.
@@ -470,13 +516,30 @@ impl<'e> Model<'e> {
 
 #[cfg(test)]
 mod tests {
-    use super::taille_auto;
+    use super::{couches_en_ram, motif_couches, taille_auto};
+
+    #[test]
+    fn experts_en_ram_seulement_s_il_le_faut() {
+        const MO: usize = 1 << 20;
+        let coeur = 12_400 * MO as u64;
+        // Bureau et fenêtre ouverts, sans navigateur : tout tient sur la carte.
+        assert_eq!(couches_en_ram(Some(14_170 * MO), coeur), 0);
+        // Avec un navigateur (~750 Mo) : quelques couches en RAM.
+        assert_eq!(couches_en_ram(Some(13_420 * MO), coeur), 4);
+        // Petit modèle, ou pas de carte : jamais.
+        assert_eq!(couches_en_ram(Some(8_000 * MO), 3_000 * MO as u64), 0);
+        assert_eq!(couches_en_ram(None, coeur), 0);
+        assert_eq!(
+            motif_couches(3).unwrap().to_str().unwrap(),
+            r"blk\.(0|1|2)\.ffn_(up|down|gate)_(ch|)exps"
+        );
+    }
 
     #[test]
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_700 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
     }
 }

@@ -303,6 +303,13 @@ impl NavHolder {
     }
 }
 
+/// Les nombres d'un cadre écrit par le modèle (« 10, 20, 300, 400 », crochets ou non).
+fn nombres(s: &str) -> Vec<f64> {
+    s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|x| x.parse().ok())
+        .collect()
+}
+
 /// Nom proposé par le site, ou fin de l'adresse ; sans rien qui sorte du dossier.
 fn nom_de_fichier(destination: &std::path::Path, url: &tauri::Url) -> String {
     let brut = destination
@@ -375,6 +382,8 @@ pub struct Outils {
     pub pieces: PiecesPartagees,
     /// Créations à lancer après la réponse, carte graphique libérée.
     pub travaux: Vec<TravailGpu>,
+    /// Dernière capture de cette réponse, en pleine finesse.
+    pub vue: Option<Vec<u8>>,
     /// Éléments posés dans la discussion.
     pub affichage: crate::affichage::Affichage,
     /// Provenance de ce que cette réponse a lu.
@@ -548,13 +557,36 @@ impl Outils {
         Ok(match call.name.as_str() {
             "regarder_ecran" => {
                 let _u = self.capteur(Capteur::Ecran, "regarder ton écran")?;
-                let jpeg =
-                    embryon_perception::ecran::capturer(None, p.taille_max_image, p.qualite_jpeg)?;
+                // Gardée en pleine finesse, pour regarder_de_pres.
+                let fine = embryon_perception::ecran::capturer(None, 8192, 90)?;
+                let jpeg = embryon_perception::reduire(&fine, p.taille_max_image, p.qualite_jpeg)?;
+                self.vue = Some(fine);
                 ToolOutput::ok(
                     "capture de l'écran",
                     json!({"statut": "capture de l'écran jointe"}),
                 )
                 .with_image(jpeg)
+            }
+            "regarder_de_pres" => {
+                let c = nombres(call.str("cadre").unwrap_or_default());
+                let cadre: [f64; 4] = c
+                    .try_into()
+                    .map_err(|_| anyhow!("cadre attendu : « y1, x1, y2, x2 », de 0 à 1000"))?;
+                let source = self
+                    .vue
+                    .clone()
+                    .or_else(|| self.pieces.lock().unwrap().image.clone())
+                    .ok_or_else(|| {
+                        anyhow!("aucune image à regarder : commence par regarder_ecran")
+                    })?;
+                let jpeg = embryon_perception::detailler(
+                    &source,
+                    cadre,
+                    p.taille_max_image,
+                    p.qualite_jpeg.max(85),
+                )?;
+                ToolOutput::ok("regarde de plus près", json!({"statut": "détail joint"}))
+                    .with_image(jpeg)
             }
             "afficher" => {
                 let texte = |v: &serde_json::Value| match v {
@@ -620,15 +652,7 @@ impl Outils {
                 }
             }
             "montrer" => {
-                let cadre: Vec<f64> = call
-                    .args
-                    .get("cadre")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .split(|c: char| !(c.is_ascii_digit() || c == '.'))
-                    .filter(|x| !x.is_empty())
-                    .filter_map(|x| x.parse().ok())
-                    .collect();
+                let cadre = nombres(call.str("cadre").unwrap_or_default());
                 let libelle = call
                     .args
                     .get("libelle")
@@ -1070,6 +1094,13 @@ impl ToolBox for Outils {
                 vec![],
             ),
             ToolSpec::new(
+                "regarder_de_pres",
+                "Agrandit une partie de la dernière image vue (écran, photo, image jointe). Tu \
+                 vois d'abord les images en réduction : sers-t'en pour lire un petit texte ou \
+                 vérifier un détail au lieu de deviner.",
+                vec![p_str("cadre", "Cadre box_2d : \"y1, x1, y2, x2\" (0 à 1000)")],
+            ),
+            ToolSpec::new(
                 "montrer",
                 "Montre une chose sur l'écran de Jérémie avec ta lumière (ton avatar) : elle va \
                  à côté et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
@@ -1320,6 +1351,7 @@ impl ToolBox for Outils {
 
     fn debut_reponse(&mut self) {
         self.provenance = Provenance::default();
+        self.vue = None;
     }
 
     fn contenu_externe(&self) -> bool {

@@ -33,6 +33,9 @@ pub struct ModelSpec {
     /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
     /// (utile si le modèle ne tient pas entièrement sur la carte).
     pub moe_on_cpu: bool,
+    /// Nombre de couches dont les experts restent en RAM ; absent : choisi selon la place
+    /// libre sur la carte (un navigateur ouvert, par exemple).
+    pub moe_couches_ram: Option<u32>,
     /// Projecteur d'images (`mmproj`) : permet au modèle de lire des images.
     pub mmproj: Option<PathBuf>,
 }
@@ -45,6 +48,7 @@ impl Default for ModelSpec {
             n_ctx: 0,
             reflexion: 2048,
             moe_on_cpu: false,
+            moe_couches_ram: None,
             mmproj: None,
         }
     }
