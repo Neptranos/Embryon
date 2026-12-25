@@ -58,7 +58,11 @@ fn references(nom: &str, familles: &[Famille]) {
             if e.solution.is_empty() {
                 continue;
             }
-            let bloc = if f == Famille::ExercismRust { "rust" } else { "python" };
+            let bloc = if f == Famille::ExercismRust {
+                "rust"
+            } else {
+                "python"
+            };
             let t = std::time::Instant::now();
             let a = juge
                 .juger(&e, &format!("```{bloc}\n{}\n```", e.solution))
@@ -104,14 +108,19 @@ fn references_rust() {
 
 #[test]
 fn concours_en_rust() {
-    let Some((juge, d)) = juge("concours-rust") else { return };
+    let Some((juge, d)) = juge("concours-rust") else {
+        return;
+    };
     let e = Epreuve {
         id: "somme".into(),
         famille: Famille::Concours,
         niveau: 0,
         consigne: String::new(),
         correction: banque::Correction::EntreeSortie {
-            tests: vec![("1 2\n".into(), "3".into()), ("5 7\n".into(), "12\n".into())],
+            tests: vec![
+                ("1 2\n".into(), "3".into()),
+                ("5 7\n".into(), "12\n".into()),
+            ],
             rust: true,
         },
         solution: String::new(),
@@ -121,7 +130,10 @@ fn concours_en_rust() {
         let p = |corps: &str| {
             format!("```rust\nuse std::io::Read;\nfn main() {{ let mut s = String::new(); std::io::stdin().read_to_string(&mut s).unwrap(); let v: Vec<i64> = s.split_whitespace().map(|x| x.parse().unwrap()).collect(); {corps} }}\n```")
         };
-        assert!(juge.juger(&e, &p("println!(\"{}\", v[0] + v[1]);")).unwrap().juste());
+        assert!(juge
+            .juger(&e, &p("println!(\"{}\", v[0] + v[1]);"))
+            .unwrap()
+            .juste());
         assert!(!juge.juger(&e, &p("println!(\"3\");")).unwrap().juste());
         assert!(!juge.juger(&e, "```rust\nfn main() {").unwrap().juste());
     }
@@ -144,7 +156,11 @@ impl Modele for Eleve {
         assert_ne!(Some(self.n), self.panne, "panne simulée");
         let r = self.reponses.iter().find(|(c, _)| c == consigne).unwrap();
         Ok(Reponse {
-            texte: if self.n % 2 == 0 { r.1.clone() } else { "?".into() },
+            texte: if self.n % 2 == 0 {
+                r.1.clone()
+            } else {
+                "?".into()
+            },
             jetons: 10,
             duree: 0.1,
         })
@@ -153,7 +169,9 @@ impl Modele for Eleve {
 
 #[test]
 fn examen_repris_apres_une_panne() {
-    let Some((juge, d)) = juge("examen") else { return };
+    let Some((juge, d)) = juge("examen") else {
+        return;
+    };
     let c = Composition {
         par_famille: 6,
         graine: 1,
@@ -168,7 +186,9 @@ fn examen_repris_apres_une_panne() {
         reponses: ep
             .iter()
             .map(|e| {
-                let banque::Correction::Bbeh(r) = &e.correction else { panic!() };
+                let banque::Correction::Bbeh(r) = &e.correction else {
+                    panic!()
+                };
                 (e.consigne.clone(), format!("The answer is: {r}"))
             })
             .collect(),
@@ -177,16 +197,44 @@ fn examen_repris_apres_une_panne() {
     };
     let f = d.join("examen_1.jsonl");
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        examen::passer(&mut eleve(Some(4)), &juge, &donnees(), &ep, &c, &f, &mut |_, _, _, _| {})
+        examen::passer(
+            &mut eleve(Some(4)),
+            &juge,
+            &donnees(),
+            &ep,
+            &c,
+            &f,
+            &mut |_, _, _, _| {},
+        )
     }));
     assert!(r.is_err());
     assert_eq!(Examen::lire(&f).unwrap().resultats.len(), 3);
     // Ligne coupée en deux par la panne.
     use std::io::Write;
-    std::fs::OpenOptions::new().append(true).open(&f).unwrap().write_all(b"{\"id\":\"bb").unwrap();
-    let e = examen::passer(&mut eleve(None), &juge, &donnees(), &ep, &c, &f, &mut |_, _, _, _| {}).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&f)
+        .unwrap()
+        .write_all(b"{\"id\":\"bb")
+        .unwrap();
+    let e = examen::passer(
+        &mut eleve(None),
+        &juge,
+        &donnees(),
+        &ep,
+        &c,
+        &f,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
     assert_eq!(e.resultats.len(), 6);
-    assert_eq!(e.resultats.iter().filter(|r| r.reussi == Some(true)).count(), 2);
+    assert_eq!(
+        e.resultats
+            .iter()
+            .filter(|r| r.reussi == Some(true))
+            .count(),
+        2
+    );
     let t = rapport::rediger(&e, &absences);
     assert!(t.contains("2 / 6") && t.contains("Non mesuré"), "{t}");
     assert!(rapport::comparer(&e, &e).contains("pas de différence établie"));
@@ -196,8 +244,12 @@ fn examen_repris_apres_une_panne() {
 /// reasoning-gym dans le bac à sable (lancé si `EMBRYON_ROUES` désigne ses archives).
 #[test]
 fn enigmes_neuves() {
-    let Some(roues) = std::env::var_os("EMBRYON_ROUES") else { return };
-    let Some((juge, d)) = juge("neufs") else { return };
+    let Some(roues) = std::env::var_os("EMBRYON_ROUES") else {
+        return;
+    };
+    let Some((juge, d)) = juge("neufs") else {
+        return;
+    };
     std::fs::create_dir_all(d.join("roues")).unwrap();
     for f in std::fs::read_dir(roues).unwrap() {
         let f = f.unwrap().path();
@@ -213,7 +265,10 @@ fn enigmes_neuves() {
     let ok = notes.values().filter(|x| **x).count();
     let vides: Vec<_> = v.iter().map(|e| (e, "je ne sais pas".to_owned())).collect();
     let faux = neufs::noter(juge.python(), &d, &vides).unwrap();
-    eprintln!("{ok} bonnes réponses reconnues, deux notations en {:.0} s", t.elapsed().as_secs_f64());
+    eprintln!(
+        "{ok} bonnes réponses reconnues, deux notations en {:.0} s",
+        t.elapsed().as_secs_f64()
+    );
     assert!(ok * 100 >= v.len() * 95, "{notes:?}");
     assert_eq!(faux.values().filter(|x| **x).count(), 0, "{faux:?}");
     std::fs::remove_dir_all(&d).ok();
@@ -223,7 +278,9 @@ fn enigmes_neuves() {
 /// disque sans limite) sont affichés, sans faire échouer l'essai.
 #[test]
 fn pieges_du_juge() {
-    let Some((juge, d)) = juge("pieges") else { return };
+    let Some((juge, d)) = juge("pieges") else {
+        return;
+    };
     let enfant = |dir: &Path| {
         let mut c = Command::new(std::env::current_exe()?);
         c.args(["processus_sacrifie", "--exact", "--ignored", "--nocapture"])

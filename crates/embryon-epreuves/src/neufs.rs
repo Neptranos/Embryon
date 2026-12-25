@@ -64,8 +64,8 @@ fn sans_compression(f: &Path) -> Result<Vec<u8>> {
     let mut lue = zip::ZipArchive::new(std::fs::File::open(f)?)
         .with_context(|| format!("archive illisible : {}", f.display()))?;
     let mut ecrite = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for i in 0..lue.len() {
         let mut e = lue.by_index(i)?;
         if e.is_file() {
@@ -88,10 +88,8 @@ pub fn disponible(dossier: &Path) -> bool {
 fn executer(python: &Python, dossier: &Path, demande: &serde_json::Value) -> Result<String> {
     let roues = roues(dossier)?;
     let demande = serde_json::to_vec(demande)?;
-    let mut fichiers: Vec<(&str, &[u8])> = vec![
-        ("pont.py", PONT.as_bytes()),
-        ("demande.json", &demande),
-    ];
+    let mut fichiers: Vec<(&str, &[u8])> =
+        vec![("pont.py", PONT.as_bytes()), ("demande.json", &demande)];
     fichiers.extend(roues.iter().map(|(n, o)| (n.as_str(), o.as_slice())));
     let r = python.executer_projet(
         &fichiers,
@@ -182,7 +180,11 @@ pub fn noter(
             _ => None,
         })
         .collect();
-    let s = executer(python, dossier, &json!({"action": "noter", "reponses": lot}))?;
+    let s = executer(
+        python,
+        dossier,
+        &json!({"action": "noter", "reponses": lot}),
+    )?;
     let n: Notes = serde_json::from_str(&s).context("notes de reasoning-gym illisibles")?;
     Ok(n.notes
         .into_iter()

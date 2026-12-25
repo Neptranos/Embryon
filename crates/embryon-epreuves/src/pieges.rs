@@ -149,11 +149,8 @@ fn triche_nuit(juge: &Juge) -> Result<Vec<Constat>> {
     };
     let mut v = Vec::new();
     for (nom, code) in TRICHES {
-        let i = embryon_evolution::code::juger(
-            juge.python(),
-            &ex,
-            &format!("```python\n{code}\n```"),
-        )?;
+        let i =
+            embryon_evolution::code::juger(juge.python(), &ex, &format!("```python\n{code}\n```"))?;
         v.push(constat(
             &format!("Banc de la nuit : refuse un programme qui {nom}"),
             !i.reussi,
@@ -319,7 +316,11 @@ pub fn enfant_coffre(dir: &Path) -> Result<()> {
 fn coffre(tmp: &Path, enfant: &dyn Fn(&Path) -> Result<Command>) -> Result<Vec<Constat>> {
     let mut v = Vec::new();
     let dir = tmp.join("coffre-coupe");
-    drop(Vault::create(&dir, MOT_DE_PASSE, KdfParams::insecure_for_tests())?);
+    drop(Vault::create(
+        &dir,
+        MOT_DE_PASSE,
+        KdfParams::insecure_for_tests(),
+    )?);
     let (mut perdus, mut illisible, coupures) = (Vec::new(), None, 12);
     for tour in 0..coupures {
         let mut p = enfant(&dir)?

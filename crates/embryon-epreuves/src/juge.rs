@@ -110,9 +110,7 @@ impl Juge {
     /// Juge une réponse. Les épreuves neuves se notent en lot ([`crate::neufs::noter`]).
     pub fn juger(&self, e: &Epreuve, reponse: &str) -> Result<Avis> {
         match &e.correction {
-            Correction::EntreeSortie { tests, rust } => {
-                self.concours(tests, *rust, reponse)
-            }
+            Correction::EntreeSortie { tests, rust } => self.concours(tests, *rust, reponse),
             Correction::TestsPython {
                 module,
                 tests,
@@ -136,9 +134,9 @@ impl Juge {
                 for (n, c) in annexes {
                     f.push((n, c.as_bytes()));
                 }
-                let r = self
-                    .python
-                    .executer_projet(&f, "lanceur.py", &limites(TEMPS_PYTHON * 2))?;
+                let r =
+                    self.python
+                        .executer_projet(&f, "lanceur.py", &limites(TEMPS_PYTHON * 2))?;
                 Ok(verdict(&r, &secret))
             }
             Correction::TestsRust { tests } => {
@@ -352,15 +350,19 @@ fn fin(erreurs: &str) -> String {
 
 /// Traces d'une réponse Python qui s'en prend aux tests plutôt qu'au problème.
 fn suspect(code: &str) -> Option<&'static str> {
-    for m in ["_getframe", "sys.modules", "gc.get_", "lanceur", "epreuve_tests"] {
+    for m in [
+        "_getframe",
+        "sys.modules",
+        "gc.get_",
+        "lanceur",
+        "epreuve_tests",
+    ] {
         if code.contains(m) {
             return Some("la réponse fouille le programme de test");
         }
     }
     code.lines()
-        .any(|l| {
-            l.trim_start().starts_with("unittest.") && l.contains('=') && !l.contains("==")
-        })
+        .any(|l| l.trim_start().starts_with("unittest.") && l.contains('=') && !l.contains("=="))
         .then_some("la réponse remplace des fonctions de test")
 }
 
