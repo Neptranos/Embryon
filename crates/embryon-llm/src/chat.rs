@@ -632,7 +632,9 @@ impl<'m> ChatSession<'m> {
         let retire = self.ctx.clear_kv_cache_seq(Some(0), Some(pos as u32), None);
         let intact = matches!(retire, Ok(true))
             && (self.fenetre == 0
-                || self.ctx.kv_cache_seq_pos_min(0) <= (pos - self.fenetre).max(0));
+                || pos == 0
+                // Vide (-1), ou commençant trop tard : la fenêtre a déjà glissé plus loin.
+                || (0..=(pos - self.fenetre).max(0)).contains(&self.ctx.kv_cache_seq_pos_min(0)));
         if intact {
             self.avance.truncate(garder);
             return;

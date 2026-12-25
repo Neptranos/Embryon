@@ -64,5 +64,12 @@ fn lire_d_avance_ne_change_pas_la_reponse() {
                 "cas {i}"
             );
         }
+        // Il efface presque tout : la réponse dépend alors surtout de ce qui précédait.
+        let court = &long[..30];
+        assert_eq!(
+            poser(&mut s, &passe, &[&long, &long[..25]], court),
+            poser(&mut s, &passe, &[], court),
+            "message raccourci"
+        );
     }
 }
