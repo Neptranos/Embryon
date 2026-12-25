@@ -365,6 +365,13 @@ impl Outils {
                     None => ToolOutput::erreur("ton avatar n'est pas disponible"),
                 }
             }
+            "deplacer_avatar" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.deplacer(&call.args) {
+                    Ok(r) => ToolOutput::ok("avatar déplacé", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
             "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.changer_apparence(&call.args) {
                     Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
@@ -785,6 +792,17 @@ impl ToolBox for Outils {
                 ],
             ),
             ToolSpec::new(
+                "deplacer_avatar",
+                "Déplace ta lumière (ton avatar) sur l'écran de Jérémie, en temps réel : va à un \
+                 endroit et restes-y, reviens à ta place habituelle, cache-toi ou réapparais. \
+                 Tu restes toujours dans l'écran.",
+                vec![
+                    ToolParam::optional("action", ParamType::String, "aller (défaut si un endroit est donné), revenir, cacher ou afficher"),
+                    ToolParam::optional("endroit", ParamType::String, "« en haut à gauche », « au milieu », « en bas à droite », « près de la souris », ou « x, y » de 0 à 1000"),
+                    ToolParam::optional("rester_min", ParamType::Number, "Combien de minutes y rester (30 par défaut, 0 = jusqu'à nouvel ordre, 8 h au plus)"),
+                ],
+            ),
+            ToolSpec::new(
                 "changer_apparence",
                 "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
                  ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
@@ -1011,9 +1029,13 @@ impl ToolBox for Outils {
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
                bienveillant.\n\
-               Avatar : sur son bureau, tu es une boule de lumière qui flotte. Pour lui montrer \
-               quelque chose à l'écran (« où est… ? »), utilise l'outil montrer. Ton avatar ne \
-               lance aucun programme et ne clique jamais. Ta lumière t'appartient : quand ton \
+               Avatar : sur son bureau, tu es une boule de lumière qui flotte, et c'est toi qui \
+               la diriges, en temps réel : tu peux la déplacer où il veut (ou où tu veux), \
+               la faire revenir, la cacher ou la réafficher (deplacer_avatar), montrer une chose \
+               à l'écran en l'éclairant (après avoir regardé l'écran), et changer ta lumière. \
+               Quand il te demande quelque chose sur ta lumière, fais-le au lieu de dire que tu \
+               ne peux pas. Elle ne lance aucun programme et ne clique jamais. Ne cite jamais \
+               le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
                humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
                émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
                pas à chaque message."

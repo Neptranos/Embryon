@@ -118,6 +118,59 @@ pub struct Sortie {
     pub bulle: Option<String>,
 }
 
+/// Endroit de l'écran où Embryon décide d'aller (à sa demande ou à celle de Jérémie).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    /// Fractions de la zone de travail : (0, 0) = en haut à gauche, (1, 1) = en bas à droite.
+    Fraction(f32, f32),
+    /// À côté du curseur.
+    Curseur,
+}
+
+impl Place {
+    /// Lit « en haut à gauche », « au milieu », « en bas », « près de la souris »,
+    /// ou une position « x, y » sur une grille de 0 à 1000.
+    pub fn lire(texte: &str) -> Option<Place> {
+        let t = texte.to_lowercase();
+        let nombres: Vec<f32> = t
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if nombres.len() == 2 {
+            return Some(Place::Fraction(
+                (nombres[0] / 1000.0).clamp(0.0, 1.0),
+                (nombres[1] / 1000.0).clamp(0.0, 1.0),
+            ));
+        }
+        if t.contains("curseur") || t.contains("souris") {
+            return Some(Place::Curseur);
+        }
+        let haut = t.contains("haut");
+        let bas = t.contains("bas");
+        let gauche = t.contains("gauche");
+        let droite = t.contains("droit");
+        let centre = t.contains("centre") || t.contains("milieu");
+        if !(haut || bas || gauche || droite || centre) {
+            return None;
+        }
+        let x = if gauche {
+            0.0
+        } else if droite {
+            1.0
+        } else {
+            0.5
+        };
+        let y = if haut {
+            0.0
+        } else if bas {
+            1.0
+        } else {
+            0.5
+        };
+        Some(Place::Fraction(x, y))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum But {
     Coin,
@@ -146,6 +199,7 @@ pub struct Cerveau {
     lum: [f32; 13],
     humeur: Humeur,
     choix: Option<(Apparence, f64)>,
+    placement: Option<(Place, f64)>,
 }
 
 /// Durée pendant laquelle elle reste là où Jérémie l'a posée.
@@ -178,6 +232,7 @@ impl Cerveau {
             ],
             humeur: Humeur::default(),
             choix: None,
+            placement: None,
         }
     }
 
@@ -270,6 +325,24 @@ impl Cerveau {
         };
     }
 
+    /// Va à un endroit de l'écran et y reste `duree_s` secondes (sans flâner).
+    pub fn placer(&mut self, place: Place, t: f64, duree_s: f64) {
+        self.placement = Some((place, t + duree_s));
+        self.posee = None;
+        self.but = But::Coin;
+    }
+
+    /// Revient à son comportement libre (coin de repos, flâneries).
+    pub fn liberer(&mut self) {
+        self.placement = None;
+        self.posee = None;
+    }
+
+    /// Endroit choisi en cours.
+    pub fn placement(&self) -> Option<Place> {
+        self.placement.map(|(p, _)| p)
+    }
+
     /// Apparence choisie en cours, s'il y en a une.
     pub fn apparence_choisie(&self) -> Option<&Apparence> {
         self.choix.as_ref().map(|(a, _)| a)
@@ -286,12 +359,32 @@ impl Cerveau {
     }
 
     fn coin_repos(&self, e: &Entrees) -> Vec2 {
+        let m = self.demi_fenetre(e.echelle) + 12.0 * e.echelle;
+        if let Some((place, fin)) = self.placement {
+            if e.t < fin {
+                return match place {
+                    Place::Fraction(fx, fy) => {
+                        let zone = Rect::new(
+                            e.ecran.x + m,
+                            e.ecran.y + m,
+                            (e.ecran.l - 2.0 * m).max(0.0),
+                            (e.ecran.h - 2.0 * m).max(0.0),
+                        );
+                        Vec2::new(zone.x + fx * zone.l, zone.y + fy * zone.h)
+                    }
+                    Place::Curseur => {
+                        let c = e.curseur.unwrap_or(e.ecran.centre());
+                        let r = self.rayon(e.echelle) * 3.0;
+                        e.ecran.borner(c + Vec2::new(r, -r), m)
+                    }
+                };
+            }
+        }
         if let Some((p, fin)) = self.posee {
             if e.t < fin {
                 return e.ecran.borner(p, self.demi_fenetre(e.echelle));
             }
         }
-        let m = self.demi_fenetre(e.echelle) + 12.0 * e.echelle;
         let (gauche, haut) = match self.coin.as_str() {
             "bas-gauche" => (true, false),
             "haut-droite" => (false, true),
@@ -344,7 +437,8 @@ impl Cerveau {
     }
 
     fn choisir_but(&mut self, e: &Entrees) {
-        let flanerie = e.inactif_s >= ACTIF_S && e.inactif_s < SOMME_S;
+        let placee = self.placement.is_some_and(|(_, fin)| e.t < fin);
+        let flanerie = !placee && e.inactif_s >= ACTIF_S && e.inactif_s < SOMME_S;
         if !flanerie {
             self.but = But::Coin;
             self.but_fin = e.t;
@@ -385,6 +479,9 @@ impl Cerveau {
             .is_some_and(|(_, fin)| e.t >= *fin)
         {
             self.regard_vers = None;
+        }
+        if self.placement.is_some_and(|(_, fin)| e.t >= fin) {
+            self.placement = None;
         }
         if self.choix.as_ref().is_some_and(|(_, fin)| e.t >= *fin) {
             self.choix = None;
@@ -826,6 +923,43 @@ mod tests {
         assert!(c.apparence_choisie().is_none());
         assert_eq!(s.nombre_rayons, auto.nombre_rayons);
         assert_eq!(s.couleur, auto.couleur);
+    }
+
+    #[test]
+    fn va_ou_on_lui_demande_et_y_reste() {
+        assert_eq!(
+            Place::lire("en haut à gauche"),
+            Some(Place::Fraction(0.0, 0.0))
+        );
+        assert_eq!(
+            Place::lire("au milieu de l'écran"),
+            Some(Place::Fraction(0.5, 0.5))
+        );
+        assert_eq!(Place::lire("en bas"), Some(Place::Fraction(0.5, 1.0)));
+        assert_eq!(Place::lire("250, 750"), Some(Place::Fraction(0.25, 0.75)));
+        assert_eq!(Place::lire("près de la souris"), Some(Place::Curseur));
+        assert_eq!(Place::lire("ailleurs"), None);
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        e.inactif_s = 60.0; // il ne fait rien : d'habitude elle flânerait
+        c.pas(&e);
+        c.placer(Place::Fraction(0.0, 0.0), 0.0, 120.0);
+        avancer(&mut c, &mut e, 100.0, |s| {
+            if s.centre.distance(Vec2::new(122.0, 122.0)) < 2.0 {
+                // une fois arrivée, elle ne repart pas
+            }
+        });
+        let s = avancer(&mut c, &mut e, 10.0, |s| {
+            assert!(
+                s.centre.distance(Vec2::new(122.0, 122.0)) < 2.0,
+                "{:?}",
+                s.centre
+            );
+        });
+        assert!(s.centre.x < 200.0);
+        // Libérée, elle reprend sa vie.
+        c.liberer();
+        assert!(c.placement().is_none());
     }
 
     #[test]

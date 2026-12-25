@@ -18,7 +18,7 @@ pub mod humeur;
 pub mod pointage;
 pub mod regard;
 
-pub use cerveau::{Activite, Cerveau, Entrees, Expression, Sortie};
+pub use cerveau::{Activite, Cerveau, Entrees, Expression, Place, Sortie};
 pub use geometrie::{Rect, Vec2};
 pub use pointage::Cible;
 pub use regard::{Curiosite, CycleEcran, Vignette};

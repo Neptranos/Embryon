@@ -136,12 +136,10 @@ pub fn lire_couleur(texte: &str) -> Option<[u8; 3]> {
     } else if let Ok(deg) = t.parse::<f32>() {
         (deg, 1.0, 0.74)
     } else {
-        let (_, h, s) = NOMS
-            .iter()
-            .find(|(n, _, _)| {
-                t.split(|c: char| !c.is_alphanumeric() && c != 'é')
-                    .any(|m| m == *n)
-            })?;
+        let (_, h, s) = NOMS.iter().find(|(n, _, _)| {
+            t.split(|c: char| !c.is_alphanumeric() && c != 'é')
+                .any(|m| m == *n)
+        })?;
         (*h, *s, 0.74)
     };
     if t.contains("pâle") || t.contains("doux") || t.contains("douce") {

@@ -33,6 +33,11 @@ use embryon_runtime::agent::{AgentHandle, Event, Request};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl};
 
+/// Réponse quand la lumière est rangée.
+const RANGEE: &str = "ta lumière est rangée en ce moment : \
+     dis-le-lui simplement et propose de la réafficher ; s'il est d'accord, réaffiche-la \
+     (action afficher) puis fais ce qu'il a demandé";
+
 /// Une remarque de l'avatar reste connue du modèle pendant ce temps.
 const REMARQUE_S: f64 = 300.0;
 /// Après un message de Jérémie, pas de coup d'œil pendant ce temps.
@@ -255,20 +260,34 @@ impl Avatar {
 
     /// Jérémie envoie un message : elle se tourne vers lui. Renvoie la note à joindre
     /// au message si elle vient de lui dire quelque chose d'elle-même.
+    /// Elle sait aussi où en est sa lumière (rangée, placée quelque part).
     pub fn message_envoye(&self) -> Option<String> {
         let t = self.t();
+        let visible = self.visible();
         let mut e = self.etat.lock().unwrap();
         e.dernier_message = t;
         e.activite = Activite::Reflechit;
         e.activite_fin = Some(t + 30.0);
         e.cycle.reveiller(t);
-        let r = e.remarque.take()?;
-        (t - r.1 < REMARQUE_S).then(|| {
-            format!(
-                "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)",
-                r.0
-            )
-        })
+        let mut notes = Vec::new();
+        if !visible {
+            notes.push(
+                "(Ta lumière est rangée en ce moment : elle n'est pas sur son écran. \
+                 Si sa demande la concerne, propose de la réafficher.)"
+                    .to_string(),
+            );
+        } else if e.cerveau.placement().is_some() {
+            notes.push("(Ta lumière reste à l'endroit où tu l'as placée.)".to_string());
+        }
+        if let Some(r) = e.remarque.take() {
+            if t - r.1 < REMARQUE_S {
+                notes.push(format!(
+                    "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)",
+                    r.0
+                ));
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 
     /// Outil « montrer » : éclaire une zone vue dans la dernière capture de l'écran.
@@ -276,7 +295,7 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         if !e.visible {
-            anyhow::bail!("ton avatar est caché : Jérémie l'a rangé");
+            anyhow::bail!(RANGEE);
         }
         let zone = pointage::depuis_box_2d(cadre, e.ecran).ok_or_else(|| {
             anyhow::anyhow!("cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000")
@@ -322,6 +341,79 @@ impl Avatar {
             r.push_str(&notes.join(", "));
         }
         Ok(r)
+    }
+
+    /// Outil « deplacer_avatar » : aller quelque part, y rester, revenir, se cacher,
+    /// réapparaître. Toujours dans les limites de l'écran ; rien n'est lancé.
+    pub fn deplacer(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let texte = |k: &str| {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        };
+        let endroit = texte("endroit");
+        let mut action = texte("action");
+        if action.is_empty() {
+            action = if endroit.is_empty() {
+                "revenir".into()
+            } else {
+                "aller".into()
+            };
+        }
+        let visible = self.visible();
+        match action.as_str() {
+            "cacher" | "ranger" => {
+                self.afficher(false);
+                Ok("ta lumière est rangée : elle n'est plus sur l'écran".into())
+            }
+            "afficher" | "montrer" => {
+                self.afficher(true);
+                Ok("ta lumière est de nouveau sur l'écran".into())
+            }
+            "revenir" | "liberer" | "libre" => {
+                if !visible {
+                    return Err(RANGEE.into());
+                }
+                self.etat.lock().unwrap().cerveau.liberer();
+                Ok("tu reprends ta place habituelle et tes flâneries".into())
+            }
+            "aller" => {
+                if !visible {
+                    return Err(RANGEE.into());
+                }
+                let place = embryon_avatar::Place::lire(&endroit).ok_or_else(|| {
+                    format!(
+                        "endroit « {endroit} » non compris : dis par exemple « en haut à gauche », \
+                         « au milieu », « en bas à droite », « près de la souris », ou « x, y » \
+                         sur une grille de 0 à 1000"
+                    )
+                })?;
+                let minutes = args
+                    .get("rester_min")
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+                    .map(|m| if m <= 0.0 { 480.0 } else { m })
+                    .unwrap_or(30.0)
+                    .clamp(1.0, 480.0);
+                let t = self.t();
+                self.etat
+                    .lock()
+                    .unwrap()
+                    .cerveau
+                    .placer(place, t, minutes * 60.0);
+                self.journal(format!("déplacée : {endroit} pour {minutes:.0} min"));
+                Ok(format!(
+                    "tu y vas et tu y restes {minutes:.0} min (puis tu reprends ta place habituelle)"
+                ))
+            }
+            autre => Err(format!(
+                "action « {autre} » inconnue : aller, revenir, cacher ou afficher"
+            )),
+        }
     }
 
     // ------------------------------------------------------------ gestes
