@@ -397,6 +397,16 @@ struct Discussion {
     groupes: BTreeSet<&'static str>,
 }
 
+/// Copie du coffre, si la dernière date de plus de 20 h. Un échec n'empêche pas de discuter.
+fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
+    if let Err(e) = memory.sauvegarder_si_due(&cfg.vault_dir()) {
+        tracing::warn!("sauvegarde du coffre : {e:#}");
+        emit(Event::Info {
+            message: format!("Je n'ai pas pu sauvegarder mon coffre : {e:#}"),
+        });
+    }
+}
+
 /// Lit l'invite d'avance ; en cas d'échec, elle sera lue avec le prochain message.
 fn prechauffer(session: &mut ChatSession<'_>) {
     if let Err(e) = session.prechauffer() {
@@ -679,6 +689,7 @@ fn run(
         });
         return Ok(());
     };
+    sauvegarder(cfg, &memory, emit);
     // La date va avec chaque message : elle reste juste si la fenêtre reste ouverte des jours.
     let charte = memory
         .meta("charte")?
@@ -791,7 +802,7 @@ fn run(
         let mut experts: Vec<(String, LlamaLoraAdapter)> = Vec::new();
         for e in registre.actifs(&nom_modele) {
             if let Some(v) = e.courante() {
-                match model.load_lora(&v.adaptateur) {
+                match crate::scelles::charger_lora(&mut model, Some(&memory), &v.adaptateur) {
                     Ok(a) => experts.push((e.id.clone(), a)),
                     Err(err) => tracing::warn!("expert {} ignoré : {err:#}", e.id),
                 }
@@ -842,6 +853,8 @@ fn run(
                             continue;
                         }
                         let calme = derniere_activite.elapsed();
+                        // Un échec a déjà été annoncé à l'ouverture : pas de rappel chaque minute.
+                        sauvegarder(cfg, &memory, &|_| {});
                         // Contexte bientôt plein : résumer maintenant, pas quand il attendra.
                         if session.ctx_used() > session.n_ctx() * 7 / 10 {
                             disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
@@ -1019,7 +1032,14 @@ fn run(
                                     let mut a2 = Vec::new();
                                     for e in &delegables {
                                         if let Some(v) = e.courante() {
-                                            a2.push((e.id.clone(), m2.load_lora(&v.adaptateur)?));
+                                            a2.push((
+                                                e.id.clone(),
+                                                crate::scelles::charger_lora(
+                                                    &mut m2,
+                                                    Some(&memory),
+                                                    &v.adaptateur,
+                                                )?,
+                                            ));
                                         }
                                     }
                                     second = Some((m2, a2));
