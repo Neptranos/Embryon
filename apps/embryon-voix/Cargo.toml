@@ -1,0 +1,26 @@
+[package]
+name = "embryon-voix"
+description = "Embryon — voix (phase 3) : réveil, conversation vocale, empreinte vocale."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Vulkan pour le cœur (comme « embryon ») ; la voix, elle, tourne sur le processeur.
+default = ["vulkan"]
+vulkan = ["embryon-llm/vulkan"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+embryon-core.workspace = true
+embryon-llm.workspace = true
+embryon-memory.workspace = true
+embryon-runtime.workspace = true
+embryon-voice = { workspace = true, features = ["moteurs", "audio"] }
+rpassword.workspace = true
+ctrlc = "3.5"
