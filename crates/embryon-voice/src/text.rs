@@ -316,6 +316,51 @@ impl SentenceSplitter {
     }
 }
 
+/// Réunit les phrases qui attendent leur tour : la première est dite seule, tout de suite ;
+/// les suivantes partent par deux ou trois, pour une intonation qui se suit au lieu de
+/// recommencer à chaque point.
+#[derive(Default)]
+pub struct Groupeur {
+    attente: String,
+}
+
+impl Groupeur {
+    const ASSEZ: usize = 300;
+    /// Son restant sous lequel il faut parler sans attendre d'autre phrase : le temps d'en
+    /// fabriquer la suite.
+    const RESERVE_S: f32 = 4.0;
+
+    /// Ajoute une phrase prête à dire.
+    pub fn ajouter(&mut self, phrase: &str) {
+        let phrase = phrase.trim();
+        if phrase.is_empty() {
+            return;
+        }
+        if !self.attente.is_empty() {
+            // Un titre ou un élément de liste n'a pas de point : la voix doit s'y poser.
+            if self.attente.ends_with(char::is_alphanumeric) {
+                self.attente.push('.');
+            }
+            self.attente.push(' ');
+        }
+        self.attente.push_str(phrase);
+    }
+
+    /// Ce qu'il faut dire maintenant, s'il reste `reste_s` secondes de son à jouer.
+    pub fn pret(&mut self, reste_s: f32) -> Option<String> {
+        if reste_s < Self::RESERVE_S || self.attente.chars().count() >= Self::ASSEZ {
+            self.finir()
+        } else {
+            None
+        }
+    }
+
+    /// Tout ce qui reste.
+    pub fn finir(&mut self) -> Option<String> {
+        (!self.attente.is_empty()).then(|| std::mem::take(&mut self.attente))
+    }
+}
+
 fn is_abbreviation(before: &str) -> bool {
     let last = before
         .rsplit(|c: char| !c.is_alphanumeric())
@@ -390,6 +435,23 @@ mod tests {
     use super::*;
 
     const WAKE: &str = "Réveille-toi Embryon";
+
+    #[test]
+    fn phrases_groupees_sauf_la_premiere() {
+        let mut g = Groupeur::default();
+        g.ajouter("Bonjour !");
+        assert_eq!(g.pret(0.0).as_deref(), Some("Bonjour !"));
+        g.ajouter("Premier point");
+        assert_eq!(g.pret(6.0), None, "il reste du son : on attend la suite");
+        g.ajouter("Deuxième point.");
+        assert_eq!(
+            g.pret(3.0).as_deref(),
+            Some("Premier point. Deuxième point.")
+        );
+        g.ajouter(&"a".repeat(320));
+        assert!(g.pret(20.0).is_some());
+        assert_eq!(g.finir(), None);
+    }
 
     #[test]
     fn normalise() {

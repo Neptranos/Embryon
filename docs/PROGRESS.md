@@ -46,6 +46,27 @@ image avec 32K ; qualité de la réflexion et des résumés avec le vrai modèle
 **Prochaine étape exacte** : fusionner cette PR et celle de la protection des données, refaire les essais sur la
 carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercices).
 
+## Suite de l'audit (25/12 au soir, PR qui suit la PR 7)
+
+| Sujet | Ce qui est fait |
+|---|---|
+| Lui couper la parole | un mot suffit, même sans empreinte vocale ; « oui » et « d'accord » ne la coupent pas ; Stop et Échap actifs tant que la voix joue (`coupure.rs`, `listener.rs`). Cause trouvée : au casque, l'annulation d'écho effaçait la voix de Jérémie (`aec.rs`, `Fuite`) |
+| Veille de l'écoute | à sa demande, dans ses mots (outil `se_mettre_en_veille`), sinon après 3 minutes ; empreinte vocale enregistrée depuis la fenêtre |
+| Voix | première phrase dite seule, puis par groupes de 2 ou 3 (`text::Groupeur`) |
+| Agent | cause exacte des échecs, une action promise est faite, recherche dans les anciennes discussions |
+| Éléments dans la discussion | outil `afficher` (avancement, tableau, document, code, fichier, page isolée), aussi en vrais fichiers dans `documents/` ; PDF par WebView2 ; formules (KaTeX) |
+| Carte graphique | experts mis en RAM seulement si la carte manque de place (`couches_en_ram`), revus quand Brave s'ouvre ou se ferme |
+| Images | 280 tokens par image, puis `regarder_de_pres` agrandit la partie utile à pleine finesse |
+| Fermeture | enregistrement demandé en premier, sortie forcée après 2 min, message coupé par un arrêt brutal retrouvé (`message_en_cours`) |
+
+**À vérifier sur le PC** : couper la parole avec le casque JBL Quantum810 ; PDF ; page isolée ; seuils de
+`couches_en_ram` avec Brave ouvert puis fermé ; fermeture par la croix (journal : « fermeture demandée », puis
+« l'agent s'est arrêté »). La première panne de fermeture n'a pas été reproduite.
+
+**Prochaine étape exacte** : Embryon peut intervenir pendant que Jérémie parle ou écrit (après environ 3 phrases ou
+15 mots, seulement pour une bonne raison, réglage pour l'éteindre) ; `speak_stream` de Pocket TTS dans `speak_loop`
+après la fusion de la PR 9 ; retirer Qwen3-ASR ; puis S8, N1 à N4, I1, I2, V6, V7, X1 à X3 de l'audit.
+
 ## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
 
 Installation **portable** dans `L:\Embryon` (règle de Jérémie : rien en dehors de ce dossier) :

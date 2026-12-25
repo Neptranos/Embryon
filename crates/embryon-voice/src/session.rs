@@ -23,7 +23,7 @@ use crate::dialogue::{Dialogue, Outcome};
 use crate::enrolement::{Enrolement, Lecture, PHRASES};
 use crate::filtered::FilteredResampler as Resampler;
 use crate::listener::{Heard, Listener};
-use crate::text::{clean_for_speech, SentenceSplitter};
+use crate::text::{clean_for_speech, Groupeur, SentenceSplitter};
 use crate::tts::Synthesizer;
 use crate::voiceprint::VoicePrint;
 use crate::SAMPLE_RATE;
@@ -458,6 +458,7 @@ fn speak_loop(
     emit: &dyn Fn(VoiceEvent),
 ) {
     let mut splitter = SentenceSplitter::new();
+    let mut groupe = Groupeur::default();
     let mut gen = generation.load(Ordering::SeqCst);
     let mut active = false;
     let mut ending = false;
@@ -468,11 +469,7 @@ fn speak_loop(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let say = |s: &str, gen: u64| {
-            let s = clean_for_speech(s);
-            if s.is_empty() {
-                return;
-            }
-            match tts.speak(&s) {
+            match tts.speak(s) {
                 // Une interruption pendant la synthèse rend la phrase caduque.
                 Ok(sp) if generation.load(Ordering::SeqCst) == gen => player.enqueue(&sp),
                 Ok(_) => {}
@@ -482,6 +479,7 @@ fn speak_loop(
         match cmd {
             Some(SpeakCmd::Begin) => {
                 splitter = SentenceSplitter::new();
+                groupe = Groupeur::default();
                 gen = generation.load(Ordering::SeqCst);
                 active = true;
                 ending = false;
@@ -489,13 +487,19 @@ fn speak_loop(
             }
             Some(SpeakCmd::Piece(p)) if active => {
                 for s in splitter.push(&p) {
-                    say(&s, gen);
+                    groupe.ajouter(&clean_for_speech(&s));
+                    if let Some(s) = groupe.pret(player.reste_s()) {
+                        say(&s, gen);
+                    }
                 }
             }
             Some(SpeakCmd::Piece(_)) => {}
             Some(SpeakCmd::End) if active => {
                 if let Some(rest) = splitter.finish() {
-                    say(&rest, gen);
+                    groupe.ajouter(&clean_for_speech(&rest));
+                }
+                if let Some(s) = groupe.finir() {
+                    say(&s, gen);
                 }
                 ending = true;
             }
@@ -503,12 +507,19 @@ fn speak_loop(
             Some(SpeakCmd::Stop) => {
                 player.stop();
                 splitter = SentenceSplitter::new();
+                groupe = Groupeur::default();
                 if std::mem::take(&mut active) {
                     emit(VoiceEvent::SpokenDone);
                 }
                 ending = false;
             }
             Some(SpeakCmd::Quit) => return,
+            // Rien de neuf à lire : dire ce qui attend avant que le son ne s'arrête.
+            None if active => {
+                if let Some(s) = groupe.pret(player.reste_s()) {
+                    say(&s, gen);
+                }
+            }
             None => {}
         }
         if generation.load(Ordering::SeqCst) != gen && active {

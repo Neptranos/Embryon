@@ -184,6 +184,11 @@ impl Player {
         self.sample_rate
     }
 
+    /// Secondes de son encore à jouer.
+    pub fn reste_s(&self) -> f32 {
+        self.state.lock().unwrap().queue.len() as f32 / self.sample_rate.max(1) as f32
+    }
+
     /// Vrai tant qu'il reste du son à jouer.
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::SeqCst)
