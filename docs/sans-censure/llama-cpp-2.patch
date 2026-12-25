@@ -1,0 +1,70 @@
+# Ajouts à llama-cpp-2 0.1.161 (copie dans third_party/llama-cpp-2 + [patch.crates-io] dans Cargo.toml)
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -349,6 +349,40 @@
+         unsafe { slice::from_raw_parts(data, len) }
+     }
+ 
++    /// Applies a control vector (`n_embd` floats per layer, starting at layer 1) to the
++    /// layers `il_start..=il_end`, or clears it with `None`. Wraps `llama_set_adapter_cvec`.
++    /// (Embryon patch.)
++    ///
++    /// # Errors
++    /// Returns llama.cpp's error code when the vector does not fit the model.
++    pub fn set_control_vector(
++        &mut self,
++        data: Option<&[f32]>,
++        n_embd: i32,
++        il_start: i32,
++        il_end: i32,
++    ) -> Result<(), i32> {
++        let (ptr, len) = match data {
++            Some(d) => (d.as_ptr(), d.len()),
++            None => (std::ptr::null(), 0),
++        };
++        let rc = unsafe {
++            llama_cpp_sys_2::llama_set_adapter_cvec(
++                self.context.as_mut_ptr(),
++                ptr,
++                len,
++                n_embd,
++                il_start,
++                il_end,
++            )
++        };
++        if rc == 0 {
++            Ok(())
++        } else {
++            Err(rc)
++        }
++    }
++
+     /// Reset the timings for the context.
+     pub fn reset_timings(&mut self) {
+         unsafe { llama_cpp_sys_2::llama_perf_context_reset(self.context.as_mut_ptr()) }
+--- a/src/context/params/get_set.rs
++++ b/src/context/params/get_set.rs
+@@ -6,6 +6,23 @@
+ };
+ 
+ impl LlamaContextParams {
++    /// Sets llama.cpp's evaluation callback (`cb_eval`), called for each node of the
++    /// compute graph. (Embryon patch: reading the residual stream.)
++    ///
++    /// # Safety
++    /// `user_data` must stay valid, and not be used elsewhere, for as long as the
++    /// context created from these parameters exists.
++    #[must_use]
++    pub unsafe fn with_cb_eval(
++        mut self,
++        cb: llama_cpp_sys_2::ggml_backend_sched_eval_callback,
++        user_data: *mut std::ffi::c_void,
++    ) -> Self {
++        self.context_params.cb_eval = cb;
++        self.context_params.cb_eval_user_data = user_data;
++        self
++    }
++
+     /// Set the size of the context
+     ///
+     /// # Examples

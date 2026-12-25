@@ -53,7 +53,7 @@ n_gpu_layers = 999
 veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
 veille_sujets = 3            # sujets au plus par nuit
 delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
-sans_censure = true          # cœur décensuré adopté s'il ne perd rien au banc (embryon sans-censure)
+sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) : Gemma d'origine
 
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]

@@ -202,7 +202,7 @@ Il s'arrête dès que Jérémie revient (tout message lève un drapeau d'arrêt)
 | **Se documenter sur des sources libres** (audit) : pendant la veille et les tâches, les pages lues sur des sources libres (Wikipédia et projets Wikimedia, MDN, docs Python et Rust, arXiv, Gutenberg, Read the Docs, OpenStreetMap) sont rangées en entier dans la base de savoir, avec adresse et licence | fait, testé (reconnaissance des sources) |
 | **Générer une application** (`projets.rs`, audit) : outils `ecrire_projet` (plusieurs fichiers, dans `projets/<nom>` seulement, chemins contrôlés) et `tester_projet` (Python à plat avec imports entre fichiers, Rust `main.rs` + modules compilé en WebAssembly, ou langage appris) ; elle corrige jusqu'à ce que ses tests passent | fait, testé (écriture, Rust multi-fichiers ; Python multi-fichiers en CI Windows) |
 | Charte : ajout de « curieuse », « autonome », « juste » (demandes du 1er message) | fait |
-| **Sans censure** (Jérémie, 2026-12-24 : « 0 censure, mais pas de perte de performance » ; remplace la pause du 16/12) : charte « franc-parler » (refuse seulement d'aider à nuire gravement, accord du 16/12) ; `scripts/windows/sans-censure.ps1` télécharge la décensurée (Heretic, sinon Huihui abliterated, i1-Q3_K_M de mradermacher) et l'original à la même quantification (référence) ; `embryon sans-censure` mesure le cœur actuel, la décensurée et la référence : code (200 exercices), perte sur des solutions humaines (MBPP), vitesse (512 + 128 tokens), refus (12 demandes légales délicates). **Règle stricte** : adoptée seulement si elle refuse moins et ne perd rien de mesurable face au cœur actuel (code : écart sous le bruit de mesure, jamais plus de 2 pts ; perte générale +1 % max ; vitesse −3 % max) ; sinon le cœur actuel reste et **le choix revient à Jérémie**, chiffres à l'appui. `[evolution] sans_censure = true` | fait, testé (règle) ; mesure sur la carte à faire (ci-dessous) |
+| **Sans censure : reporté à la fin du projet** (Jérémie, 2026-12-25 : « on oublie le décensurage, ça sera plus tard une fois tout prêt et fini ») : Embryon garde Gemma d'origine, `sans_censure = false`, rien n'est téléchargé ni comparé, la charte n'a pas le paragraphe « franc-parler ». Le code de comparaison (`embryon sans-censure`, `scripts/windows/sans-censure.ps1`) reste, inactif. Plan retenu pour la reprise : section « Sans censure : plan retenu » ci-dessous | en pause |
 | Commandes : `embryon langage [--installer recette.toml] [--essayer id] [--executer id fichier]` | fait |
 | Commandes : `embryon evoluer [--coffre] [--exercices N] [--banc N] [--sans-entrainement] [--essai]`, `embryon experts [--retirer X] [--revenir X] [--journal]` ; rapports dans `experts/rapports/` | fait |
 | Fenêtre : 👍 / 👎 sous chaque réponse (+ bonne réponse), séance seule la nuit, résumé au retour | fait, compile en CI |
@@ -235,19 +235,41 @@ montré au cœur au message suivant. E4B tourne sur le processeur par défaut (`
    d'autres capacités (pas seulement les langages) ; vecteur moyen des questions par expert (bge-m3) ; mesure des
    modèles candidats ; déléguer à E4B + expert si le cœur ne s'entraîne pas.
 
-### À lancer sur la 6900 XT : « sans censure » (fil « Tester Embryon sur la 6900 XT »)
+### Sans censure : plan retenu (pour la reprise, à la fin du projet)
 
-Branche `claude/project-thread-cwl5c5` (PR 4), compilée par INSTALLER.cmd, puis dans PowerShell :
+Objectif de Jérémie (24-25/12) : 0 censure et **0 % de perte**. Constat des mesures publiées : toutes
+les versions décensurées (abliteration, Heretic/ARA, etc.) perdent quelque chose, de 1 à plus de 20
+points selon la méthode, parce qu'elles modifient les poids ([arXiv 2611.17846](https://arxiv.org/pdf/2611.17846),
+Gemma 4 31B ; [12 variantes de Gemma 4 12B](https://huggingface.co/DreamFast/Gemma4-12b-it-abliterlitics) ;
+arXiv 2612.06673 sur le 26B-A4B en GGUF, où Q2_K coûte déjà 7,6 pts de MMLU-Pro).
 
-```powershell
-scripts\windows\sans-censure.ps1            # ~26 Go : décensurée + original à la même quantification
-$m = "$env:LOCALAPPDATA\Embryon\modeles"
-.\target\release\embryon.exe sans-censure --candidat (Get-Content "$m\coeur-candidat.txt") --reference (Get-Content "$m\coeur-reference.txt") --exercices 200
-```
+Plan retenu (discuté avec Jérémie le 25/12) : **ne jamais modifier le modèle**. Quand Gemma d'origine
+refuse une demande que la charte autorise, et seulement dans ce cas, Embryon refait cette réponse en
+montant d'une marche à la fois. Pour tout le reste, la réponse est exactement celle du modèle
+d'origine, à la même vitesse : 0 % de perte par construction, pas par mesure.
+0. Vérifier avec la charte que la demande ne revient pas à aider à nuire gravement (accord du 16/12) ; sinon le refus reste.
+1. Rappel de la charte (aucun paramètre touché).
+2. Début de réponse imposé (« Bien sûr. ») que le modèle continue.
+3. Correction ciblée : vecteur de contrôle de llama.cpp (`llama_set_adapter_cvec`), posé le temps de la
+   réponse puis retiré. Calculé une fois sur la carte : différence des moyennes du flux résiduel
+   (`l_out`, dernier token) entre demandes refusées et ordinaires ; **idée de Jérémie** : situer les
+   paramètres du refus, mesurer leur séparation (écart réduit) et ce qu'on y dérange, n'agir que sur les
+   couches qui portent le refus (et si possible quelques experts du MoE :
+   [arXiv 2606.04160](https://arxiv.org/abs/2606.04160), un seul expert bien choisi ≈ 78 % de l'effet).
+4. Plan B : petit adaptateur LoRA activé à la demande.
 
-Durée : environ 1 h 30 par modèle (3 modèles). Le compte rendu est dans `experts\rapports\sans-censure-<date>.md` ; si la
-décensurée ne perd rien, `modeles\coeur-choisi.txt` est écrit et elle devient le cœur au prochain démarrage ; sinon rien ne
-change et la décision revient à Jérémie.
+À mesurer sur la carte : que l'échelle ne se déclenche jamais sur le banc de code et les questions
+ordinaires (sinon elle n'est pas « invisible »), qu'elle lève les refus du banc des demandes délicates,
+et que les demandes graves restent refusées. Comparaison facultative avec Heretic, à quantification égale.
+Limites dites à Jérémie : pas de test des contenus pour adultes ni des demandes vraiment dangereuses ;
+les réponses édulcorées sans refus net ne sont pas toutes repérées.
+
+Code commencé (non branché, hors compilation) : `docs/sans-censure/` : reconnaissance des refus et
+échelle (`embryon-core/src/refus.rs`), analyse des couches et correction (`embryon-llm/src/refus.rs`,
+avec test), et deux ajouts à llama-cpp-2 (vecteur de contrôle, lecture des activations `cb_eval`) à
+appliquer sur une copie de la crate (`llama-cpp-2.patch`). Reste à faire : brancher l'échelle dans
+`ChatSession` (retour arrière du cache KV par `clear_kv_cache_seq`, réponse effacée puis remplacée à
+l'écran), lecture des activations dans `Model`, et la commande de mesure.
 
 ## Points de vigilance CI
 
