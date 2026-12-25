@@ -14,7 +14,7 @@ use crate::config::VoiceConfig;
 use crate::coupure::{Coupure, Geste, Voix};
 use crate::dialogue::Speaker;
 use crate::stt::{path, Transcriber};
-use crate::text::is_stop_request;
+use crate::text::{est_acquiescement, is_stop_request};
 use crate::tour;
 use crate::voiceprint::{VoiceEncoder, VoicePrint};
 use crate::SAMPLE_RATE;
@@ -219,6 +219,12 @@ impl Listener {
         match self.avancer_coupure(samples.len(), joue) {
             Geste::Rien => {}
             Geste::Suspendre => out.push(Heard::Suspendre),
+            // Un mot si bref que le détecteur ne l'a pas gardé : c'était peut-être « stop ».
+            Geste::Reprendre if joue && self.ordre_bref() => {
+                self.coupee = true;
+                self.coupure.repartir();
+                out.push(Heard::BargeIn { score: None });
+            }
             Geste::Reprendre => out.push(Heard::Reprendre),
             Geste::Couper => {
                 self.coupee = true;
@@ -281,6 +287,16 @@ impl Listener {
             out.push(Heard::BargeIn { score });
             return;
         }
+        // « Oui », « d'accord » : il l'écoute, il ne lui prend pas la parole.
+        if joue && est_acquiescement(&text) {
+            return;
+        }
+        // Quelques mots dits haut-parleur muet : ce n'est pas un écho, c'est à elle.
+        if suspendue && speaker != Speaker::Stranger && !text.trim().is_empty() {
+            self.coupure.repartir();
+            self.coupee = true;
+            out.push(Heard::BargeIn { score });
+        }
         let pendant_lecture = self.debut_en_lecture && !self.coupee;
         if speaker == Speaker::Stranger {
             out.push(Heard::Speech {
@@ -326,6 +342,13 @@ impl Listener {
         if attente == 0.0 {
             out.extend(self.rendre_suspens());
         }
+    }
+
+    /// Les deux dernières secondes contiennent-elles un ordre de se taire ?
+    fn ordre_bref(&self) -> bool {
+        let debut = self.history.len().saturating_sub(SAMPLE_RATE as usize * 2);
+        let recent: Vec<f32> = self.history.iter().skip(debut).copied().collect();
+        is_stop_request(&self.stt.transcribe(&recent))
     }
 
     fn avancer_coupure(&mut self, ajout: usize, joue: bool) -> Geste {

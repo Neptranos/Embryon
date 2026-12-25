@@ -221,6 +221,34 @@ pub fn is_stop_request(heard: &str) -> bool {
     )
 }
 
+/// Petit mot d'écoute (« oui », « d'accord », « mh mh ») qui ne demande rien.
+pub fn est_acquiescement(heard: &str) -> bool {
+    let n = normalize(heard).replace("d accord", "daccord");
+    !n.is_empty()
+        && n.split(' ').all(|m| {
+            matches!(
+                m,
+                "oui"
+                    | "ouais"
+                    | "ok"
+                    | "okay"
+                    | "daccord"
+                    | "mh"
+                    | "mm"
+                    | "mmh"
+                    | "hm"
+                    | "hmm"
+                    | "hum"
+                    | "ah"
+                    | "oh"
+                    | "euh"
+                    | "uh"
+                    | "bien"
+                    | "super"
+            )
+        })
+}
+
 /// Découpe un flux de texte (morceaux de réponse du modèle) en phrases prêtes
 /// à être lues : la synthèse commence dès la première phrase complète.
 #[derive(Debug, Default)]
@@ -417,6 +445,16 @@ mod tests {
         assert!(is_sleep_request("Embryon, tu peux dormir."));
         assert!(!is_sleep_request("Je dors mal en ce moment."));
         assert!(!is_sleep_request("Mets la musique en route."));
+    }
+
+    #[test]
+    fn acquiescer_n_est_pas_couper() {
+        for p in ["Oui.", "Ah, d'accord.", "Mh mh.", "Ok super !"] {
+            assert!(est_acquiescement(p), "{p}");
+        }
+        for p in ["", "Oui mais non.", "Pourquoi ?", "Stop."] {
+            assert!(!est_acquiescement(p), "{p}");
+        }
     }
 
     #[test]
