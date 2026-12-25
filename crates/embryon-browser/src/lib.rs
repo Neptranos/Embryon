@@ -13,10 +13,12 @@ pub mod cdp;
 pub mod externe;
 pub mod extraction;
 pub mod garde;
+mod impression;
 mod navigateur;
 pub mod shields;
 
 pub use garde::{deguise, telechargement_a_valider, Element, Garde, Verdict};
+pub use impression::imprimer;
 pub use navigateur::{
     normalize_url, url_encode, BrowserEvent, JournalEntry, Navigateur, PageLue, DELAI_VALIDATION,
 };

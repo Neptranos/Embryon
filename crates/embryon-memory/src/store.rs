@@ -694,6 +694,10 @@ impl Memory {
     pub fn delete_conversation(&self, id: i64) -> Result<bool> {
         self.conn
             .execute("DELETE FROM meta WHERE cle = ?1", [format!("relue:{id}")])?;
+        self.conn.execute(
+            "DELETE FROM meta WHERE cle = ?1",
+            [format!("affichage:{id}")],
+        )?;
         Ok(self
             .conn
             .execute("DELETE FROM conversations WHERE id = ?1", [id])?

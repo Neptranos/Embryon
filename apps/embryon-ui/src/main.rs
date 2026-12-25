@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod affichage;
 mod appareils;
 mod avatar;
 mod creation;
@@ -395,6 +396,10 @@ fn main() {
             avatar::avatar_clic,
             avatar::avatar_afficher,
             avatar::avatar_visible,
+            affichage::element_ouvrir,
+            affichage::element_relire,
+            affichage::element_pdf,
+            affichage::element_essayer,
             voix::voix_reveiller,
             voix::voix_empreinte,
             verrou::verrou_activite,
@@ -407,6 +412,12 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             presence::montrer(app)
         }))
+        .register_uri_scheme_protocol(affichage::PROTOCOLE, |ctx, requete| {
+            match ctx.app_handle().try_state::<Config>() {
+                Some(c) => affichage::servir(&c.home, requete.uri()),
+                None => tauri::http::Response::new(Vec::new()),
+            }
+        })
         .setup(move |app| {
             let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
             pannes::demarrer(&cfg.home);
@@ -480,6 +491,7 @@ fn main() {
                 app: handle.clone(),
                 pieces: pieces.clone(),
                 travaux: Vec::new(),
+                affichage: Default::default(),
                 voix_cfg: cfg_voix.clone(),
                 provenance: Default::default(),
             };

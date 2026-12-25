@@ -186,6 +186,8 @@ pub enum Event {
     Conversation {
         id: i64,
         messages: Vec<embryon_memory::StoredMessage>,
+        /// Éléments posés dans la discussion, à leur place.
+        elements: Vec<crate::contexte::Pose>,
     },
     /// Réponse à [`Request::ListSavoir`].
     Savoir {
@@ -443,6 +445,8 @@ struct Discussion {
     reflexion: usize,
     fil: Fil,
     groupes: BTreeSet<&'static str>,
+    /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
+    poses: Vec<serde_json::Value>,
 }
 
 /// Copie du coffre, si la dernière date de plus de 20 h, et deuxième copie sur un autre
@@ -675,6 +679,9 @@ impl Discussion {
                 });
                 let mut response =
                     contexte::borner(&out.response, session.n_ctx() / 4, &|t| session.compter(t));
+                if out.ok && call.name == "afficher" {
+                    self.poses.push(contexte::pose(&call.args, &out.response));
+                }
                 suite_prevue |= out.ok
                     && (call.name == "confier_tache"
                         || call.name.starts_with("creer_")
@@ -807,6 +814,7 @@ fn run(
         reflexion: 0,
         fil: Fil::default(),
         groupes: BTreeSet::new(),
+        poses: Vec::new(),
     };
     let mut conversation = memory.new_conversation()?;
     let mut etat: Option<embryon_llm::EtatSession> = None;
@@ -1269,6 +1277,11 @@ fn run(
                             } else {
                                 text.clone()
                             };
+                            contexte::ranger_poses(
+                                &memory,
+                                conversation,
+                                std::mem::take(&mut disc.poses),
+                            )?;
                             memory.add_message(conversation, "user", &said)?;
                             let garde = if stats.interrompue {
                                 format!("{answer}\n[réponse arrêtée par Jérémie]")
@@ -1340,7 +1353,11 @@ fn run(
                                 deleguees.clear();
                                 dernier_echange = None;
                             }
-                            emit(Event::Conversation { id, messages });
+                            emit(Event::Conversation {
+                                id,
+                                messages,
+                                elements: contexte::lire_poses(&memory, id),
+                            });
                             disc.reconstruire(&mut session, tools.as_deref(), emit);
                             prechauffer(&mut session);
                         }

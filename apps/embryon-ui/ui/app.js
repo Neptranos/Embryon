@@ -573,6 +573,10 @@ listen("embryon", ({ payload: ev }) => {
 // ================================================================ phase 4
 // ---------------------------------------------------------------- outils
 const NOMS_OUTILS = {
+  afficher: (a) => "Je pose « " + (a.titre || a.id) + " » ici",
+  chercher_discussions: () => "Je cherche dans nos anciennes discussions",
+  relire_discussion: () => "Je relis une ancienne discussion",
+  se_mettre_en_veille: () => "Je me mets en veille",
   regarder_ecran: () => "Je regarde ton écran",
   regarder_camera: () => "Je regarde par la caméra",
   lister_accessoires: () => "Je regarde les appareils branchés",

@@ -89,7 +89,20 @@ function afficherConversations(ev) {
 function afficherConversation(ev) {
   $("fil").textContent = "";
   let question = "";
+  let vus = 0;
+  const poses = [...(ev.elements || [])];
+  // Chaque élément retrouve sa place, entre la question et la réponse.
+  const poserAvant = (n) => {
+    while (poses.length && poses[0].apres <= n) {
+      const repere = document.createElement("div");
+      $("fil").append(repere);
+      invoke("element_relire", { element: poses.shift().element })
+        .then((el) => el && Elements.poser(el, repere))
+        .finally(() => repere.remove());
+    }
+  };
   for (const m of ev.messages) {
+    poserAvant(vus++);
     if (m.role === "user") {
       question = m.content;
       bulle("moi", m.content);
@@ -99,6 +112,7 @@ function afficherConversation(ev) {
       b.append(piedDeReponse(question, m.content, ""));
     }
   }
+  poserAvant(Infinity);
   $("fil").scrollTop = $("fil").scrollHeight;
   $("message").focus();
 }

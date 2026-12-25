@@ -10,7 +10,7 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  r.writeHead(200,{'content-type':T[path.extname(f)]||'application/octet-stream','content-security-policy':csp});r.end(fs.readFileSync(f))}).listen(8123,async()=>{
  const b=await chromium.launch();const p=await b.newPage({viewport:{width:1000,height:700}});const errs=[];
  p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>m.type()==='error'&&errs.push(m.text()));
- await p.addInitScript(()=>{window.L={};window.S=[];window.__TAURI__={core:{invoke:async(c,a)=>{S.push([c,a]);return c==='capteurs_etat'||c==='accessoires'?[]:c==='reglages_lire'?window.R:null}},event:{listen:async(n,f)=>{(L[n]??=[]).push(f)}}};
+ await p.addInitScript(()=>{window.L={};window.S=[];window.__TAURI__={core:{convertFileSrc:(f,p)=>'http://'+p+'.localhost/'+encodeURIComponent(f),invoke:async(c,a)=>{S.push([c,a]);return c==='capteurs_etat'||c==='accessoires'?[]:c==='reglages_lire'?window.R:null}},event:{listen:async(n,f)=>{(L[n]??=[]).push(f)}}};
   window.ev=(e,n='embryon')=>(L[n]||[]).forEach(f=>f({payload:e}))});
  await p.goto('http://localhost:8123/');
  const ok=(c,m)=>{if(!c)echecs++;console.log(c?'ok  ':'ECHEC',m)};
@@ -68,6 +68,23 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.setInputFiles('#fichier-image',{name:'a.png',mimeType:'image/png',buffer:Buffer.from([1,2,3])});await p.waitForSelector('#piece-jointe',{state:'visible'});await p.fill('#message','img');await p.keyboard.press('Enter');
  ok((await p.evaluate(()=>S.findLast(s=>s[1]?.request?.type==='send')[1].request.image))==='AQID','image en base64');
  await photo('b');
+ // --- éléments posés dans la discussion
+ await p.route('http://embryon-cadre.localhost/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',headers:{'content-security-policy':fs.readFileSync(R+'/../src/affichage.rs','utf8').match(/const CSP: &str = "([\s\S]+?)";/)[1].replace(/\\\n\s*/g,'')},
+  body:'<button id=b onclick="this.textContent=\'marche\'">essai</button><script>let r=[];try{parent.document;r.push("fenêtre lue")}catch{};window.fini=fetch("http://localhost:8123/").then(()=>r.push("réseau")).catch(()=>{}).then(()=>r)</script>'}));
+ const pose=e=>p.evaluate(e=>ev(e,'affichage'),e);
+ await pose({id:'p',genre:'progression',titre:'Recherche',contenu:'{"etapes":[{"nom":"Lire","etat":"fait"},{"nom":"Trier","etat":"en_cours"}]}',langage:'',fichier:null});
+ await pose({id:'d',genre:'document',titre:'Bilan',contenu:'## Bilan\n\n$x^2$',langage:'md',fichier:'documents/Bilan.md'});
+ await pose({id:'l',genre:'libre',titre:'Horloge',contenu:'x',langage:'html',fichier:'documents/Horloge.html'});
+ await pose({id:'c',genre:'code',titre:'Calcul',contenu:'print(1)',langage:'py',fichier:'documents/Calcul.py'});
+ ok(await p.locator('.carte-element').count()===4&&(await p.locator('.avancement').innerText()).includes('50 %'),'quatre éléments posés');
+ await pose({id:'p',genre:'progression',titre:'Recherche',contenu:'{"pourcent":80,"note":"presque"}',langage:'',fichier:null});
+ ok(await p.locator('.carte-element').count()===4&&(await p.locator('.avancement').innerText()).includes('80 %'),'barre mise à jour sur place');
+ const cadre=p.frames().find(f=>f.url().startsWith('http://embryon-cadre'));await cadre.click('#b');
+ ok(await cadre.innerText('#b')==='marche','la page posée fonctionne');ok((await cadre.evaluate(()=>window.fini)).length===0,'elle n\'atteint ni la fenêtre ni le réseau');
+ await p.locator('.carte-element.document').getByText('PDF').click();ok((await p.evaluate(()=>S.findLast(s=>s[0]==='element_pdf')?.[1].fichier))==='documents/Bilan.md','PDF demandé');
+ await p.evaluate(()=>$('fil').scrollTop=$('fil').scrollHeight);await photo('elements');
+ ok(await p.evaluate(()=>{const e=document.createElement('div');Texte.formater(e,'Soit $\\frac{a}{b}$ et $\\rightarrow$, mais 5 $ et 10 $.\n\n$$\\sum_i x_i$$\n\n\\(y\\)');return e.querySelectorAll('math').length===4&&e.textContent.includes('5 $ et 10 $')}),'formules');
+ await p.setViewportSize({width:760,height:520});ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('header button')].every(b=>b.getBoundingClientRect().right<=innerWidth)),'en-tête entier sur une petite fenêtre');await photo('petite');await p.setViewportSize({width:1000,height:700});
  // --- voix
  const voix=e=>p.evaluate(e=>ev(e,'voix'),e),dernier=()=>p.evaluate(()=>S.at(-1)[0]);
  await voix({type:'pret',micro:'m',sortie:'s',empreinte:false});ok((await p.innerText('#bandeau-voix')).includes('Réveille-toi Embryon'),'on voit qu\'elle dort et comment la réveiller');await photo('voix-veille');

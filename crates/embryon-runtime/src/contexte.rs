@@ -217,6 +217,66 @@ pub fn groupe(nom: &str) -> Option<&'static Groupe> {
     GROUPES.iter().find(|g| g.nom == n)
 }
 
+/// Élément posé dans une discussion (outil `afficher`), pour le revoir à sa réouverture.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Pose {
+    /// Nombre de messages de la discussion quand il a été posé.
+    pub apres: usize,
+    pub element: serde_json::Value,
+}
+
+/// Ce qu'il faut garder d'un appel à `afficher`.
+pub fn pose(
+    args: &serde_json::Map<String, serde_json::Value>,
+    reponse: &serde_json::Value,
+) -> serde_json::Value {
+    let mut e = args.clone();
+    if let Some(id) = reponse.get("element") {
+        e.insert("id".into(), id.clone());
+    }
+    if let Some(f) = reponse.get("fichier") {
+        e.insert("chemin".into(), f.clone());
+    }
+    e.into()
+}
+
+fn cle_poses(conversation: i64) -> String {
+    format!("affichage:{conversation}")
+}
+
+pub fn lire_poses(m: &embryon_memory::Memory, conversation: i64) -> Vec<Pose> {
+    m.meta(&cle_poses(conversation))
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+/// Range les éléments posés pendant une réponse ; le même id remplace ce qui a changé.
+pub fn ranger_poses(
+    m: &embryon_memory::Memory,
+    conversation: i64,
+    nouvelles: Vec<serde_json::Value>,
+) -> anyhow::Result<()> {
+    if nouvelles.is_empty() {
+        return Ok(());
+    }
+    let mut toutes = lire_poses(m, conversation);
+    let apres = m.messages(conversation)?.len() + 1;
+    for n in nouvelles {
+        let ancienne = toutes
+            .iter_mut()
+            .find(|p| p.element.get("id") == n.get("id"))
+            .and_then(|p| p.element.as_object_mut());
+        match (ancienne, n) {
+            (Some(a), serde_json::Value::Object(n)) => a.extend(n),
+            (_, n) => toutes.push(Pose { apres, element: n }),
+        }
+    }
+    m.set_meta(&cle_poses(conversation), &serde_json::to_string(&toutes)?)?;
+    Ok(())
+}
+
 /// La réponse se termine-t-elle sur une action promise pour plus tard ? Embryon ne fait
 /// rien entre deux messages : une telle promesse ne serait jamais tenue.
 pub fn promesse(reponse: &str) -> bool {

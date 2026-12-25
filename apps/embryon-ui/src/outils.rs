@@ -375,6 +375,8 @@ pub struct Outils {
     pub pieces: PiecesPartagees,
     /// Créations à lancer après la réponse, carte graphique libérée.
     pub travaux: Vec<TravailGpu>,
+    /// Éléments posés dans la discussion.
+    pub affichage: crate::affichage::Affichage,
     /// Provenance de ce que cette réponse a lu.
     pub provenance: Provenance,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
@@ -553,6 +555,52 @@ impl Outils {
                     json!({"statut": "capture de l'écran jointe"}),
                 )
                 .with_image(jpeg)
+            }
+            "afficher" => {
+                let texte = |v: &serde_json::Value| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    v => v.to_string(),
+                };
+                let contenu = call.args.get("contenu").map(texte);
+                let e = self.affichage.poser(
+                    &self.home,
+                    call.str("id").unwrap_or_default(),
+                    call.str("genre"),
+                    call.str("titre"),
+                    contenu.as_deref(),
+                    call.str("langage"),
+                )?;
+                let _ = self.app.emit("affichage", &e);
+                let mut r = json!({"statut": "affiché dans la discussion", "element": e.id});
+                let mut resume = format!("affiche « {} »", e.titre);
+                if let Some(f) = &e.fichier {
+                    let nom = |f: &str| self.home.join(f).display().to_string();
+                    r["fichier"] = json!(nom(f));
+                    let pdf = call
+                        .args
+                        .get("pdf")
+                        .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("oui"));
+                    if pdf {
+                        // Le document reste affiché même si le PDF échoue.
+                        match crate::affichage::en_pdf(&self.app, &self.home, f) {
+                            Ok(p) => {
+                                r["pdf"] = json!(nom(&p));
+                                resume += " et son PDF";
+                                let carte = crate::affichage::Element {
+                                    id: format!("{}-pdf", e.id),
+                                    genre: "fichier".into(),
+                                    titre: format!("{} (PDF)", e.titre),
+                                    contenu: String::new(),
+                                    langage: "pdf".into(),
+                                    fichier: Some(p),
+                                };
+                                let _ = self.app.emit("affichage", &carte);
+                            }
+                            Err(x) => r["erreur_pdf"] = json!(format!("{x:#}")),
+                        }
+                    }
+                }
+                ToolOutput::ok(resume, r)
             }
             "se_mettre_en_veille" => {
                 let ecoutait = self
@@ -991,6 +1039,28 @@ impl ToolBox for Outils {
                 "regarder_ecran",
                 "Prend une capture de l'écran de Jérémie et te la montre.",
                 vec![],
+            ),
+            ToolSpec::new(
+                "afficher",
+                "Pose un élément dans la discussion, sans demander : barre d'avancement d'un \
+                 long travail, tableau, document, programme, fichier d'un projet, ou petite page \
+                 HTML autonome que tu composes. Documents et programmes deviennent aussi de vrais \
+                 fichiers. Avec le même id, l'élément se met à jour sur place. Un document \
+                 demandé en PDF : pdf = true.",
+                vec![
+                    p_str("id", "Nom court, à réutiliser pour mettre à jour"),
+                    ToolParam::optional("genre", ParamType::String, "progression, tableau, document, code, fichier ou libre"),
+                    ToolParam::optional("titre", ParamType::String, "Titre, qui nomme aussi le fichier"),
+                    ToolParam::optional(
+                        "contenu",
+                        ParamType::String,
+                        "Markdown (document, tableau), code complet, page HTML (libre), chemin \
+                         (fichier), ou pour progression {\"etapes\":[{\"nom\":\"…\",\"etat\":\"fait|en_cours|a_faire\"}]} \
+                         ou {\"pourcent\":40,\"note\":\"…\"}",
+                    ),
+                    ToolParam::optional("langage", ParamType::String, "Langage du code (html, python…)"),
+                    ToolParam::optional("pdf", ParamType::Boolean, "true pour en faire aussi un PDF"),
+                ],
             ),
             ToolSpec::new(
                 "se_mettre_en_veille",

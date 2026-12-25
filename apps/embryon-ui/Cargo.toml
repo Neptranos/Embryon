@@ -40,6 +40,8 @@ base64.workspace = true
 chrono.workspace = true
 embryon-medias.workspace = true
 anyhow.workspace = true
+# Markdown mis en page pour l'impression en PDF.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Voix (phase 3) : micro, réveil, réponses lues ; DLL sherpa-onnx à côté de l'exécutable.
 embryon-voice = { workspace = true, features = ["moteurs", "audio", "micro"] }
 # Reconnaissance des sons ambiants (même version que la voix).

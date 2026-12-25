@@ -14,8 +14,36 @@ const Texte = (() => {
       image: ({ href, text }) => proteger(`[image : ${text || href}]`),
     },
   });
+  // Formules : $…$, \\(…\\), $$…$$ et \\[…\\], en MathML, que WebView2 sait dessiner seul.
+  // « 5 $ et 10 $ » n'est pas une formule : pas d'espace contre les $, pas de chiffre après.
+  const formule = (tex, bloc) => katex.renderToString(tex, { output: "mathml", displayMode: bloc, throwOnError: false, maxExpand: 200, maxSize: 20 });
+  const EN_LIGNE = /^(?:\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\$(?! )((?:\\.|[^$\\\n])+?)(?<! )\$(?!\d)|\\\(([\s\S]+?)\\\))/;
+  md.use({
+    extensions: [
+      {
+        name: "formuleBloc",
+        level: "block",
+        start: (s) => s.match(/(?:^|\n) *(?:\$\$|\\\[)/)?.index,
+        tokenizer(s) {
+          const m = /^ *(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]) *(?:\n|$)/.exec(s);
+          return m && { type: "formuleBloc", raw: m[0], tex: (m[1] || m[2]).trim() };
+        },
+        renderer: (t) => `<div class="formule">${formule(t.tex, true)}</div>`,
+      },
+      {
+        name: "formule",
+        level: "inline",
+        start: (s) => s.match(/\$|\\[([]/)?.index,
+        tokenizer(s) {
+          const m = EN_LIGNE.exec(s);
+          return m && { type: "formule", raw: m[0], tex: (m[1] || m[2] || m[3] || m[4]).trim(), bloc: !!(m[1] || m[2]) };
+        },
+        renderer: (t) => formule(t.tex, t.bloc),
+      },
+    ],
+  });
   const REGLES = {
-    USE_PROFILES: { html: true },
+    USE_PROFILES: { html: true, mathMl: true },
     FORBID_TAGS: ["style", "form", "button", "textarea", "select", "img", "video", "audio", "iframe"],
     FORBID_ATTR: ["style", "id", "name"],
     RETURN_DOM_FRAGMENT: true,
