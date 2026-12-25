@@ -123,6 +123,32 @@ disponible (cache compris), en 16K comme en 32K : ~11 Go du GGUF restaient dans 
 - En lots de 512 et 32K, la carte est montée à 15 919 Mo (essai arrêté par la sécurité) : préférer 256.
 - `taille_auto` a choisi 8K alors que 32K tient : seuils trop hauts, à revoir.
 - Mémoire « validée » par Windows : 29,3 Go sur 32,7 (fichier d'échange automatique, sur F:). Brave ouvert : pas mesuré.
+- **Après la correction du mmap, experts des N premières couches gardés en RAM** (32K, lots de 256 ; la ligne « Experts en
+  RAM » ci-dessus date d'avant et sa RAM presque nulle venait du mmap) :
+
+| Couches d'experts en RAM | Écriture à 3 000 tokens (t/s) | Écriture à 16 000 tokens (t/s) | Carte |
+|---|---|---|---|
+| 0 | 66 | 54 | référence |
+| 1 | 43 | 37 | non noté |
+| 2 | 42 | 39 | −0,7 Go |
+| 4 | 37 | 32 | −1,35 Go |
+
+**Fenêtre et images (25/12, branche de la PR 7)** :
+- Fenêtre et avatar ajoutent ~0,6 Go sur la carte. Cœur entier, 16K, lots de 512 et fenêtre : 15 707 Mo, arrêté par la
+  sécurité. Avec 4 couches d'experts en RAM, 16K et lots de 256 : ~14,4 à 14,7 Go, pointe à 15,24 Go après 3 h 40 d'usage.
+- Image d'écran complète : 1 121 tokens et 124 s sur le processeur ; limitée à 280 tokens, 21 s et le texte reste lu. Sur la
+  carte, avec 8 couches d'experts en RAM : 32 s, et 2,8 s avec la limite.
+- Création du coffre, discussion, Stop (22 ms) puis reprise : réussis, dans un dossier d'essai isolé. Aucun fichier nommé
+  Embryon trouvé hors de L: ; seuls les caches graphiques d'AMD et de Windows ont changé, ils servent à tous les programmes.
+- **Impossible de couper Embryon à la voix sans empreinte vocale** (lu dans le code) : `check_barge_in` et `on_speech`
+  ignorent toute parole pendant qu'elle parle. Stop et Échap n'agissent plus une fois le texte fini. À corriger avec la PR 7.
+- Pas encore vérifié : lancement par `EMBRYON.cmd`, longue conversation et résumés, vidéo créée par Embryon.
+
+**Qwen4-35B-A3B face à Gemma (accepté par Jérémie le 25/12, pas encore mesuré)** : versions d'origine seulement, dans
+`donnees\tests\qwen4` (28 Go, SHA-256 vérifiées) : poids IQ3_XXS 15,54 Go, lecteur d'images 0,90 Go, table de n-grammes
+IQ4_NL 11,52 Go. La table se lit à la demande sur le SSD, même sans mmap (d'après le code du moteur). Il faut
+toute la carte : fenêtre fermée, puis `donnees\tests\serie9.ps1`. Embryon garde Gemma tant que Jérémie n'a pas choisi.
+
 
 **Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
 grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (premier NaN observé) et
