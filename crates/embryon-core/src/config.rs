@@ -88,6 +88,59 @@ impl Default for MemoryConfig {
     }
 }
 
+/// Navigateur d'Embryon (onglet WebView2 intégré, Shields de Brave).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BrowserConfig {
+    /// Profil du navigateur (cookies, cache), à part de tout autre navigateur.
+    pub profile_dir: PathBuf,
+    /// Listes de filtres des Shields (`*.txt`, téléchargées par les scripts).
+    pub filtres_dir: PathBuf,
+    /// Sites interdits (domaine, sous-domaines compris).
+    pub sites_bloques: Vec<String>,
+    /// Adresse de recherche (`{q}` = la requête).
+    pub recherche: String,
+    /// Longueur maximale d'un morceau de page lu par le modèle (caractères).
+    pub max_caracteres: usize,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            profile_dir: default_home().join("navigateur").join("profil"),
+            filtres_dir: default_home().join("navigateur").join("filtres"),
+            sites_bloques: Vec::new(),
+            recherche: "https://search.brave.com/search?q={q}".into(),
+            max_caracteres: 3500,
+        }
+    }
+}
+
+/// Perception (écran, caméra, micro, accessoires).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PerceptionConfig {
+    /// Plus grand côté des images envoyées au modèle (pixels).
+    pub taille_max_image: u32,
+    /// Qualité JPEG des captures (1-100).
+    pub qualite_jpeg: u8,
+    /// Index de la caméra à utiliser.
+    pub camera: u32,
+    /// Vision en direct : une image de la caméra rafraîchie toutes les N secondes.
+    pub vision_directe_s: u64,
+}
+
+impl Default for PerceptionConfig {
+    fn default() -> Self {
+        Self {
+            taille_max_image: 1280,
+            qualite_jpeg: 80,
+            camera: 0,
+            vision_directe_s: 2,
+        }
+    }
+}
+
 /// Réglages de la voix (phase 3).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -139,6 +192,10 @@ pub struct Config {
     pub voice: VoiceConfig,
     /// Invite système utilisée sans coffre (`--sans-memoire`) ; avec le coffre, c'est la charte.
     pub system_prompt: String,
+    /// Navigateur.
+    pub navigateur: BrowserConfig,
+    /// Perception.
+    pub perception: PerceptionConfig,
 }
 
 impl Default for Config {
@@ -164,6 +221,12 @@ impl Default for Config {
             memory: MemoryConfig::default(),
             voice: VoiceConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
+            navigateur: BrowserConfig {
+                profile_dir: home.join("navigateur").join("profil"),
+                filtres_dir: home.join("navigateur").join("filtres"),
+                ..BrowserConfig::default()
+            },
+            perception: PerceptionConfig::default(),
             home,
         }
     }

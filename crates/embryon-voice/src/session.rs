@@ -40,6 +40,8 @@ pub enum VoiceEvent {
     Awake,
     /// Retour en veille.
     Asleep,
+    /// Ton de la voix de la demande qui suit (émis juste avant `Request`).
+    Prosody(crate::prosodie::Prosodie),
     /// Demande de l'utilisateur, à envoyer à l'agent.
     Request(String),
     /// L'utilisateur a coupé la parole : abandonner la réponse en cours.
@@ -182,8 +184,10 @@ impl VoiceSession {
                                     text,
                                     speaker,
                                     score,
+                                    audio,
                                     ..
                                 } => {
+                                    let ton = crate::prosodie::mesurer(&audio, 16_000, &text);
                                     let speaking = turn.load(Ordering::SeqCst);
                                     match dialogue.on_speech(&text, speaker, speaking, now) {
                                         Outcome::Ignore => {
@@ -199,6 +203,7 @@ impl VoiceSession {
                                             match request {
                                                 Some(r) => {
                                                     turn.store(true, Ordering::SeqCst);
+                                                    emit(VoiceEvent::Prosody(ton));
                                                     emit(VoiceEvent::Request(r));
                                                 }
                                                 None => {
@@ -221,6 +226,7 @@ impl VoiceSession {
                                                 emit(VoiceEvent::Interrupted);
                                             }
                                             turn.store(true, Ordering::SeqCst);
+                                            emit(VoiceEvent::Prosody(ton));
                                             emit(VoiceEvent::Request(r));
                                         }
                                         Outcome::Sleep => {

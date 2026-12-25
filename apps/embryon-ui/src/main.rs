@@ -2,36 +2,406 @@
 //!
 //! Toute la logique vit dans l'agent (`embryon-runtime`), sur son propre fil.
 //! Cette coquille relaie les demandes de la page vers l'agent, et les
-//! événements de l'agent vers la page (événement « embryon »).
+//! événements de l'agent vers la page (événement « embryon »). Elle possède
+//! aussi les capteurs (interrupteurs et voyants), les validations demandées à
+//! Jérémie et le navigateur intégré (onglet WebView2 + Shields de Brave),
+//! placé dans le panneau à côté du chat.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use embryon_core::Config;
+mod appareils;
+mod creation;
+mod hello;
+mod humeur;
+mod medias;
+mod outils;
+mod sons;
+mod vision;
+mod voix;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use embryon_core::{Approbations, Config};
+use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
+use hello::Porte;
+use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Manager, WindowEvent};
+use vision::VisionDirecte;
+use voix::Voix;
 
 /// Relaie une demande de la page vers l'agent.
 #[tauri::command]
-fn agent_send(agent: tauri::State<'_, AgentHandle>, request: Request) {
+fn agent_send(
+    agent: tauri::State<'_, AgentHandle>,
+    voix: tauri::State<'_, Arc<Voix>>,
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
+    pieces: tauri::State<'_, creation::PiecesPartagees>,
+    humeur: tauri::State<'_, Arc<humeur::Humeur>>,
+    request: Request,
+    frappe: Option<humeur::Frappe>,
+) {
+    let request = match request {
+        Request::Send { text, image } => {
+            voix.message_tape();
+            if let Some(i) = &image {
+                pieces.lock().unwrap().image = Some(i.clone());
+            }
+            let indices = humeur.indices_ecrit(&text, frappe.as_ref());
+            let text = humeur::annoter(text, &indices);
+            let (text, image) = vision.joindre(text, image);
+            Request::Send { text, image }
+        }
+        r => r,
+    };
     agent.send(request);
 }
 
 /// Ferme l'application (appelé par la page une fois la conversation relue).
 #[tauri::command]
-fn quitter(app: tauri::AppHandle) {
+fn quitter(
+    app: tauri::AppHandle,
+    nav: tauri::State<'_, Arc<NavHolder>>,
+    voix: tauri::State<'_, Arc<Voix>>,
+) {
+    voix.arreter();
+    nav.fermer();
     app.exit(0);
+}
+
+// ------------------------------------------------------------------ capteurs
+
+#[tauri::command]
+fn capteurs_etat(capteurs: tauri::State<'_, Arc<Capteurs>>) -> Vec<EtatCapteur> {
+    capteurs.etats()
+}
+
+#[tauri::command]
+fn capteur_basculer(
+    capteurs: tauri::State<'_, Arc<Capteurs>>,
+    agent: tauri::State<'_, AgentHandle>,
+    voix: tauri::State<'_, Arc<Voix>>,
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
+    capteur: Capteur,
+    allume: bool,
+) {
+    capteurs.basculer(capteur, allume);
+    match capteur {
+        Capteur::Micro => voix.actualiser(),
+        Capteur::Camera => vision.suivre_interrupteur(),
+        _ => {}
+    }
+    agent.send(Request::Journal {
+        genre: "capteur".into(),
+        detail: format!(
+            "{} {}",
+            capteur.nom(),
+            if allume { "allumé" } else { "coupé" }
+        ),
+    });
+}
+
+/// Vidéo jointe par Jérémie (pour « retoucher_video ») : gardée en mémoire vive.
+#[tauri::command]
+fn joindre_video(
+    pieces: tauri::State<'_, creation::PiecesPartagees>,
+    octets: Vec<u8>,
+    nom: String,
+) {
+    let ext = nom.rsplit('.').next().unwrap_or("mp4").to_string();
+    pieces.lock().unwrap().video = Some((octets, ext));
+}
+
+/// Vision en direct allumée ou coupée par Jérémie (bouton 👁). Renvoie l'état final.
+#[tauri::command]
+async fn vision_directe(
+    vision: tauri::State<'_, Arc<VisionDirecte>>,
+    agent: tauri::State<'_, AgentHandle>,
+    actif: bool,
+) -> Result<bool, String> {
+    let v = vision.inner().clone();
+    agent.send(Request::Journal {
+        genre: "capteur".into(),
+        detail: format!(
+            "vision en direct {}",
+            if actif { "allumée" } else { "coupée" }
+        ),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        v.basculer(actif).map_err(err)?;
+        if actif {
+            // Laisser à la caméra le temps de s'ouvrir pour signaler tout de suite une erreur.
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Some(e) = v.erreur() {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(v.active())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Capture demandée par Jérémie (bouton) : jointe à son prochain message.
+#[tauri::command]
+async fn capturer(
+    capteurs: tauri::State<'_, Arc<Capteurs>>,
+    cfg: tauri::State<'_, Config>,
+    capteur: Capteur,
+) -> Result<Vec<u8>, String> {
+    let capteurs = capteurs.inner().clone();
+    let p = cfg.perception.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _u = capteurs.utiliser_ponctuel(capteur);
+        match capteur {
+            Capteur::Ecran => {
+                embryon_perception::ecran::capturer(None, p.taille_max_image, p.qualite_jpeg)
+            }
+            Capteur::Camera => embryon_perception::camera::photographier(
+                p.camera,
+                p.taille_max_image,
+                p.qualite_jpeg,
+            ),
+            _ => Err(anyhow::anyhow!("ce capteur ne prend pas d'image")),
+        }
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn accessoires() -> Vec<Accessoire> {
+    tauri::async_runtime::spawn_blocking(embryon_perception::lister_accessoires)
+        .await
+        .unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ validations
+
+#[tauri::command]
+async fn validation_repondre(
+    approbations: tauri::State<'_, Arc<Approbations>>,
+    agent: tauri::State<'_, AgentHandle>,
+    porte: tauri::State<'_, Arc<Porte>>,
+    id: u64,
+    ok: bool,
+    titre: Option<String>,
+) -> Result<bool, String> {
+    // Avec un lecteur d'empreinte, accepter se confirme au doigt.
+    let ok = if ok && porte.lecteur() {
+        let p = porte.inner().clone();
+        let t = titre.clone().unwrap_or_default();
+        tauri::async_runtime::spawn_blocking(move || {
+            p.verifier(&format!("Embryon : valider « {t} »"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        ok
+    };
+    if approbations.repondre(id, ok) {
+        agent.send(Request::Journal {
+            genre: "validation".into(),
+            detail: format!(
+                "{} : {}",
+                titre.unwrap_or_else(|| format!("demande {id}")),
+                if ok { "acceptée" } else { "refusée" }
+            ),
+        });
+    }
+    Ok(ok)
+}
+
+// ------------------------------------------------------------------ navigateur
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[tauri::command]
+async fn navigateur_ouvrir(nav: tauri::State<'_, Arc<NavHolder>>) -> Result<(), String> {
+    let nav = nav.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || nav.get().map(|_| ()).map_err(err))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn navigateur_aller(
+    nav: tauri::State<'_, Arc<NavHolder>>,
+    url: String,
+) -> Result<(), String> {
+    let nav = nav.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        nav.get()
+            .and_then(|n| n.naviguer_par_jeremie(&url))
+            .map_err(err)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn navigateur_retour(nav: tauri::State<'_, Arc<NavHolder>>) -> Result<(), String> {
+    let nav = nav.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || match nav.current() {
+        Some(n) => n.retour_par_jeremie().map(|_| ()).map_err(err),
+        None => Ok(()),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// La page indique où placer l'onglet du navigateur (ou de le cacher).
+#[tauri::command]
+fn navigateur_placer(nav: tauri::State<'_, Arc<NavHolder>>, place: Place) {
+    nav.placer(place);
+}
+
+#[tauri::command]
+fn navigateur_fermer(nav: tauri::State<'_, Arc<NavHolder>>) {
+    nav.fermer();
+}
+
+/// Surveille les accessoires branchés quand l'interrupteur est allumé.
+fn surveiller_accessoires(app: tauri::AppHandle, capteurs: Arc<Capteurs>) {
+    std::thread::Builder::new()
+        .name("embryon-accessoires".into())
+        .spawn(move || {
+            let mut avant: Option<Vec<Accessoire>> = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                if !capteurs.est_allume(Capteur::Accessoires) {
+                    avant = None;
+                    continue;
+                }
+                let maintenant = embryon_perception::lister_accessoires();
+                if let Some(a) = &avant {
+                    if let Some(c) = embryon_perception::accessoires::difference(a, &maintenant) {
+                        let _ = app.emit("accessoires", &c);
+                        let agent = app.state::<AgentHandle>();
+                        for x in &c.branches {
+                            agent.send(Request::Journal {
+                                genre: "accessoire".into(),
+                                detail: format!("branché : {} ({})", x.nom, x.famille),
+                            });
+                        }
+                        for x in &c.debranches {
+                            agent.send(Request::Journal {
+                                genre: "accessoire".into(),
+                                detail: format!("débranché : {} ({})", x.nom, x.famille),
+                            });
+                        }
+                    }
+                }
+                avant = Some(maintenant);
+            }
+        })
+        .expect("fil des accessoires");
 }
 
 fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     tauri::Builder::default()
         .setup(move |app| {
-            let (cfg, _) = Config::load(None).map_err(|e| e.to_string())?;
+            let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
+            let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
+                .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
-            let agent = agent::spawn(cfg, use_reflex, move |event: Event| {
-                let _ = handle.emit("embryon", &event);
+
+            let capteurs = Capteurs::new();
+            {
+                let h = handle.clone();
+                capteurs.set_notifier(move |etats| {
+                    let _ = h.emit("capteurs", etats);
+                });
+            }
+            let approbations = Approbations::new();
+            {
+                let h = handle.clone();
+                approbations.set_notifier(move |d| {
+                    let _ = h.emit("validation", d);
+                });
+                let h = handle.clone();
+                approbations.set_on_close(move |d| {
+                    let _ = h.emit("validation_close", d);
+                });
+            }
+            let pieces: creation::PiecesPartagees = Default::default();
+            let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
+            let tools = Outils {
+                capteurs: capteurs.clone(),
+                approbations: approbations.clone(),
+                nav: nav.clone(),
+                perception: cfg.perception.clone(),
+                home: cfg.home.clone(),
+                python: None,
+                app: handle.clone(),
+                pieces: pieces.clone(),
+                travaux: Vec::new(),
+                voix_cfg: cfg_voix.clone(),
+            };
+
+            let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
+            let humeur = Arc::new(humeur::Humeur::new());
+            let voix = Voix::new(
+                cfg_voix,
+                handle.clone(),
+                capteurs.clone(),
+                vision.clone(),
+                humeur.clone(),
+            );
+            let porte = Porte::new();
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(h) = w.hwnd() {
+                    porte.set_hwnd(h.0 as isize);
+                }
+            }
+            let emit_handle = handle.clone();
+            let voix_agent = voix.clone();
+            let humeur_agent = humeur.clone();
+            let livrer: hello::Livrer = Arc::new(move |event: Event| {
+                if humeur_agent.evenement_agent(&event) && voix_agent.evenement_agent(&event) {
+                    let _ = emit_handle.emit("embryon", &event);
+                }
             });
+            let h_refus = handle.clone();
+            let refus: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let _ = h_refus.emit("empreinte_refusee", ());
+                let h = h_refus.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    h.exit(1);
+                });
+            });
+            let porte_agent = porte.clone();
+            let agent = agent::spawn_with_tools(
+                cfg.clone(),
+                use_reflex,
+                Some(Box::new(tools)),
+                move |event: Event| {
+                    porte_agent.passer(event, &livrer, refus.clone());
+                },
+            );
+            nav.set_agent(agent.clone());
+            voix.set_agent(agent.clone());
+            humeur.set_agent(agent.clone());
+            app.manage(humeur);
+            app.manage(voix);
+            app.manage(vision);
+            app.manage(porte);
+            app.manage(pieces);
             app.manage(agent);
+            app.manage(capteurs.clone());
+            app.manage(approbations);
+            app.manage(nav);
+            app.manage(cfg);
+            surveiller_accessoires(handle, capteurs);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -39,10 +409,27 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.emit("embryon-fermeture", ());
+                window.state::<Arc<Approbations>>().tout_refuser();
+                window.state::<Arc<Voix>>().arreter();
                 window.state::<AgentHandle>().send(Request::Quit);
             }
         })
-        .invoke_handler(tauri::generate_handler![agent_send, quitter])
+        .invoke_handler(tauri::generate_handler![
+            agent_send,
+            quitter,
+            capteurs_etat,
+            capteur_basculer,
+            capturer,
+            accessoires,
+            validation_repondre,
+            vision_directe,
+            joindre_video,
+            navigateur_ouvrir,
+            navigateur_aller,
+            navigateur_retour,
+            navigateur_placer,
+            navigateur_fermer,
+        ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de la fenêtre Embryon");
 }

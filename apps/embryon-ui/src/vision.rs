@@ -1,0 +1,91 @@
+//! Vision en direct (à la Gemini Live) : tant qu'elle est active, la caméra reste
+//! ouverte et l'image la plus récente est jointe à chaque message de Jérémie,
+//! tapé ou dit. Rien n'est écrit sur le disque.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use embryon_core::config::PerceptionConfig;
+use embryon_perception::camera::FluxCamera;
+use embryon_perception::capteurs::Usage;
+use embryon_perception::{Capteur, Capteurs};
+
+/// Précisé au modèle devant le message quand l'image vient de la vision en direct.
+const PREFIXE: &str =
+    "(Vision en direct : l'image jointe est ce que voit ma caméra en ce moment.)\n";
+
+pub struct VisionDirecte {
+    cfg: PerceptionConfig,
+    capteurs: Arc<Capteurs>,
+    flux: Mutex<Option<(FluxCamera, Usage)>>,
+}
+
+impl VisionDirecte {
+    pub fn new(cfg: PerceptionConfig, capteurs: Arc<Capteurs>) -> Arc<Self> {
+        Arc::new(Self {
+            cfg,
+            capteurs,
+            flux: Mutex::new(None),
+        })
+    }
+
+    pub fn active(&self) -> bool {
+        self.flux.lock().unwrap().is_some()
+    }
+
+    /// Allume (Jérémie l'a demandé : la caméra est allumée avec) ou coupe.
+    pub fn basculer(&self, actif: bool) -> anyhow::Result<()> {
+        let mut f = self.flux.lock().unwrap();
+        if !actif {
+            f.take();
+            return Ok(());
+        }
+        if f.is_some() {
+            return Ok(());
+        }
+        self.capteurs.basculer(Capteur::Camera, true);
+        let usage = self.capteurs.utiliser(Capteur::Camera)?;
+        let flux = FluxCamera::demarrer(
+            self.cfg.camera,
+            self.cfg.taille_max_image,
+            self.cfg.qualite_jpeg,
+            Duration::from_secs(self.cfg.vision_directe_s.max(1)),
+        );
+        *f = Some((flux, usage));
+        Ok(())
+    }
+
+    /// Caméra coupée par son interrupteur : la vision en direct s'arrête aussi.
+    pub fn suivre_interrupteur(&self) {
+        if !self.capteurs.est_allume(Capteur::Camera) {
+            self.flux.lock().unwrap().take();
+        }
+    }
+
+    /// Erreur du flux (caméra absente…), qui arrête la vision en direct.
+    pub fn erreur(&self) -> Option<String> {
+        let mut f = self.flux.lock().unwrap();
+        let e = f.as_ref().and_then(|(flux, _)| flux.erreur());
+        if e.is_some() {
+            f.take();
+        }
+        e
+    }
+
+    /// Joint l'image en direct à un message sans image.
+    pub fn joindre(&self, texte: String, image: Option<Vec<u8>>) -> (String, Option<Vec<u8>>) {
+        if image.is_some() {
+            return (texte, image);
+        }
+        let derniere = self
+            .flux
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|(f, _)| f.derniere());
+        match derniere {
+            Some(img) => (format!("{PREFIXE}{texte}"), Some(img)),
+            None => (texte, None),
+        }
+    }
+}

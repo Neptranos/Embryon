@@ -3,6 +3,8 @@
 //! 1. Mémoire par le sens : bge-m3 retrouve des souvenirs à partir de questions reformulées.
 //! 2. Agent complet (celui de la fenêtre) dans un coffre temporaire : création du coffre,
 //!    discussion, image, extraction des souvenirs à la fermeture, puis réouverture et rappel.
+//! 3. Outils (phase 4) : le modèle appelle un outil au format natif de Gemma 4 et se sert
+//!    de sa réponse (texte, et image si le lecteur d'images est là).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,6 +17,77 @@ use embryon_llm::Engine;
 use embryon_memory::{KdfParams, Memory, MemoryKind, Vault};
 use embryon_runtime::agent::{self, Event, Request};
 use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::outils::{ToolBox, ToolOutput};
+
+/// Outils factices de l'essai : un code que le modèle ne peut pas deviner, et un
+/// « écran » qui montre l'image d'essai.
+#[derive(Default)]
+struct OutilsEssai {
+    /// Une « création d'image » a été demandée : à lancer carte graphique libérée.
+    image_demandee: bool,
+    /// Mis à vrai par le travail une fois exécuté (modèle déchargé).
+    image_faite: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ToolBox for OutilsEssai {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        vec![
+            embryon_llm::ToolSpec::new(
+                "code_du_jour",
+                "Donne le code secret du jour de Jérémie.",
+                vec![],
+            ),
+            embryon_llm::ToolSpec::new(
+                "creer_image",
+                "Crée une image à partir d'une description et la montre à Jérémie.",
+                vec![embryon_llm::ToolParam::required(
+                    "description",
+                    embryon_llm::ParamType::String,
+                    "Description de l'image",
+                )],
+            ),
+            embryon_llm::ToolSpec::new(
+                "regarder_ecran",
+                "Prend une capture de l'écran de Jérémie et te la montre.",
+                vec![],
+            ),
+        ]
+    }
+
+    fn consignes(&self) -> String {
+        "Tu as des outils : utilise-les quand une question en a besoin.".into()
+    }
+
+    fn call(&mut self, call: &embryon_llm::ToolCall) -> ToolOutput {
+        match call.name.as_str() {
+            "code_du_jour" => ToolOutput::ok("code", serde_json::json!({"code": "ZEBRE-7314"})),
+            "creer_image" => {
+                self.image_demandee = true;
+                ToolOutput::ok(
+                    "image en préparation",
+                    serde_json::json!({"resultat": "image en préparation, elle s'affichera après ta réponse"}),
+                )
+            }
+            "regarder_ecran" => ToolOutput::ok(
+                "capture",
+                serde_json::json!({"statut": "capture de l'écran jointe"}),
+            )
+            .with_image(IMAGE.to_vec()),
+            other => ToolOutput::erreur(format!("outil inconnu : {other}")),
+        }
+    }
+
+    fn travaux_gpu(&mut self) -> Vec<embryon_runtime::outils::TravailGpu> {
+        if !std::mem::take(&mut self.image_demandee) {
+            return Vec::new();
+        }
+        let faite = self.image_faite.clone();
+        vec![Box::new(move || {
+            println!("  [carte graphique libérée : « dessin » factice]");
+            faite.store(true, std::sync::atomic::Ordering::SeqCst);
+        })]
+    }
+}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -135,8 +208,17 @@ struct Agent {
 
 impl Agent {
     fn start(cfg: &Config, reflex: bool, delai: Duration) -> Self {
+        Self::start_with(cfg, reflex, delai, None)
+    }
+
+    fn start_with(
+        cfg: &Config,
+        reflex: bool,
+        delai: Duration,
+        tools: Option<Box<dyn ToolBox>>,
+    ) -> Self {
         let (tx, rx) = channel();
-        let handle = agent::spawn(cfg.clone(), reflex, move |ev| {
+        let handle = agent::spawn_with_tools(cfg.clone(), reflex, tools, move |ev| {
             let _ = tx.send(ev);
         });
         Self { handle, rx, delai }
@@ -155,6 +237,13 @@ impl Agent {
                 Event::Error { message } => bail!("erreur de l'agent : {message}"),
                 Event::Progress { message } | Event::Info { message } => {
                     println!("  … {message}")
+                }
+                Event::ToolCall { name, args } => println!("\n  [outil] {name} {args}"),
+                Event::ToolDone { name, ok, resume } => {
+                    println!(
+                        "  [outil] {name} → {} {resume}",
+                        if ok { "ok" } else { "échec" }
+                    )
                 }
                 Event::Token { text } if text.is_empty() => {
                     println!("\n  (réflexion du modèle effacée, la réponse suit)");
@@ -291,6 +380,48 @@ fn essai_agent(
         "rappel d'un souvenir d'une conversation à l'autre",
         contient(&r, &["colibri"]),
     ));
+    a.fermer()?;
+
+    println!("\n== 4) Outils (format natif de Gemma 4) ==");
+    let outils = OutilsEssai::default();
+    let image_faite = outils.image_faite.clone();
+    let a = Agent::start_with(&cfg, reflex, delai, Some(Box::new(outils)));
+    a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
+    a.handle.send(Request::Unlock {
+        password: MOT_DE_PASSE.into(),
+    });
+    a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
+    a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;
+    let r = a.demander(
+        "Quel est mon code secret du jour ? Utilise ton outil, puis donne-moi le code.",
+        None,
+    )?;
+    verdicts.push(("appel d'outil et usage de sa réponse", r.contains("7314")));
+    let _ = a.demander(
+        "Crée-moi une image d'un phare au coucher du soleil avec ton outil.",
+        None,
+    )?;
+    // Le modèle a été déchargé puis rechargé avec la conversation restaurée.
+    let r = a.demander(
+        "Sans utiliser d'outil : quel était mon code secret du jour, donné plus tôt ?",
+        None,
+    )?;
+    verdicts.push((
+        "pause de la carte graphique (image) puis reprise de la conversation",
+        image_faite.load(std::sync::atomic::Ordering::SeqCst) && r.contains("7314"),
+    ));
+    if args.sans_image || !vision {
+        println!("  (outil avec image sauté)");
+    } else {
+        let r = a.demander(
+            "Regarde mon écran : quel nombre et quelle couleur y vois-tu ?",
+            None,
+        )?;
+        verdicts.push((
+            "outil qui renvoie une image (capture d'écran)",
+            contient(&r, &["rouge", "red"]) && r.contains("42"),
+        ));
+    }
     a.fermer()?;
     Ok(verdicts)
 }

@@ -47,3 +47,19 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # wake_phrase = "Réveille-toi Embryon"
 # wake_threshold = 0.75
 # end_silence_ms = 800
+
+# Navigateur d'Embryon : un onglet intégré à la fenêtre (WebView2), protégé par les
+# Shields de Brave (adblock-rust + listes de filtres). Seul composant qui va sur Internet.
+[navigateur]
+# profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\profil'
+# filtres_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\filtres'
+sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
+recherche = "https://search.brave.com/search?q={q}"
+max_caracteres = 3500        # taille d'un morceau de page lu par le modèle
+
+# Perception : les captures restent en mémoire vive, jamais sur le disque.
+[perception]
+taille_max_image = 1280      # plus grand côté envoyé au modèle
+qualite_jpeg = 80
+camera = 0                   # numéro de la caméra
+vision_directe_s = 2         # vision en direct : image de la caméra rafraîchie toutes les N s

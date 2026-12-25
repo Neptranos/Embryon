@@ -48,22 +48,50 @@
     <header>
       <div class="titre"><div class="logo mini"></div><span>Embryon</span></div>
       <div id="etat" class="discret"></div>
+      <div id="etat-voix" hidden></div>
+      <div id="capteurs" title="Interrupteurs des capteurs : un clic allume ou coupe. Le voyant clignote quand Embryon s'en sert."></div>
       <div class="actions">
+        <button id="btn-navigateur" class="secondaire" title="Montrer le navigateur d'Embryon">Navigateur</button>
         <button id="btn-reset" class="secondaire" title="Oublier la conversation en cours">Nouvelle discussion</button>
         <button id="btn-souvenirs" class="secondaire">Souvenirs</button>
+        <button id="btn-journal" class="secondaire" title="Pages visitées, capteurs, validations">Journal</button>
       </div>
     </header>
+    <div id="corps">
+    <div id="colonne-chat">
     <main id="fil"></main>
     <footer>
       <div id="piece-jointe" hidden><img id="apercu" alt=""><button id="btn-retirer-image" class="lien">retirer</button></div>
       <form id="form-message">
-        <label id="btn-image" class="secondaire" title="Joindre une image">🖼
-          <input id="fichier-image" type="file" accept="image/*" hidden>
+        <label id="btn-image" class="secondaire" title="Joindre une image ou une vidéo">🖼
+          <input id="fichier-image" type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.docx,.pptx,.xlsx,.xls,.odt,.odp,.ods,.epub" hidden>
         </label>
-        <textarea id="message" rows="1" placeholder="Écris à Embryon… (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)"></textarea>
+        <button id="btn-capture-ecran" type="button" class="secondaire" title="Montrer mon écran à Embryon (capture jointe au message)">🖥</button>
+        <button id="btn-capture-camera" type="button" class="secondaire" title="Prendre une photo avec la caméra (jointe au message)">📷</button>
+        <button id="btn-vision" type="button" class="secondaire">👁</button>
+        <textarea id="message" rows="1" placeholder="Écris à Embryon…" title="Entrée pour envoyer, Maj+Entrée pour aller à la ligne"></textarea>
         <button id="btn-envoyer" type="submit">Envoyer</button>
       </form>
     </footer>
+    </div>
+
+    <!-- Navigateur d'Embryon : onglet intégré (WebView2) posé sur #nav-vue, Shields de Brave -->
+    <aside id="panneau-nav" hidden>
+      <div class="nav-barre">
+        <button id="nav-retour" class="secondaire" title="Page précédente">←</button>
+        <form id="form-adresse"><input id="nav-adresse" placeholder="Adresse ou recherche" spellcheck="false"></form>
+        <span id="nav-shields" class="badge" title="Pubs et traqueurs bloqués par les Shields">🛡 0</span>
+        <span id="nav-controle" class="badge">Embryon a la main</span>
+        <button id="nav-fermer" class="lien" title="Cacher le panneau">✕</button>
+      </div>
+      <div id="nav-vue">
+        <p id="nav-vide" class="discret">Le navigateur s'ouvre à la première recherche d'Embryon, ou avec la barre d'adresse.</p>
+      </div>
+    </aside>
+    </div>
+
+    <!-- Validations demandées à Jérémie -->
+    <div id="validations"></div>
 
     <aside id="panneau-souvenirs" hidden>
       <div class="panneau-tete">
@@ -73,6 +101,22 @@
       <input id="recherche-souvenirs" type="search" placeholder="Chercher…">
       <form id="form-retenir"><input id="texte-retenir" placeholder="Retenir quelque chose…"><button>+</button></form>
       <ul id="liste-souvenirs"></ul>
+    </aside>
+
+    <aside id="panneau-journal" class="panneau" hidden>
+      <div class="panneau-tete">
+        <h2>Journal</h2>
+        <button id="btn-fermer-journal" class="lien">fermer</button>
+      </div>
+      <select id="filtre-journal">
+        <option value="">Tout</option>
+        <option value="navigation">Pages visitées</option>
+        <option value="outil">Outils utilisés</option>
+        <option value="validation">Validations</option>
+        <option value="capteur">Capteurs</option>
+        <option value="accessoire">Accessoires</option>
+      </select>
+      <ul id="liste-journal"></ul>
     </aside>
   </section>
 
