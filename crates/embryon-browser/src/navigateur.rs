@@ -11,11 +11,17 @@
 //!   formulaire et téléchargement d'exécutable attendent la validation de Jérémie.
 //! - Les documents envoyés par la page elle-même (POST) pendant qu'Embryon a la
 //!   main sont aussi interceptés et soumis à validation.
+//! - Les envois faits en arrière-plan (fetch, XHR) après un clic ou une saisie d'Embryon
+//!   sont soumis à validation, une fois par destination et par page ; les balises de
+//!   suivi sont coupées. Ce qu'une page envoie d'elle-même en se chargeant passe : elle
+//!   n'a encore rien reçu d'Embryon.
+//! - Le PC et le réseau de la maison (box…) sont fermés à Embryon, y compris par une
+//!   redirection ou un cadre de la page.
 //! - Les fenêtres surgissantes sont refermées et leur adresse ouverte dans l'onglet.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +39,29 @@ use crate::shields::{self, Shields};
 
 /// Délai laissé à Jérémie pour valider une action.
 pub const DELAI_VALIDATION: Duration = Duration::from_secs(300);
+
+/// Après un clic d'Embryon, un envoi de la page est considéré comme sa conséquence.
+const SUITE_D_UN_CLIC: Duration = Duration::from_secs(10);
+
+/// Ce qu'Embryon a fait dans la page affichée, et les envois déjà jugés.
+#[derive(Default)]
+struct Envois {
+    dernier_clic: Option<Instant>,
+    /// Ce qu'Embryon a écrit dans la page : tout envoi peut le contenir.
+    saisies: Vec<String>,
+    /// Destination → réponse de Jérémie.
+    decisions: HashMap<String, bool>,
+}
+
+impl Envois {
+    /// Un envoi fait maintenant peut-il être dû à Embryon ?
+    fn dus_a_embryon(&self) -> bool {
+        !self.saisies.is_empty()
+            || self
+                .dernier_clic
+                .is_some_and(|t| t.elapsed() < SUITE_D_UN_CLIC)
+    }
+}
 
 /// Ce que le navigateur signale à l'interface.
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +116,11 @@ struct Shared {
     agent: AtomicBool,
     /// Un envoi de données vient d'être validé (jusqu'à cet instant).
     envoi_valide_jusqua: Mutex<Option<Instant>>,
+    envois: Mutex<Envois>,
+    /// Une seule question à la fois pour les envois en arrière-plan.
+    question: Mutex<()>,
+    /// Envois retenus en attendant la réponse de Jérémie.
+    retenus: AtomicUsize,
     elements: Mutex<Vec<Element>>,
     popups: Mutex<HashSet<String>>,
     on_event: Mutex<Option<EventSink>>,
@@ -141,6 +175,10 @@ fn script_humain(liaison: &str) -> String {
   addEventListener("keydown", h, true);
 }})()"#
     )
+}
+
+fn suivre_les_cadres() -> Value {
+    json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true})
 }
 
 fn nom_aleatoire() -> String {
@@ -220,10 +258,13 @@ impl Navigateur {
             cdp,
             session,
             target_id,
-            garde: Garde::new(&cfg.sites_bloques),
+            garde: Garde::new(&cfg.sites_bloques).avec_locales(&cfg.adresses_locales),
             approbations,
             agent: AtomicBool::new(true),
             envoi_valide_jusqua: Mutex::new(None),
+            envois: Mutex::default(),
+            question: Mutex::new(()),
+            retenus: AtomicUsize::new(0),
             elements: Mutex::new(Vec::new()),
             popups: Mutex::new(HashSet::new()),
             on_event: Mutex::new(None),
@@ -246,6 +287,9 @@ impl Navigateur {
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
         )?;
+        // Les cadres d'un autre site tournent à part : sans cela, leurs requêtes
+        // échapperaient aux Shields et à la garde. Chacun attend d'être surveillé.
+        let _ = shared.call("Target.setAutoAttach", suivre_les_cadres());
         // Les sites n'ont ni micro, ni caméra, ni position, ni notifications :
         // seule la perception d'Embryon (avec ses interrupteurs) s'en sert.
         for name in [
@@ -359,6 +403,16 @@ impl Navigateur {
         }
         // Les pages modernes finissent leur rendu juste après.
         std::thread::sleep(Duration::from_millis(300));
+        // Un envoi attend la réponse de Jérémie : la suite de la page en dépend.
+        let t1 = Instant::now();
+        let mut attendu = false;
+        while self.shared.retenus.load(Ordering::SeqCst) > 0 && t1.elapsed() < DELAI_VALIDATION {
+            attendu = true;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if attendu {
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     fn ask(&self, categorie: &str, raison: &str) -> Result<()> {
@@ -384,10 +438,21 @@ impl Navigateur {
         }
     }
 
+    fn refuser_reseau_local(&self, url: &str) -> Result<()> {
+        if self.shared.garde.reseau_local(url, true) {
+            bail!(
+                "refusé : {url} est sur le PC ou le réseau de la maison (box…). Seul Jérémie \
+                 peut l'ouvrir et s'en servir, depuis le panneau"
+            );
+        }
+        Ok(())
+    }
+
     /// Va à une adresse (ajoute `https://` si besoin).
     pub fn naviguer(&self, url: &str) -> Result<String> {
         self.take_control();
         let url = normalize_url(url);
+        self.refuser_reseau_local(&url)?;
         self.check(self.shared.garde.url(&url))?;
         let r = self.shared.call("Page.navigate", json!({"url": url}))?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
@@ -507,6 +572,7 @@ impl Navigateur {
     /// Clique sur un élément numéroté par [`lire`](Self::lire).
     pub fn cliquer(&self, id: u32) -> Result<String> {
         self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
         let e = self.element(id)?;
         self.check(self.shared.garde.clic(&e))?;
         if e.tag == "a" && e.target == "_blank" && e.href.starts_with("http") {
@@ -514,6 +580,7 @@ impl Navigateur {
             return self.naviguer(&e.href);
         }
         let (x, y) = self.center(id)?;
+        self.shared.envois.lock().expect("envois").dernier_clic = Some(Instant::now());
         self.mouse_click(x, y)?;
         self.wait_loaded(Duration::from_secs(10));
         self.url()
@@ -522,8 +589,15 @@ impl Navigateur {
     /// Écrit dans un champ ; `envoyer` = appuie ensuite sur Entrée.
     pub fn ecrire(&self, id: u32, texte: &str, envoyer: bool) -> Result<String> {
         self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
         let e = self.element(id)?;
         self.check(self.shared.garde.saisie(&e, texte, envoyer))?;
+        {
+            // Un accord donné avant ce texte ne vaut pas pour lui.
+            let mut envois = self.shared.envois.lock().expect("envois");
+            envois.saisies.push(texte.to_owned());
+            envois.decisions.retain(|_, ok| !*ok);
+        }
         self.agent_input();
         if self.eval(&extraction::focus_js(id))? != Value::Bool(true) {
             bail!("élément {id} disparu : relis la page");
@@ -660,6 +734,8 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
             if frame.get("parentId").is_none() {
                 let url = frame["url"].as_str().unwrap_or_default().to_owned();
                 *shared.page_url.lock().expect("page_url") = url.clone();
+                // Nouvelle page : elle n'a encore rien reçu d'Embryon.
+                *shared.envois.lock().expect("envois") = Envois::default();
                 let par = if shared.agent.load(Ordering::SeqCst) {
                     "embryon"
                 } else {
@@ -689,6 +765,34 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
                     s.emit(BrowserEvent::Page { url, titre });
                 });
             }
+        }
+        "Target.attachedToTarget" => {
+            let session = ev.params["sessionId"].as_str().unwrap_or_default();
+            if session.is_empty() || session == shared.session {
+                return;
+            }
+            // Cadre d'un autre site : mêmes règles que la page, puis il démarre.
+            if ev.params["targetInfo"]["type"] == "iframe" {
+                let s = Some(session);
+                let cdp = &shared.cdp;
+                cdp.send(
+                    "Fetch.enable",
+                    json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
+                    s,
+                );
+                cdp.send("Target.setAutoAttach", suivre_les_cadres(), s);
+                cdp.send("Page.enable", json!({}), s);
+                cdp.send("Runtime.enable", json!({}), s);
+                cdp.send("Runtime.addBinding", json!({"name": shared.liaison}), s);
+                cdp.send(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    json!({"source": script_humain(&shared.liaison)}),
+                    s,
+                );
+            }
+            shared
+                .cdp
+                .send("Runtime.runIfWaitingForDebugger", json!({}), Some(session));
         }
         "Fetch.requestPaused" => {
             if ev.params["resourceType"] != "Document" {
@@ -733,27 +837,122 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
     }
 }
 
-fn handle_resource(shared: &Arc<Shared>, ev: &CdpEvent) {
-    let p = &ev.params;
-    let id = p["requestId"].as_str().unwrap_or_default();
-    let url = p["request"]["url"].as_str().unwrap_or_default();
-    let source = shared.page_url.lock().expect("page_url").clone();
-    let bloquer = shared
-        .shields
-        .as_ref()
-        .is_some_and(|sh| sh.bloquer(url, &source, p["resourceType"].as_str().unwrap_or("Other")));
+/// Laisse partir une requête retenue, ou l'annule.
+fn trancher(shared: &Shared, ev: &CdpEvent, ok: bool, raison: &str) {
+    let id = ev.params["requestId"].as_str().unwrap_or_default();
     let session = ev.session_id.as_deref();
-    if bloquer {
-        shared.cdp.send(
-            "Fetch.failRequest",
-            json!({"requestId": id, "errorReason": "BlockedByClient"}),
-            session,
-        );
-    } else {
+    if ok {
         shared
             .cdp
             .send("Fetch.continueRequest", json!({"requestId": id}), session);
+    } else {
+        shared.cdp.send(
+            "Fetch.failRequest",
+            json!({"requestId": id, "errorReason": raison}),
+            session,
+        );
     }
+}
+
+/// Destination d'un envoi, pour ne poser la question qu'une fois par page : méthode,
+/// adresse sans ses paramètres, et nom de l'opération pour GraphQL (où tout passe par la
+/// même adresse, une lecture comme une commande).
+fn destination(methode: &str, url: &str, corps: &str) -> String {
+    let adresse = url.split(['?', '#']).next().unwrap_or(url);
+    let operation = serde_json::from_str::<Value>(corps)
+        .ok()
+        .and_then(|v| v["operationName"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    format!("{methode} {adresse} {operation}")
+}
+
+/// Ressource demandée par la page : Shields, réseau local, envoi en arrière-plan.
+fn handle_resource(shared: &Arc<Shared>, ev: &CdpEvent) {
+    let p = &ev.params;
+    let url = p["request"]["url"].as_str().unwrap_or_default();
+    let genre = p["resourceType"].as_str().unwrap_or("Other");
+    let source = shared.page_url.lock().expect("page_url").clone();
+    if shared
+        .shields
+        .as_ref()
+        .is_some_and(|sh| sh.bloquer(url, &source, genre))
+    {
+        return trancher(shared, ev, false, "BlockedByClient");
+    }
+    if !shared.agent.load(Ordering::SeqCst) {
+        return trancher(shared, ev, true, "");
+    }
+    // Une page du web n'a pas à joindre le réseau de la maison par Embryon (une page
+    // locale, ouverte par Jérémie, garde ses propres ressources).
+    if shared.garde.reseau_local(url, false) && !shared.garde.reseau_local(&source, false) {
+        return trancher(shared, ev, false, "AccessDenied");
+    }
+    let methode = p["request"]["method"].as_str().unwrap_or("GET");
+    let lecture = ["GET", "HEAD", "OPTIONS"]
+        .iter()
+        .any(|m| methode.eq_ignore_ascii_case(m));
+    if lecture || !shared.envois.lock().expect("envois").dus_a_embryon() {
+        return trancher(shared, ev, true, "");
+    }
+    // Balise de suivi (sendBeacon, ping) : la page n'en attend pas de réponse.
+    if matches!(genre, "Ping" | "CSPViolationReport") {
+        return trancher(shared, ev, false, "BlockedByClient");
+    }
+    // L'action vient d'être validée par Jérémie : cet envoi en est la suite.
+    if shared
+        .envoi_valide_jusqua
+        .lock()
+        .expect("envoi")
+        .is_some_and(|t| Instant::now() < t)
+    {
+        return trancher(shared, ev, true, "");
+    }
+    let corps = p["request"]["postData"].as_str().unwrap_or_default();
+    let cle = destination(methode, url, corps);
+    if let Some(ok) = shared.envois.lock().expect("envois").decisions.get(&cle) {
+        return trancher(shared, ev, *ok, "Aborted");
+    }
+    shared.retenus.fetch_add(1, Ordering::SeqCst);
+    let s = shared.clone();
+    let ev = ev.clone();
+    let titre = format!(
+        "La page veut envoyer des données à {}",
+        crate::adresses::hote(url).unwrap_or_default()
+    );
+    let mut detail = format!("{methode} {url}");
+    let ecrit = shared.envois.lock().expect("envois").saisies.join(" / ");
+    if !ecrit.is_empty() {
+        let debut: String = ecrit.chars().take(300).collect();
+        detail.push_str(&format!("\nEmbryon a écrit dans cette page : {debut}"));
+    }
+    if !corps.is_empty() {
+        let debut: String = corps.chars().take(400).collect();
+        detail.push_str(&format!("\nContenu : {debut}"));
+        if debut.len() < corps.len() {
+            detail.push('…');
+        }
+    }
+    std::thread::spawn(move || {
+        let ok = {
+            let _tour = s.question.lock().unwrap_or_else(|e| e.into_inner());
+            let deja = s
+                .envois
+                .lock()
+                .expect("envois")
+                .decisions
+                .get(&cle)
+                .copied();
+            deja.unwrap_or_else(|| {
+                let ok = s
+                    .approbations
+                    .demander("formulaire", &titre, &detail, DELAI_VALIDATION);
+                s.envois.lock().expect("envois").decisions.insert(cle, ok);
+                ok
+            })
+        };
+        trancher(&s, &ev, ok, "Aborted");
+        s.retenus.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 fn handle_paused(shared: &Arc<Shared>, ev: &CdpEvent) {
@@ -763,7 +962,15 @@ fn handle_paused(shared: &Arc<Shared>, ev: &CdpEvent) {
     let method = req["method"].as_str().unwrap_or("GET");
     let url = req["url"].as_str().unwrap_or_default();
     let session = ev.session_id.as_deref();
-    let verdict = shared.garde.requete(method, url);
+    let source = shared.page_url.lock().expect("page_url").clone();
+    let ferme = shared.agent.load(Ordering::SeqCst)
+        && !shared.garde.reseau_local(&source, false)
+        && shared.garde.reseau_local(url, true);
+    let verdict = if ferme {
+        Verdict::Bloque(format!("{url} est sur le réseau local"))
+    } else {
+        shared.garde.requete(method, url)
+    };
     let ok = match verdict {
         Verdict::Libre => true,
         Verdict::Bloque(_) => false,
@@ -837,6 +1044,31 @@ pub fn url_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_question_par_destination() {
+        let d = |m, u, c| destination(m, u, c);
+        assert_eq!(
+            d("POST", "https://a.fr/suggestions?q=1", ""),
+            d("POST", "https://a.fr/suggestions?q=2", "")
+        );
+        assert_ne!(
+            d(
+                "POST",
+                "https://a.fr/graphql",
+                r#"{"operationName":"Lire"}"#
+            ),
+            d(
+                "POST",
+                "https://a.fr/graphql",
+                r#"{"operationName":"Commander"}"#
+            )
+        );
+        let mut e = Envois::default();
+        assert!(!e.dus_a_embryon());
+        e.dernier_clic = Some(Instant::now());
+        assert!(e.dus_a_embryon());
+    }
 
     #[test]
     fn urls() {

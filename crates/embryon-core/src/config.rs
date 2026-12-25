@@ -183,6 +183,9 @@ pub struct BrowserConfig {
     pub filtres_dir: PathBuf,
     /// Sites interdits (domaine, sous-domaines compris).
     pub sites_bloques: Vec<String>,
+    /// Adresses du réseau local qu'Embryon peut ouvrir seule (`hôte` ou `hôte:port`).
+    /// Vide : ni la box, ni les services du PC.
+    pub adresses_locales: Vec<String>,
     /// Adresse de recherche (`{q}` = la requête).
     pub recherche: String,
     /// Longueur maximale d'un morceau de page lu par le modèle (caractères).
@@ -195,6 +198,7 @@ impl Default for BrowserConfig {
             profile_dir: default_home().join("navigateur").join("profil"),
             filtres_dir: default_home().join("navigateur").join("filtres"),
             sites_bloques: Vec::new(),
+            adresses_locales: Vec::new(),
             recherche: "https://search.brave.com/search?q={q}".into(),
             max_caracteres: 3500,
         }

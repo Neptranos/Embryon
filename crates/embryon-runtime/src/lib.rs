@@ -8,5 +8,6 @@ pub mod index;
 pub mod outils;
 pub mod outils_agent;
 pub mod projets;
+pub mod scelles;
 pub mod souvenirs;
 pub mod veille;

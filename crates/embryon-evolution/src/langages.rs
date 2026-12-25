@@ -779,7 +779,12 @@ fichier = "qjs-wasi.wasm"
                 "{exe}"
             );
         }
-        for a in ["-I../..", "--lib=C:/Users", "{dossier}/../..", "\\\\serveur\\x"] {
+        for a in [
+            "-I../..",
+            "--lib=C:/Users",
+            "{dossier}/../..",
+            "\\\\serveur\\x",
+        ] {
             // « -I../.. » contient bien un composant « .. » après la première barre.
             assert!(
                 avec(&["cc", a, "{sortie}", "{source}"]).verifier().is_err(),

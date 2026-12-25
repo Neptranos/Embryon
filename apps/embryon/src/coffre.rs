@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Result};
 use embryon_core::Config;
-use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
+use embryon_memory::{sauvegarde, KdfParams, Memory, UnlockError, Vault};
 
 /// Variable d'environnement lue à la place de la saisie (tests automatiques uniquement).
 const ENV_PASSWORD: &str = "EMBRYON_MOT_DE_PASSE";
@@ -25,6 +25,10 @@ pub fn unlock(cfg: &Config) -> Result<(Vault, Memory)> {
         match Vault::open(&dir, &pw) {
             Ok(v) => {
                 let m = Memory::open(&v)?;
+                // Une copie par jour d'utilisation ; un échec n'empêche pas de continuer.
+                if let Err(e) = m.sauvegarder_si_due(&dir) {
+                    eprintln!("Attention : sauvegarde du coffre impossible ({e:#}).");
+                }
                 return Ok((v, m));
             }
             Err(UnlockError::WrongSecret)
@@ -82,16 +86,74 @@ fn create(cfg: &Config) -> Result<(Vault, Memory)> {
     Ok((vault, memory))
 }
 
-/// `embryon coffre` : changer le mot de passe, ou le réinitialiser avec le code de secours.
+/// `embryon coffre` : changer le mot de passe, ou le réinitialiser avec le code de secours ;
+/// sauvegarder et restaurer.
 #[derive(clap::Args)]
 pub struct Args {
     /// Utiliser le code de secours (mot de passe oublié).
     #[arg(long)]
     secours: bool,
+    /// Faire une sauvegarde maintenant (sinon : une par jour d'utilisation).
+    #[arg(long, conflicts_with_all = ["sauvegardes", "restaurer"])]
+    sauvegarder: bool,
+    /// Lister les sauvegardes.
+    #[arg(long, conflicts_with = "restaurer")]
+    sauvegardes: bool,
+    /// Remettre une sauvegarde en place (son nom, ou « derniere »). Le coffre actuel est
+    /// gardé sous un autre nom. Ferme d'abord la fenêtre d'Embryon.
+    #[arg(long, value_name = "NOM")]
+    restaurer: Option<String>,
+}
+
+fn nom(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn restaurer(cfg: &Config, voulue: &str, secours: bool) -> Result<()> {
+    let coffre = cfg.vault_dir();
+    let toutes = sauvegarde::lister(&sauvegarde::dossier(&coffre));
+    let choix = if voulue == "derniere" {
+        toutes.last()
+    } else {
+        toutes.iter().find(|p| nom(p) == voulue)
+    };
+    let Some(s) = choix else {
+        bail!("sauvegarde « {voulue} » introuvable (liste : embryon coffre --sauvegardes)");
+    };
+    eprintln!("Sauvegarde du {}.", nom(s));
+    let ancien = sauvegarde::restaurer(s, &coffre, |d| {
+        Ok(if secours {
+            Vault::open_with_recovery(d, &read_secret("Code de secours : ")?)?
+        } else {
+            Vault::open(
+                d,
+                &read_secret("Mot de passe (celui du jour de la sauvegarde) : ")?,
+            )?
+        })
+    })?;
+    println!("Sauvegarde remise en place.");
+    if let Some(a) = ancien {
+        println!("L'ancien coffre est gardé dans {}.", a.display());
+    }
+    Ok(())
 }
 
 pub fn run(cfg: &Config, args: Args) -> Result<()> {
     let dir = cfg.vault_dir();
+    if args.sauvegardes {
+        let d = sauvegarde::dossier(&dir);
+        let l = sauvegarde::lister(&d);
+        println!("{} sauvegarde(s) dans {}", l.len(), d.display());
+        for s in l {
+            println!("- {}", nom(&s));
+        }
+        return Ok(());
+    }
+    if let Some(n) = &args.restaurer {
+        return restaurer(cfg, n, args.secours);
+    }
     if !Vault::exists(&dir) {
         bail!("aucun coffre : il sera créé au premier « embryon chat »");
     }
@@ -102,6 +164,11 @@ pub fn run(cfg: &Config, args: Args) -> Result<()> {
         let pw = read_secret("Mot de passe actuel : ")?;
         Vault::open(&dir, &pw)?
     };
+    if args.sauvegarder {
+        let s = Memory::open(&vault)?.sauvegarder(&dir)?;
+        println!("Sauvegarde vérifiée : {}", s.display());
+        return Ok(());
+    }
     let a = rpassword::prompt_password("Nouveau mot de passe : ")?;
     let b = rpassword::prompt_password("Confirme-le : ")?;
     if a != b {
@@ -109,5 +176,6 @@ pub fn run(cfg: &Config, args: Args) -> Result<()> {
     }
     vault.change_password(&a, KdfParams::default())?;
     eprintln!("Mot de passe changé. Le code de secours reste le même.");
+    eprintln!("Les sauvegardes déjà faites gardent l'ancien mot de passe.");
     Ok(())
 }

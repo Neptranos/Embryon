@@ -353,7 +353,9 @@ mod tests {
     #[test]
     fn beaucoup_d_erreurs_ne_bloquent_pas() {
         let Some(r) = rust() else { return };
-        let corps: String = (0..400).map(|i| format!("let a{i}: i32 = \"x\";\n")).collect();
+        let corps: String = (0..400)
+            .map(|i| format!("let a{i}: i32 = \"x\";\n"))
+            .collect();
         let debut = std::time::Instant::now();
         let i = r
             .executer(

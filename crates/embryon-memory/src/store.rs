@@ -86,7 +86,9 @@ pub struct StoredMessage {
 
 /// La mémoire d'Embryon, ouverte.
 pub struct Memory {
-    conn: Connection,
+    pub(crate) conn: Connection,
+    /// Clé SQLCipher, pour les copies de sauvegarde et les sous-clés des fichiers scellés.
+    pub(crate) cle: zeroize::Zeroizing<String>,
     dim: Option<usize>,
 }
 
@@ -148,7 +150,11 @@ impl Memory {
         .context("mémoire illisible : clé incorrecte ou fichier abîmé")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let mut mem = Self { conn, dim: None };
+        let mut mem = Self {
+            conn,
+            cle: zeroize::Zeroizing::new(key.to_owned()),
+            dim: None,
+        };
         mem.migrate()?;
         mem.dim = mem.meta("embedding_dim")?.and_then(|d| d.parse().ok());
         Ok(mem)
