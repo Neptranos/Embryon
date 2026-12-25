@@ -13,14 +13,15 @@
       ajoute la cible wasm32-wasip1 à Rust) ;
     - TACO-verified (MIT) : 12 898 problèmes de programmation compétitive aux solutions
       vérifiées, avec leurs tests d'entrée / sortie ;
-    - rStar-Coder (Microsoft, CC BY 4.0) : problèmes synthétiques aux tests validés par
-      vérification croisée (les -RStar premiers, 6 000 par défaut).
+    - rStar-Coder (Microsoft, CC BY 4.0), facultatif (-RStar 6000) : problèmes synthétiques
+      aux tests validés par vérification croisée. L'API de lecture de Hugging Face ne sert
+      pas encore ce jeu (trop gros) : un échec n'arrête pas l'installation.
     HumanEval et MBPP 11-510 servent d'examen final : jamais appris ni utilisés la nuit.
     Rangés dans %LOCALAPPDATA%\Embryon\exercices (~60 Mo). L'application elle-même ne
     va jamais sur Internet : c'est ce script qui télécharge.
 #>
 [CmdletBinding()]
-param([switch] $Force, [int] $RStar = 6000)
+param([switch] $Force, [int] $RStar = 0)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -102,11 +103,15 @@ Get-PagesHf -Jeu 'likaixin/TACO-verified' -Config 'default' -Split 'train' -Max 
                     starter_code = $x.starter_code; input_output = $x.input_output }
     }
 if ($RStar -gt 0) {
+  try {
     Get-PagesHf -Jeu 'microsoft/rStar-Coder' -Config 'synthetic_rl_testcase' -Split 'train' -Max $RStar -Min 500000 `
         -Fichier (Join-Path $Dest 'rstar-coder.jsonl') -Garder {
             param($x)
             [ordered]@{ question_id = $x.question_id; question = $x.question; inputs = $x.inputs; outputs = $x.outputs }
         }
+  } catch {
+    Write-Host "  ! rStar-Coder indisponible : $($_.Exception.Message)" -ForegroundColor DarkYellow
+  }
 }
 
 # Rust → WebAssembly pour le bac à sable.

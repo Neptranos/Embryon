@@ -313,8 +313,9 @@ Mesure réparée d'abord (audit) :
   arrivent un jour : CodeContests test/valid, Exercism, ClassEval, BBEH, GPQA, reasoning-gym.
 
 Données libres ajoutées (`scripts/windows/evolution.ps1`, `concours.rs`) : **TACO-verified** (MIT,
-12 898 problèmes aux solutions vérifiées) et **rStar-Coder** `synthetic_rl_testcase` (Microsoft, CC BY 4.0,
-6 000 par défaut). Tests d'entrée standard ou de fonction, comparés mot à mot ; 15 % de chaque source
+12 898 problèmes aux solutions vérifiées, téléchargés en entier en CI Windows) et, en option
+(`-RStar 6000`), **rStar-Coder** `synthetic_rl_testcase` (Microsoft, CC BY 4.0) : l'API de lecture de
+Hugging Face ne le sert pas (trop gros), il faudra passer par ses fichiers parquet. Tests d'entrée standard ou de fonction, comparés mot à mot ; 15 % de chaque source
 réservés au banc de nuit. Écartées : KodCode (CC BY-NC), LiveCodeBench (licence floue), traces longues
 d'OpenCodeReasoning (trop longues pour E4B, à reprendre).
 
