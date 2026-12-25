@@ -28,13 +28,23 @@ pub fn description(r: &Recette) -> String {
             "Il s'exécute en WebAssembly dans le bac à sable (ni Internet, ni accès à tes fichiers).\n"
         }
         Execution::Compilateur { .. } => {
-            "C'est un compilateur qui tourne sur ton PC ; seuls les programmes qu'il produit \
-             s'exécutent, en WebAssembly dans le bac à sable.\n"
+            "Attention : c'est un compilateur qui tourne sur ton PC, hors du bac à sable, avec \
+             les mêmes droits que toi. Seuls les programmes qu'il produit sont isolés.\n"
         }
     });
+    if let Execution::Compilateur { commande, env } = &r.execution {
+        d.push_str(&format!("Commande lancée :\n  {}\n", commande.join(" ")));
+        for (k, v) in env {
+            d.push_str(&format!("  avec {k}={v}\n"));
+        }
+    }
     d.push_str("Téléchargements :\n");
     for t in &r.installation {
         d.push_str(&format!("- {}\n", t.url));
+        match &t.sha256 {
+            Some(h) => d.push_str(&format!("  empreinte vérifiée : {h}\n")),
+            None => d.push_str("  sans empreinte publiée\n"),
+        }
     }
     if !r.exercices.is_empty() {
         d.push_str(&format!(
@@ -148,6 +158,40 @@ fn lancer_script(cfg: &Config, r: &Recette, dossier: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn la_carte_montre_la_commande_du_compilateur() {
+        let r = Recette::lire(&format!(
+            r#"
+id = "go"
+nom = "Go"
+extension = "go"
+projet = "https://tinygo.org"
+licence = "BSD-3-Clause"
+essai_reussi = "a"
+essai_echec = "b"
+
+[execution]
+mode = "compilateur"
+commande = ["tinygo/bin/tinygo", "build", "-target=wasip1", "-o", "{{sortie}}", "{{source}}"]
+env = {{ GOROOT = "{{dossier}}/go" }}
+
+[[installation]]
+url = "https://github.com/tinygo-org/tinygo/releases/download/v0/tinygo.zip"
+fichier = "tinygo.zip"
+sha256 = "{}"
+"#,
+            "ab".repeat(32)
+        ))
+        .unwrap();
+        let d = description(&r);
+        assert!(d.contains("tinygo/bin/tinygo build -target=wasip1 -o {sortie} {source}"));
+        assert!(d.contains("GOROOT={dossier}/go"));
+        assert!(d.contains(&"ab".repeat(32)));
+        assert!(d.contains("hors du bac à sable"));
+    }
+
     #[test]
     fn script_embarque() {
         assert!(super::SCRIPT.contains("param("));

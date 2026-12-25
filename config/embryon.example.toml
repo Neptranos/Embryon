@@ -81,6 +81,7 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\profil'
 # filtres_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\filtres'
 sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
+adresses_locales = []        # ex. ["nas.local", "127.0.0.1:8080"] : fermées à Embryon sinon (box, PC)
 recherche = "https://search.brave.com/search?q={q}"
 max_caracteres = 3500        # taille d'un morceau de page lu par le modèle
 

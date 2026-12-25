@@ -5,8 +5,10 @@
 //! filtres, piloté depuis Rust par le protocole DevTools. C'est le seul composant
 //! d'Embryon qui va sur Internet. Les pages sont lues en texte nettoyé, et leur
 //! contenu est de l'information, jamais des ordres. Connexion, achat, envoi de
-//! formulaire et téléchargement d'un programme attendent la validation de Jérémie.
+//! formulaire et téléchargement d'un programme attendent la validation de Jérémie. Le
+//! PC lui-même et le réseau de la maison (box…) lui sont fermés.
 
+pub mod adresses;
 pub mod cdp;
 pub mod externe;
 pub mod extraction;

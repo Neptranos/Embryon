@@ -875,8 +875,10 @@ impl ToolBox for Outils {
                  alias, extension, projet, licence, prelude (optionnel), exercices, essai_reussi \
                  (programme qui doit réussir), essai_echec (assertion fausse : doit échouer), \
                  [execution] mode = \"interprete\" (wasm, args avec {fichier}) ou mode = \
-                 \"compilateur\" (commande avec {source} et {sortie}), et [[installation]] url, \
-                 fichier, extraire (zip, tar.gz : optionnel), sha256 (optionnel). Jérémie voit la \
+                 \"compilateur\" (commande avec {source} et {sortie} ; le compilateur est un \
+                 chemin relatif dans le dossier installé), et [[installation]] url, fichier, \
+                 extraire (zip, tar.gz : optionnel), sha256 (obligatoire pour un compilateur). \
+                 Préfère un interpréteur en .wasm : il reste isolé. Jérémie voit la \
                  recette et doit accepter : rien n'est téléchargé sans son accord. En cas d'échec, \
                  corrige la recette et réessaie.",
                 vec![p_str("recette", "La recette complète, en TOML")],
