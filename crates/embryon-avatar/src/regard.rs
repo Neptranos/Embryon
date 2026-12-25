@@ -81,7 +81,10 @@ impl Vignette {
                 s += d;
             }
         }
-        (s > 0.0).then(|| (sx / s / VIGNETTE_L as f32, sy / s / VIGNETTE_H as f32))
+        (s > 0.0).then_some((
+            sx / s.max(f32::MIN_POSITIVE) / VIGNETTE_L as f32,
+            sy / s.max(f32::MIN_POSITIVE) / VIGNETTE_H as f32,
+        ))
     }
 }
 
