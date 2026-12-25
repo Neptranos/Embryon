@@ -71,7 +71,27 @@ pub fn veiller(
         return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
     }
     let sujets = veille::lire_sujets(&r);
-    let sujets = deja.choisir(sujets, cfg.evolution.veille_sujets, &jour);
+    // Pas de nombre imposé : ceux qu'elle a choisis, ou ceux de son programme, bornés seulement
+    // par le temps qu'elle s'est donné.
+    let max = match cfg.evolution.veille_sujets {
+        0 => usize::MAX,
+        n => n,
+    };
+    let programme = embryon_esprit::programme(memory).ok().flatten();
+    let mut sujets = sujets;
+    if let Some(p) = &programme {
+        for s in &p.sujets {
+            sujets.push(veille::Sujet {
+                sujet: s.clone(),
+                pourquoi: p.pourquoi.clone(),
+                recherche: s.clone(),
+            });
+        }
+    }
+    let sujets = deja.choisir(sujets, max, &jour);
+    let fin = programme.filter(|p| p.curiosite_min > 0).map(|p| {
+        std::time::Instant::now() + std::time::Duration::from_secs(p.curiosite_min as u64 * 60)
+    });
 
     // 2. Se renseigner sur chacun.
     let permis = outils_lecture(tools);
@@ -80,7 +100,7 @@ pub fn veiller(
     }
     let mut faits = Vec::new();
     for s in sujets {
-        if arret.load(Ordering::SeqCst) {
+        if arret.load(Ordering::SeqCst) || fin.is_some_and(|f| std::time::Instant::now() >= f) {
             break;
         }
         progres(&format!("Veille : je me renseigne sur « {} »…", s.sujet));

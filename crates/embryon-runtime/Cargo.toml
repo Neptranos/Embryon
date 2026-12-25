@@ -18,4 +18,5 @@ embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
 embryon-evolution.workspace = true
+embryon-esprit.workspace = true
 embryon-sandbox.workspace = true

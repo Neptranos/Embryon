@@ -7,7 +7,7 @@ pub mod config;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{
-    AvatarConfig, BrowserConfig, Config, EvolutionConfig, MemoryConfig, ModelSpec,
+    AvatarConfig, BrowserConfig, Config, EspritConfig, EvolutionConfig, MemoryConfig, ModelSpec,
     PerceptionConfig, VoiceConfig,
 };
 
