@@ -64,7 +64,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             },
         )?;
         for c in pending {
-            let added = souvenirs::extract(&model, &memory, embedder.as_mut(), c)?;
+            let added = souvenirs::extract_avec_modele(&model, &memory, embedder.as_mut(), c)?;
             println!(
                 "Conversation n°{c} : {} souvenir(s) retenu(s).",
                 added.len()

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod apprentissage;
+pub mod contexte;
 pub mod docs;
 pub mod evolution;
 pub mod index;

@@ -10,7 +10,8 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Démarrer (Windows 11)
 
-1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le, par exemple dans `C:\Embryon`.
+1. Télécharge le dépôt (bouton **Code → Download ZIP** sur GitHub) et décompresse-le (sur le PC de Jérémie : `L:\Embryon`).
+   Pour que tout reste dans ce dossier, crée dedans un dossier vide `donnees` avant l'étape 2.
 2. Double-clic sur **`INSTALLER.cmd`** : installe les outils, compile, télécharge les modèles (~27 Go). Compte 1 h environ.
 3. Double-clic sur **`TESTER.cmd`** : test LoRA en Vulkan, puis mesure de vitesse. Le résumé est copié dans le presse-papiers.
 4. Double-clic sur **`EMBRYON.cmd`** : ouvre la fenêtre de discussion (coffre, souvenirs, images, navigateur intégré
@@ -47,7 +48,13 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | `crates/embryon-core` | Rust | configuration, chemins, charte par défaut (`config/charte.md`) |
 | `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4, mesures, LoRA, embeddings |
 | `crates/embryon-memory` | Rust → C | coffre chiffré (Argon2id + XChaCha20-Poly1305), mémoire SQLCipher, recherche plein texte et vectorielle (sqlite-vec) |
-| `apps/embryon` | Rust | l'exécutable `embryon` (ligne de commande en phase 1, interface Tauri en phase 2) |
+| `crates/embryon-runtime` | Rust | l'agent : conversation, contexte, souvenirs, outils, travail de fond |
+| `crates/embryon-evolution` | Rust | experts LoRA : exercices, banc, registre, aiguilleur |
+| `crates/embryon-voice` | Rust → C++ | voix (sherpa-onnx) : réveil, reconnaissance, synthèse, empreinte |
+| `crates/embryon-perception`, `-browser`, `-sandbox`, `-images`, `-medias`, `-avatar` | Rust | capteurs et appareils, navigateur, bac à sable WASM, images et vidéos, lecture de documents, avatar |
+| `apps/embryon-ui` | Rust + JS | la fenêtre (`embryon-fenetre`, Tauri 2) et l'avatar |
+| `apps/embryon-voix` | Rust | conversation vocale en console |
+| `apps/embryon` | Rust | l'exécutable `embryon` en ligne de commande |
 | `scripts/windows` | PowerShell | installation en un clic, tests |
 | `data/lora-test` | JSONL | jeu de données du test LoRA (généré par `tools/generer_lora_test.py`) |
 | QVAC Fabric (téléchargé) | C++/Vulkan | fork de llama.cpp qui entraîne les LoRA en Vulkan, lancé par Embryon |

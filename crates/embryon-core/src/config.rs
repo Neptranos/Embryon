@@ -25,8 +25,10 @@ pub struct ModelSpec {
     pub file: PathBuf,
     /// Nombre de couches envoyées au GPU (999 = toutes).
     pub n_gpu_layers: u32,
-    /// Taille du contexte en tokens.
+    /// Taille du contexte en tokens (0 = la plus grande qui tient sur la carte).
     pub n_ctx: u32,
+    /// Réflexion avant de répondre aux demandes difficiles : tokens au plus (0 = jamais).
+    pub reflexion: u32,
     /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
     /// (utile si le modèle ne tient pas entièrement sur la carte).
     pub moe_on_cpu: bool,
@@ -39,7 +41,8 @@ impl Default for ModelSpec {
         Self {
             file: PathBuf::new(),
             n_gpu_layers: 999,
-            n_ctx: 8192,
+            n_ctx: 0,
+            reflexion: 2048,
             moe_on_cpu: false,
             mmproj: None,
         }
@@ -161,6 +164,9 @@ pub struct MemoryConfig {
     pub recall: usize,
     /// Distance cosinus maximale pour qu'un souvenir soit jugé pertinent (0 = identique, 2 = opposé).
     pub max_distance: f64,
+    /// Couches du modèle d'embeddings sur la carte graphique. 0 = processeur : il est
+    /// petit, et la carte est réservée au cœur et à son contexte.
+    pub n_gpu_layers: u32,
 }
 
 impl Default for MemoryConfig {
@@ -169,6 +175,7 @@ impl Default for MemoryConfig {
             embedding_model: PathBuf::from("bge-m3-Q8_0.gguf"),
             recall: 6,
             max_distance: 0.6,
+            n_gpu_layers: 0,
         }
     }
 }
@@ -369,13 +376,11 @@ impl Default for Config {
             core: ModelSpec {
                 file: PathBuf::from("gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"),
                 mmproj: Some(PathBuf::from("mmproj-gemma-4-26B-A4B-it-F16.gguf")),
-                n_ctx: 8192,
                 ..ModelSpec::default()
             },
             reflex: ModelSpec {
                 file: PathBuf::from("gemma-4-E4B-it-Q8_0.gguf"),
                 mmproj: Some(PathBuf::from("mmproj-gemma-4-E4B-it-F16.gguf")),
-                n_ctx: 8192,
                 ..ModelSpec::default()
             },
             training: TrainingConfig::default(),

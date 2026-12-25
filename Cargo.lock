@@ -1870,6 +1870,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "llama-cpp-2",
+ "llama-cpp-sys-2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1983,6 +1984,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tracing",
+ "tracing-subscriber",
  "windows",
  "windows-future",
 ]

@@ -124,6 +124,22 @@ pub struct BenchResult {
     pub gpu_free_after: Option<usize>,
 }
 
+/// Note dans le journal la raison donnée par le moteur quand il arrête tout le programme
+/// (mémoire de la carte épuisée, par exemple) : le processus meurt juste après.
+pub fn noter_arrets() {
+    unsafe extern "C" fn noter(message: *const std::os::raw::c_char) {
+        if !message.is_null() {
+            // SAFETY : ggml donne une chaîne C valide pendant l'appel.
+            let m = unsafe { std::ffi::CStr::from_ptr(message) };
+            tracing::error!("arrêt du moteur : {}", m.to_string_lossy());
+        }
+    }
+    // SAFETY : fonction statique, valable tout le programme.
+    unsafe {
+        llama_cpp_sys_2::ggml_set_abort_callback(Some(noter));
+    }
+}
+
 /// Point d'entrée : initialise llama.cpp une seule fois par processus.
 pub struct Engine {
     backend: LlamaBackend,
@@ -193,6 +209,19 @@ impl Engine {
     }
 }
 
+/// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
+/// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
+/// égale. Il faut garder de la place pour le lecteur d'images (~1,2 Go) et ses calculs.
+/// `None` (pas de carte) : la taille sûre.
+pub fn taille_auto(libre: Option<usize>) -> u32 {
+    const GO: usize = 1 << 30;
+    match libre {
+        Some(l) if l >= 11 * GO / 4 => 32_768,
+        Some(l) if l >= 9 * GO / 4 => 16_384,
+        _ => 8_192,
+    }
+}
+
 /// Un modèle chargé en mémoire.
 pub struct Model<'e> {
     engine: &'e Engine,
@@ -222,6 +251,23 @@ impl<'e> Model<'e> {
     /// Taille en octets et nombre de paramètres.
     pub fn size_and_params(&self) -> (u64, u64) {
         (self.model.size(), self.model.n_params())
+    }
+
+    /// Taille de contexte à utiliser : celle demandée, ou (0) la plus grande qui tient
+    /// sans risque sur la carte graphique.
+    pub fn taille_contexte(&self, demandee: u32) -> u32 {
+        if demandee > 0 {
+            return demandee;
+        }
+        let libre = self.engine.gpu_free_memory();
+        let n = taille_auto(libre).min(self.model.n_ctx_train().max(512));
+        tracing::info!("contexte : {n} tokens (mémoire libre : {libre:?})");
+        n
+    }
+
+    /// Mémoire libre sur la carte graphique.
+    pub(crate) fn memoire_libre(&self) -> Option<usize> {
+        self.engine.gpu_free_memory()
     }
 
     pub(crate) fn backend(&self) -> &LlamaBackend {
@@ -306,5 +352,17 @@ impl<'e> Model<'e> {
             gpu_free_before,
             gpu_free_after,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::taille_auto;
+
+    #[test]
+    fn taille_du_contexte() {
+        assert_eq!(taille_auto(None), 8192);
+        assert_eq!(taille_auto(Some(5 << 29)), 16_384);
+        assert_eq!(taille_auto(Some(6 << 30)), 32_768);
     }
 }

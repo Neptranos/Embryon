@@ -50,6 +50,7 @@ header .actions { display: flex; gap: 8px; }
 .bulle code { background: var(--fond); padding: 1px 5px; border-radius: 4px; }
 .bulle pre { background: var(--fond); padding: 10px; border-radius: 8px; overflow-x: auto; white-space: pre; }
 .curseur::after { content: "▍"; animation: clignote 1s steps(2) infinite; color: var(--accent); }
+.reflechit::before { content: "Je réfléchis…"; opacity: .6; font-style: italic; }
 @keyframes clignote { 50% { opacity: 0; } }
 
 footer { border-top: 1px solid var(--bord); padding: 12px max(18px, calc(50% - 400px)); }
