@@ -22,3 +22,6 @@ embryon-llm.workspace = true
 embryon-memory.workspace = true
 embryon-evolution.workspace = true
 embryon-sandbox.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

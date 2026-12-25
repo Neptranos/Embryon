@@ -19,7 +19,6 @@ use crate::hello::Porte;
 const PERMISES: &[&str] = &[
     "verrou_ouvrir",
     "verrou_etat",
-    "quitter",
     "navigateur_placer",
     "avatar_visible",
 ];

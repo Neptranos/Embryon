@@ -447,7 +447,8 @@ listen("embryon-fermeture", () => {
   pret = false;
   actualiserSaisie();
   montrer("ecran-chargement");
-  $("chargement-texte").textContent = "Je relis notre conversation pour m'en souvenir…";
+  $("chargement-texte").textContent =
+    "Je relis notre conversation pour m'en souvenir… Ferme encore une fois pour ne pas attendre.";
 });
 
 listen("embryon", ({ payload: ev }) => {
@@ -562,9 +563,6 @@ listen("embryon", ({ payload: ev }) => {
       } else {
         $("chargement-texte").textContent = "Erreur : " + ev.message;
       }
-      break;
-    case "closed":
-      invoke("quitter");
       break;
   }
 });

@@ -818,6 +818,7 @@ fn run(
         groupes: BTreeSet::new(),
         poses: Vec::new(),
     };
+    recuperer_echange_coupe(&memory)?;
     let mut conversation = memory.new_conversation()?;
     let mut etat: Option<embryon_llm::EtatSession> = None;
     // Documents scannés en cours de lecture, une page à la fois entre deux messages.
@@ -1223,6 +1224,16 @@ fn run(
                                 }
                                 prompt.push_str(&note);
                             }
+                            let said = if image.is_some() {
+                                format!("[image] {text}")
+                            } else {
+                                text.clone()
+                            };
+                            // Noté avant de répondre : un arrêt brutal ne le perd pas.
+                            memory.set_meta(
+                                CLE_EN_COURS,
+                                &serde_json::to_string(&(conversation, &said))?,
+                            )?;
                             let (answer, stats) = if let Some(id) = &delegue {
                                 if second.is_none() {
                                     emit(Event::Progress {
@@ -1311,11 +1322,6 @@ fn run(
                                     emit,
                                 )?
                             };
-                            let said = if image.is_some() {
-                                format!("[image] {text}")
-                            } else {
-                                text.clone()
-                            };
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,
@@ -1328,6 +1334,7 @@ fn run(
                                 answer.clone()
                             };
                             memory.add_message(conversation, "assistant", &garde)?;
+                            memory.set_meta(CLE_EN_COURS, "")?;
                             disc.fil.tours.push((said, garde));
                             // Une réponse arrêtée en route n'apprend rien.
                             if !stats.interrompue {
@@ -1618,6 +1625,9 @@ fn run(
                     }
                     let message = format!("{e:#}");
                     tracing::warn!("demande en échec : {message}");
+                    if id_message.is_some() {
+                        memory.set_meta(CLE_EN_COURS, "")?;
+                    }
                     emit(match id_message {
                         Some(id) => {
                             // Contexte peut-être à moitié écrit : refait au prochain message.
@@ -1732,6 +1742,26 @@ fn run(
             message: "Je reprends ma place sur la carte graphique…".into(),
         });
     }
+}
+
+/// Message auquel Embryon est en train de répondre : (conversation, texte).
+const CLE_EN_COURS: &str = "message_en_cours";
+
+/// Au lancement : range dans sa conversation le message dont la réponse a été coupée par un
+/// arrêt brutal (coupure de courant, programme arrêté de force).
+fn recuperer_echange_coupe(memory: &Memory) -> Result<()> {
+    let Some(v) = memory.meta(CLE_EN_COURS)?.filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    if let Ok((conversation, said)) = serde_json::from_str::<(i64, String)>(&v) {
+        memory.add_message(conversation, "user", &said)?;
+        memory.add_message(
+            conversation,
+            "assistant",
+            "[réponse coupée : je me suis arrêtée brusquement]",
+        )?;
+    }
+    memory.set_meta(CLE_EN_COURS, "")
 }
 
 /// Fait la prochaine tâche de fond due (une à la fois), et ne prévient Jérémie que s'il
@@ -2019,6 +2049,25 @@ mod tests {
             id: 1,
             contexte: None,
         }
+    }
+
+    #[test]
+    fn message_coupe_par_un_arret_retrouve() {
+        let d = tempfile::tempdir().unwrap();
+        let kdf = embryon_memory::KdfParams::insecure_for_tests();
+        let (v, _) = Vault::create(d.path(), "mot de passe", kdf).unwrap();
+        let m = Memory::open(&v).unwrap();
+        let c = m.new_conversation().unwrap();
+        m.set_meta(
+            CLE_EN_COURS,
+            &serde_json::to_string(&(c, "Bonjour")).unwrap(),
+        )
+        .unwrap();
+        recuperer_echange_coupe(&m).unwrap();
+        recuperer_echange_coupe(&m).unwrap();
+        let messages = m.messages(c).unwrap();
+        assert_eq!(messages.len(), 2, "une seule fois");
+        assert_eq!(messages[0].content, "Bonjour");
     }
 
     #[test]

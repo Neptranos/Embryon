@@ -24,8 +24,9 @@ mod verrou;
 mod vision;
 mod voix;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use embryon_core::{Approbations, Config};
 use embryon_perception::{Accessoire, Capteur, Capteurs, EtatCapteur};
@@ -104,24 +105,92 @@ fn agent_stop(
     approbations.tout_refuser();
 }
 
-/// Commence la fermeture : la page l'annonce, l'agent relit d'abord la conversation.
-fn fermeture(app: &tauri::AppHandle) {
-    let _ = app.emit_to("main", "embryon-fermeture", ());
-    app.state::<Arc<Approbations>>().tout_refuser();
-    app.state::<Arc<Voix>>().arreter();
-    app.state::<AgentHandle>().send(Request::Quit);
+/// Où en est la fermeture. Elle se décide ici, sans compter sur la page ni sur le fil de la
+/// fenêtre : l'un ou l'autre peut être bloqué.
+#[derive(Default)]
+struct Fermeture {
+    demandee: Mutex<Option<Instant>>,
+    agent_fini: AtomicBool,
+    en_sortie: AtomicBool,
 }
 
-/// Ferme l'application (appelé par la page une fois la conversation relue).
-#[tauri::command]
-fn quitter(
-    app: tauri::AppHandle,
-    nav: tauri::State<'_, Arc<NavHolder>>,
-    voix: tauri::State<'_, Arc<Voix>>,
-) {
-    voix.arreter();
-    nav.fermer();
-    app.exit(0);
+/// Temps laissé à l'agent pour relire la conversation. Au-delà, elle sera relue au prochain
+/// lancement : les messages, eux, sont déjà enregistrés.
+const RELECTURE_MAX: Duration = Duration::from_secs(120);
+
+/// Commence la fermeture : la page l'annonce, l'agent relit d'abord la conversation.
+/// Redemandée pendant la relecture, elle est immédiate.
+fn fermeture(app: &tauri::AppHandle) {
+    let f = app.state::<Fermeture>();
+    // Une même demande peut arriver par plusieurs fenêtres à la fois (celles de l'avatar).
+    let depuis = {
+        let mut d = f.demandee.lock().unwrap();
+        let depuis = d.map(|t| t.elapsed());
+        d.get_or_insert_with(Instant::now);
+        depuis
+    };
+    if depuis.is_some_and(|d| d < Duration::from_secs(2)) {
+        return;
+    }
+    // En premier : rien de ce qui suit ne doit pouvoir empêcher l'enregistrement.
+    app.state::<AgentHandle>().send(Request::Quit);
+    if depuis.is_some() || f.agent_fini.load(Ordering::SeqCst) {
+        sortir(app);
+        return;
+    }
+    let _ = app.emit_to("main", "embryon-fermeture", ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.state::<Arc<Approbations>>().tout_refuser();
+        let voix = app.state::<Arc<Voix>>().inner().clone();
+        std::thread::spawn(move || voix.arreter());
+        std::thread::sleep(RELECTURE_MAX);
+        tracing::warn!("l'agent n'a pas fini de relire : fermeture quand même");
+        sortir(&app);
+    });
+}
+
+/// L'agent s'est arrêté : plus rien à attendre, si la fermeture est demandée.
+fn agent_termine(app: &tauri::AppHandle) {
+    let f = app.state::<Fermeture>();
+    f.agent_fini.store(true, Ordering::SeqCst);
+    if f.demandee.lock().unwrap().is_some() {
+        sortir(app);
+    }
+}
+
+/// Quitte pour de bon, même si le micro, le navigateur ou la fenêtre ne répondent plus.
+fn sortir(app: &tauri::AppHandle) {
+    if app
+        .state::<Fermeture>()
+        .en_sortie
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (fini, attente) = std::sync::mpsc::channel();
+        let a = app.clone();
+        std::thread::spawn(move || {
+            a.state::<Arc<Voix>>().arreter();
+            a.state::<Arc<NavHolder>>().fermer();
+            let _ = fini.send(());
+        });
+        let _ = attente.recv_timeout(Duration::from_secs(5));
+        app.exit(0);
+        std::thread::sleep(Duration::from_secs(8));
+        tracing::warn!("la fenêtre ne répond pas : arrêt forcé");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/PID", &std::process::id().to_string()])
+                .creation_flags(0x0800_0000) // sans fenêtre de console
+                .status();
+        }
+        std::process::abort();
+    });
 }
 
 // ------------------------------------------------------------------ capteurs
@@ -378,7 +447,6 @@ fn main() {
             agent_stop,
             reglages_lire,
             reglages_changer,
-            quitter,
             capteurs_etat,
             capteur_basculer,
             capturer,
@@ -542,11 +610,17 @@ fn main() {
                 });
             });
             let porte_agent = porte.clone();
+            let fin = handle.clone();
+            app.manage(Fermeture::default());
             let agent = agent::spawn_with_tools(
                 cfg.clone(),
                 use_reflex,
                 Some(Box::new(tools)),
                 move |event: Event| {
+                    // Sans passer par la porte : elle peut être fermée ou attendre un doigt.
+                    if matches!(event, Event::Closed { .. }) {
+                        agent_termine(&fin);
+                    }
                     porte_agent.passer(event, &livrer, refus.clone());
                 },
             );
@@ -580,13 +654,11 @@ fn main() {
             // Fermer la fenêtre = laisser Embryon relire la conversation d'abord.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if window.label() != "main" {
-                    // Les fenêtres de l'avatar ne se ferment pas : on la range.
-                    window.state::<Arc<avatar::Avatar>>().afficher(false);
-                    return;
-                }
+                // Les fenêtres de l'avatar n'ont ni croix ni clavier : une demande de fermeture
+                // qui leur arrive vient d'un autre programme et vise Embryon entière.
                 let app = window.app_handle();
-                if app.state::<Config>().fenetre.rester_active
+                if window.label() == "main"
+                    && app.state::<Config>().fenetre.rester_active
                     && app.tray_by_id("embryon").is_some()
                 {
                     let _ = window.hide();

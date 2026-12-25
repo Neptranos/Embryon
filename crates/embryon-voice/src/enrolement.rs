@@ -79,12 +79,12 @@ mod tests {
             e.lire("Il fait beau.", 2.0, || Some(vec![1.0, 0.0])),
             Lecture::ARefaire
         ));
-        for i in 0..PHRASES.len() {
+        for (i, phrase) in PHRASES.iter().enumerate() {
             assert!(matches!(
-                e.lire(PHRASES[i], 0.5, || Some(vec![1.0, 0.0])),
+                e.lire(phrase, 0.5, || Some(vec![1.0, 0.0])),
                 Lecture::ARefaire
             ));
-            match e.lire(PHRASES[i], 3.0, || Some(vec![1.0, 0.1 * i as f32])) {
+            match e.lire(phrase, 3.0, || Some(vec![1.0, 0.1 * i as f32])) {
                 Lecture::Suivante(n) => assert_eq!(n, i + 1),
                 Lecture::Finie(p) => {
                     assert_eq!(i, PHRASES.len() - 1);

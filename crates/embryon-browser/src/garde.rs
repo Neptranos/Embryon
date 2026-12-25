@@ -209,9 +209,10 @@ pub fn deguise(nom: &str, debut: &[u8]) -> Option<&'static str> {
         "un programme Linux"
     } else if debut.starts_with(&[0x4c, 0, 0, 0, 1, 0x14, 2, 0]) {
         "un raccourci Windows"
-    } else if debut.starts_with(b"PK\x03\x04") && ext != "epub" {
-        "une archive"
-    } else if debut.starts_with(b"Rar!") || debut.starts_with(b"7z\xbc\xaf\x27\x1c") {
+    } else if (debut.starts_with(b"PK\x03\x04") && ext != "epub")
+        || debut.starts_with(b"Rar!")
+        || debut.starts_with(b"7z\xbc\xaf\x27\x1c")
+    {
         "une archive"
     } else if debut.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
         "un installateur ou un ancien document Office"
