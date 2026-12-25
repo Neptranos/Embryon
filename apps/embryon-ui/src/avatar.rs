@@ -204,7 +204,19 @@ impl Avatar {
                     e.activite_fin = Some(t + 30.0);
                 }
             }
-            Event::Answer { .. } | Event::Echec { .. } | Event::Error { .. } => {
+            Event::Answer { text, .. } => {
+                e.activite_fin = Some(t + 1.0);
+                // Ce qu'elle vient d'écrire colore son humeur.
+                let (v, en, confiance) = embryon_avatar::humeur::lire_texte(text);
+                if confiance > 0.0 {
+                    e.cerveau.ressentir(v, en, 0.5 * confiance);
+                }
+            }
+            Event::Echec { .. } => {
+                e.activite_fin = Some(t + 1.0);
+                e.cerveau.ressentir(-0.4, 0.4, 0.4);
+            }
+            Event::Error { .. } => {
                 e.activite_fin = Some(t + 1.0);
             }
             Event::CoupDOeil { reponse } => {
@@ -278,6 +290,38 @@ impl Avatar {
             10.0,
         );
         Ok(())
+    }
+
+    /// Outil « changer_apparence » : Embryon règle sa lumière elle-même, dans le cadre.
+    pub fn changer_apparence(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let t = self.t();
+        let retour = args
+            .get("automatique")
+            .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("oui"));
+        let mut e = self.etat.lock().unwrap();
+        if retour {
+            e.cerveau.choisir_apparence(Default::default(), t, 0.0);
+            drop(e);
+            self.journal("apparence : retour à l'automatique".into());
+            return Ok("ta lumière suit de nouveau ton humeur toute seule".into());
+        }
+        let (a, duree, notes) = embryon_avatar::apparence::depuis_outil(args)?;
+        if a.est_vide() {
+            return Err("aucun réglage donné".into());
+        }
+        e.cerveau.choisir_apparence(a.clone(), t, duree * 60.0);
+        drop(e);
+        self.journal(format!("apparence choisie pour {duree:.0} min : {a:?}"));
+        let mut r =
+            format!("ta lumière change (pendant {duree:.0} min, puis retour à l'automatique)");
+        if !notes.is_empty() {
+            r.push_str(" ; dans le cadre : ");
+            r.push_str(&notes.join(", "));
+        }
+        Ok(r)
     }
 
     // ------------------------------------------------------------ gestes
@@ -377,6 +421,11 @@ impl Avatar {
                 .map(|p| Vec2::new(p.x as f32, p.y as f32));
             let ecran_allume = self.capteurs.est_allume(Capteur::Ecran);
             let t = self.t();
+            let heure_locale = {
+                use chrono::{Datelike, Timelike};
+                let n = chrono::Local::now();
+                (n.hour() as f32 + n.minute() as f32 / 60.0, n.month())
+            };
 
             // Décisions, sous le verrou ; les fenêtres sont touchées après.
             let (sortie, demi, rayon, tenue, capturer) = {
@@ -419,6 +468,8 @@ impl Avatar {
                     eveillee: e.eveillee,
                     regarde_ecran: regarde,
                     presence: false,
+                    heure: heure_locale.0,
+                    mois: heure_locale.1,
                 };
                 let sortie = e.cerveau.pas(&entrees);
                 let permis = ecran_allume && e.eveillee && sortie.expression != Expression::Dort;
@@ -474,6 +525,14 @@ impl Avatar {
                     "echelle": sortie.echelle,
                     "chaleur": sortie.chaleur,
                     "envie": sortie.envie,
+                    "rayons": sortie.rayons,
+                    "vivacite": sortie.vivacite,
+                    "couronne": sortie.couronne,
+                    "nombre_rayons": sortie.nombre_rayons,
+                    "finesse": sortie.finesse,
+                    "etincelles": sortie.etincelles,
+                    "pulsation": sortie.pulsation,
+                    "couleur": sortie.couleur,
                     "vitesse": sortie.vitesse * (1.0 / echelle),
                     "rayon": rayon_css,
                 }),
@@ -594,6 +653,9 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         e.cerveau.intriguer(i.interet as f32 / 10.0);
+        if let Some(h) = i.humeur {
+            e.cerveau.ressentir(h.valence, h.energie, 0.6);
+        }
         if !pointage::merite_d_etre_dit(&i, self.cfg.curiosite) {
             return;
         }

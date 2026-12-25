@@ -365,6 +365,13 @@ impl Outils {
                     None => ToolOutput::erreur("ton avatar n'est pas disponible"),
                 }
             }
+            "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.changer_apparence(&call.args) {
+                    Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
             "regarder_camera" => {
                 let _u = self.capteur(Capteur::Camera, "regarder par la caméra")?;
                 let jpeg = embryon_perception::camera::photographier(
@@ -778,6 +785,26 @@ impl ToolBox for Outils {
                 ],
             ),
             ToolSpec::new(
+                "changer_apparence",
+                "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
+                 ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
+                 tout seul. Tout est ramené dans un cadre (tu restes une boule de lumière).",
+                vec![
+                    ToolParam::optional("couleur", ParamType::String, "Nom (or, ambre, rose, violet, bleu, turquoise, vert, blanc…, avec « pâle » ou « vif »), #rrggbb ou teinte 0-360"),
+                    ToolParam::optional("eclat", ParamType::Number, "Éclat, 0,25 à 1 (départ 0,65)"),
+                    ToolParam::optional("couronne", ParamType::Number, "Taille de la couronne, 0,7 à 1,8 (départ 1)"),
+                    ToolParam::optional("rayons", ParamType::Number, "Longueur des rayons, 0 (aucun) à 1,6 (départ 1)"),
+                    ToolParam::optional("nombre_rayons", ParamType::Integer, "Nombre de rayons, 0 à 24 (départ 12)"),
+                    ToolParam::optional("finesse", ParamType::Number, "Finesse des rayons, 0,4 (larges) à 2,5 (fins) (départ 1)"),
+                    ToolParam::optional("vivacite", ParamType::Number, "Vitesse de rotation, 0,2 (lente) à 3,5 (vive) (départ 1)"),
+                    ToolParam::optional("etincelles", ParamType::Number, "Étincelles autour de toi, 0 à 1"),
+                    ToolParam::optional("pulsation", ParamType::Number, "Pulsation lente, 0 à 1"),
+                    ToolParam::optional("taille", ParamType::Number, "Taille, 0,94 à 1,06 (presque fixe)"),
+                    ToolParam::optional("duree_min", ParamType::Number, "Durée en minutes (1 à 480, 30 par défaut)"),
+                    ToolParam::optional("automatique", ParamType::Boolean, "true : tout redevient automatique"),
+                ],
+            ),
+            ToolSpec::new(
                 "regarder_camera",
                 "Prend une photo avec la webcam de Jérémie et te la montre.",
                 vec![],
@@ -986,7 +1013,10 @@ impl ToolBox for Outils {
                bienveillant.\n\
                Avatar : sur son bureau, tu es une boule de lumière qui flotte. Pour lui montrer \
                quelque chose à l'écran (« où est… ? »), utilise l'outil montrer. Ton avatar ne \
-               lance aucun programme et ne clique jamais."
+               lance aucun programme et ne clique jamais. Ta lumière t'appartient : quand ton \
+               humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
+               émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
+               pas à chaque message."
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {

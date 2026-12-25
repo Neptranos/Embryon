@@ -30,6 +30,18 @@ window.EmbryonPeaux.<nom> = {
 | `envie` | curiosité éveillée, 0 à 1 |
 | `vitesse` | `{x, y}` en pixels par seconde |
 | `rayon` | rayon de la partie cliquable, en pixels CSS |
+| `couleur` | `[r, v, b]` de la couronne |
+| `couronne` | taille de la couronne (1 = départ, 0,7 à 1,8) |
+| `rayons` | longueur des rayons (1 = départ, 0 à 1,6) |
+| `nombre_rayons` | 0 à 24 (12 au départ) |
+| `finesse` | finesse des rayons (1 = départ, 0,4 à 2,5) |
+| `vivacite` | vitesse de rotation (1 = départ, 0,2 à 3,5) |
+| `etincelles` | 0 à 1 |
+| `pulsation` | pulsation lente de l'éclat, 0 à 1 (0,6 battement par seconde) |
+
+Ces réglages viennent du cerveau (Rust) : automatiques (humeur, effort, heure) ou
+choisis par Embryon elle-même avec l'outil `changer_apparence`, toujours ramenés
+dans le cadre (`crates/embryon-avatar/src/apparence.rs`).
 
 Pour ajouter une peau : créer le dossier, ajouter une ligne
 `<script src="peaux/<nom>/peau.js"></script>` dans `avatar.html`, puis choisir

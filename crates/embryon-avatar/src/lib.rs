@@ -10,9 +10,11 @@
 //! sorties sont une position, une expression, une bulle de texte et une cible à
 //! éclairer.
 
+pub mod apparence;
 pub mod cerveau;
 pub mod geometrie;
 pub mod hasard;
+pub mod humeur;
 pub mod pointage;
 pub mod regard;
 

@@ -3,8 +3,10 @@
 // Contrat d'une peau (voir ../LISEZMOI.md) :
 //   EmbryonPeaux.<nom> = { creer(canvas) → { dessiner(etat, t, dt) } }
 // `etat` vient du cerveau (Rust) : expression, regard {x, y}, eclat, echelle,
-// chaleur (-1 froid … 1 chaud), envie, vitesse {x, y}, rayon (pixels CSS).
-// La forme ne change jamais : seuls la taille, l'éclat et la couleur bougent, très peu.
+// chaleur (-1 froid … 1 chaud), envie, vitesse {x, y}, rayon (pixels CSS), et les
+// réglages de sa lumière (automatiques ou choisis par Embryon elle-même, toujours
+// bornés côté Rust) : couleur [r, v, b], couronne, rayons, nombre_rayons, finesse,
+// vivacite, etincelles, pulsation. La forme ne change jamais.
 //
 // Dessin : un cœur blanc éblouissant qui se fond dans une couronne dorée serrée
 // (décroissance rapide, comme l'éblouissement d'une vraie lumière), quelques rayons
@@ -57,7 +59,7 @@
 
   function creer(canvas) {
     const ctx = canvas.getContext("2d");
-    const etincelles = Array.from({ length: 12 }, () => nouvelle(Math.random()));
+    const etincelles = Array.from({ length: 20 }, () => nouvelle(Math.random()));
     function nouvelle(vie = 0) {
       return {
         angle: Math.random() * Math.PI * 2,
@@ -79,12 +81,17 @@
       const bord = Math.min(L, H) * 0.46;
 
       // Respiration à peine visible ; un peu plus vive quand elle parle.
-      let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5));
+      const reg = (nom, defaut) => (typeof e[nom] === "number" ? e[nom] : defaut);
+      const pulsation = reg("pulsation", 0.2);
+      const vivacite = reg("vivacite", 1);
+      // Pulsation lente (0,6 battement par seconde au plus) : l'éclat respire.
+      const battement = Math.sin(t * Math.PI * 2 * 0.6);
+      let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5)) + 0.012 * pulsation * battement;
       if (e.expression === "parle") souffle += 0.015 * Math.sin(t * 16) * Math.sin(t * 5.1);
       if (e.expression === "ecoute") souffle += 0.006 * Math.sin(t * 6);
       const r = e.rayon * dpr * e.echelle * souffle;
-      const eclat = Math.max(0, Math.min(1, e.eclat));
-      const c = teinte(e.chaleur);
+      const eclat = Math.max(0, Math.min(1, e.eclat * (1 + 0.22 * pulsation * battement)));
+      const c = Array.isArray(e.couleur) ? e.couleur : teinte(e.chaleur);
 
       // Le cœur penche (très peu) vers ce qu'elle regarde.
       const k = Math.min(1, dt * 4);
@@ -95,7 +102,7 @@
       // 1. Couronne : serrée, décroissance rapide, colorée (lisible sur fond clair).
       // Même endormie, elle reste discernable sur un fond clair.
       const ec = 0.3 + 0.7 * eclat;
-      const couronne = Math.min(bord, r * 1.55);
+      const couronne = Math.min(bord, r * 1.55 * reg("couronne", 1));
       halo(ctx, cx, cy, couronne, [
         [0, c, 0.5 * ec],
         [0.22, c, 0.36 * ec],
@@ -109,15 +116,18 @@
       // 2. Rayons : une douzaine de fuseaux doux et lents (ceux que Jérémie a aimés),
       // plus longs vers ce qu'elle regarde, teintés de la couleur de la couronne.
       const vitesseRot = e.expression === "reflechit" ? 0.35 : e.expression === "curieuse" ? 0.2 : 0.06;
-      rotation += dt * vitesseRot;
+      rotation += dt * vitesseRot * vivacite;
       const regardA = Math.atan2(e.regard.y, e.regard.x);
       const regardL = Math.min(1, Math.hypot(e.regard.x, e.regard.y));
-      const nb = 12;
+      const nb = Math.max(0, Math.min(24, Math.round(reg("nombre_rayons", 12))));
+      const longueur = reg("rayons", 1);
+      const finesse = Math.max(0.4, reg("finesse", 1));
       for (let i = 0; i < nb; i++) {
         const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
         const vers = Math.max(0, Math.cos(a - regardA)) * regardL;
-        const long = Math.min(bord, r * (1.6 + 0.5 * Math.sin(t * 0.7 + i * 1.7) + 0.7 * vers));
-        const large = 0.09 + 0.03 * Math.sin(t + i);
+        const long = Math.min(bord, r * longueur * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7) + 0.7 * vers));
+        if (long < r * 0.3) continue;
+        const large = (0.09 + 0.03 * Math.sin(t + i)) / finesse;
         const g = ctx.createRadialGradient(px, py, r * 0.25, px, py, long);
         g.addColorStop(0, rgba(CREME, 0.2 * ec));
         g.addColorStop(0.45, rgba(c, 0.08 * ec));
@@ -163,14 +173,14 @@
       }
 
       // 7. Étincelles proches, plus nombreuses quand elle est curieuse ou parle.
-      const part = Math.min(1, 0.3 + 0.5 * eclat + 0.4 * e.envie);
+      const part = Math.max(0, Math.min(1, reg("etincelles", Math.min(1, 0.3 + 0.5 * eclat + 0.4 * e.envie) * 0.6)));
       const actives = Math.round(etincelles.length * part);
       const tourne = e.expression === "reflechit" ? 1.1 : e.expression === "curieuse" ? 0.7 : 0.2;
       for (let i = 0; i < actives; i++) {
         const q = etincelles[i];
         q.vie += dt / q.duree;
         if (q.vie >= 1) Object.assign(q, nouvelle());
-        q.angle += dt * (q.vitesse + tourne * 0.5);
+        q.angle += dt * (q.vitesse + tourne * 0.5) * vivacite;
         const d = Math.min(bord * 0.95, r * q.distance);
         const x = cx + Math.cos(q.angle) * d - e.vitesse.x * 0.015 * dpr;
         const y = cy + Math.sin(q.angle) * d - e.vitesse.y * 0.015 * dpr;

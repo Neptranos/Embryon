@@ -16,8 +16,10 @@
 use embryon_core::AvatarConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::apparence::Apparence;
 use crate::geometrie::{Rect, Vec2};
 use crate::hasard::Hasard;
+use crate::humeur::{self, Humeur};
 use crate::pointage::Cible;
 
 /// Ce que fait l'agent.
@@ -66,6 +68,10 @@ pub struct Entrees {
     pub regarde_ecran: bool,
     /// La caméra voit quelqu'un bouger devant l'écran.
     pub presence: bool,
+    /// Heure locale (0-24, avec les minutes), pour l'ambiance du moment.
+    pub heure: f32,
+    /// Mois (1-12).
+    pub mois: u32,
 }
 
 /// Décision du cerveau.
@@ -84,6 +90,26 @@ pub struct Sortie {
     pub chaleur: f32,
     /// Envie, curiosité éveillée, de 0 à 1.
     pub envie: f32,
+    /// Rayons : longueur et intensité relatives (1 = apparence de départ, 0,5 à 1,5).
+    pub rayons: f32,
+    /// Vivacité : vitesse de rotation des rayons et des étincelles (1 = départ).
+    pub vivacite: f32,
+    /// Taille de la couronne (1 = départ).
+    pub couronne: f32,
+    /// Nombre de rayons (12 au départ).
+    pub nombre_rayons: u32,
+    /// Finesse des rayons (1 = départ, plus = plus fins).
+    pub finesse: f32,
+    /// Étincelles, de 0 à 1.
+    pub etincelles: f32,
+    /// Pulsation lente, de 0 à 1.
+    pub pulsation: f32,
+    /// Couleur de la couronne (RVB).
+    pub couleur: [u8; 3],
+    /// Humeur du moment : valence (-1 à 1), énergie (0 à 1), effort (0 à 1).
+    pub valence: f32,
+    pub energie: f32,
+    pub effort: f32,
     /// Vitesse (pixels physiques par seconde), pour l'élan de la peau.
     pub vitesse: Vec2,
     /// Ce qu'elle éclaire.
@@ -117,7 +143,9 @@ pub struct Cerveau {
     regard_vers: Option<(Vec2, f64)>,
     dernier_t: Option<f64>,
     envie: f32,
-    lum: [f32; 3],
+    lum: [f32; 13],
+    humeur: Humeur,
+    choix: Option<(Apparence, f64)>,
 }
 
 /// Durée pendant laquelle elle reste là où Jérémie l'a posée.
@@ -145,7 +173,11 @@ impl Cerveau {
             regard_vers: None,
             dernier_t: None,
             envie: 0.0,
-            lum: [0.65, 1.0, 0.0],
+            lum: [
+                0.65, 1.0, 0.0, 1.0, 1.0, 1.0, 12.0, 1.0, 0.6, 0.2, 255.0, 214.0, 150.0,
+            ],
+            humeur: Humeur::default(),
+            choix: None,
         }
     }
 
@@ -198,6 +230,54 @@ impl Cerveau {
     /// `force` de 0 à 1, qui retombe doucement en une minute environ.
     pub fn intriguer(&mut self, force: f32) {
         self.envie = (self.envie + force.clamp(0.0, 1.0) * (0.5 + self.curiosite)).min(1.0);
+    }
+
+    /// Un ressenti (valence -1 à 1, énergie 0 à 1, poids 0 à 1) : ce qu'elle pense
+    /// ou ressent en ce moment change sa lumière.
+    pub fn ressentir(&mut self, valence: f32, energie: f32, poids: f32) {
+        self.humeur.ressentir(valence, energie, poids);
+    }
+
+    /// Embryon choisit elle-même son apparence (déjà bornée par le cadre) pour
+    /// `duree_s` secondes. Une apparence vide rend tout à l'automatique.
+    pub fn choisir_apparence(&mut self, a: Apparence, t: f64, duree_s: f64) {
+        self.choix = if a.est_vide() {
+            None
+        } else {
+            // Un nouveau choix complète le précédent s'il court encore.
+            let mut base = self
+                .choix
+                .take()
+                .filter(|(_, fin)| t < *fin)
+                .map(|(b, _)| b)
+                .unwrap_or_default();
+            macro_rules! fusion {
+                ($($c:ident),*) => { $( if a.$c.is_some() { base.$c = a.$c; } )* };
+            }
+            fusion!(
+                couleur,
+                eclat,
+                taille,
+                couronne,
+                rayons,
+                nombre_rayons,
+                finesse,
+                vivacite,
+                etincelles,
+                pulsation
+            );
+            Some((base, t + duree_s))
+        };
+    }
+
+    /// Apparence choisie en cours, s'il y en a une.
+    pub fn apparence_choisie(&self) -> Option<&Apparence> {
+        self.choix.as_ref().map(|(a, _)| a)
+    }
+
+    /// Humeur actuelle.
+    pub fn humeur(&self) -> &Humeur {
+        &self.humeur
     }
 
     /// Tourne le regard vers un point de l'écran pendant `duree` secondes.
@@ -305,6 +385,9 @@ impl Cerveau {
             .is_some_and(|(_, fin)| e.t >= *fin)
         {
             self.regard_vers = None;
+        }
+        if self.choix.as_ref().is_some_and(|(_, fin)| e.t >= *fin) {
+            self.choix = None;
         }
         if self.posee.is_some_and(|(_, fin)| e.t >= fin) {
             self.posee = None;
@@ -422,12 +505,70 @@ impl Cerveau {
             Expression::Parle => (0.9, 1.02, 0.25),
             Expression::Montre => (1.0, 1.03, 0.5),
         };
+        let travaille = matches!(expression, Expression::Reflechit | Expression::Parle);
+        self.humeur.avancer(dt, travaille);
+        let (amb_chaleur, amb_eclat) = humeur::ambiance(e.heure, e.mois);
+        let h = &self.humeur;
         let v = self.envie;
-        let voulu = [
-            (eclat + 0.1 * v).min(1.0),
-            (echelle + 0.025 * v).min(1.06),
-            (chaleur + 0.3 * v).clamp(-1.0, 1.0),
+        let dort = expression == Expression::Dort;
+        let chaleur_auto = (chaleur + 0.3 * v + 0.35 * h.valence + amb_chaleur).clamp(-1.0, 1.0);
+        let rgb = couleur_de_chaleur(chaleur_auto);
+        let mut voulu = [
+            (eclat
+                + 0.1 * v
+                + 0.08 * h.valence
+                + 0.12 * (h.energie - 0.5)
+                + 0.06 * h.effort
+                + amb_eclat)
+                .clamp(0.15, 1.0),
+            (echelle + 0.025 * v + 0.015 * h.valence + 0.01 * h.effort).clamp(0.94, 1.06),
+            chaleur_auto,
+            if dort {
+                0.6
+            } else {
+                (0.85 + 0.35 * h.energie + 0.35 * h.effort + 0.2 * v + 0.1 * h.valence)
+                    .clamp(0.5, 1.5)
+            },
+            if dort {
+                0.4
+            } else {
+                (0.5 + h.energie + 2.0 * h.effort + v).clamp(0.3, 3.5)
+            },
+            1.0,
+            12.0,
+            1.0,
+            (0.3 + 0.5 * eclat + 0.4 * v).min(1.0) * 0.6,
+            if expression == Expression::Parle {
+                0.35
+            } else {
+                0.2
+            },
+            rgb[0],
+            rgb[1],
+            rgb[2],
         ];
+        // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce).
+        if let Some((a, _)) = &self.choix {
+            let mut mettre = |i: usize, x: Option<f32>| {
+                if let Some(x) = x {
+                    voulu[i] = x;
+                }
+            };
+            mettre(0, a.eclat.map(|x| if dort { x * 0.5 } else { x }));
+            mettre(1, a.taille);
+            mettre(3, a.rayons);
+            mettre(4, a.vivacite);
+            mettre(5, a.couronne);
+            mettre(6, a.nombre_rayons.map(|n| n as f32));
+            mettre(7, a.finesse);
+            mettre(8, a.etincelles);
+            mettre(9, a.pulsation);
+            if let Some(c) = a.couleur {
+                for k in 0..3 {
+                    voulu[10 + k] = c[k] as f32;
+                }
+            }
+        }
         // Lissage : environ une seconde et demie pour changer d'état.
         let a = (dt * 0.7).min(1.0);
         for (l, w) in self.lum.iter_mut().zip(voulu) {
@@ -441,11 +582,33 @@ impl Cerveau {
             echelle: self.lum[1],
             chaleur: self.lum[2],
             envie: self.envie,
+            rayons: self.lum[3],
+            vivacite: self.lum[4],
+            couronne: self.lum[5],
+            nombre_rayons: self.lum[6].round().max(0.0) as u32,
+            finesse: self.lum[7],
+            etincelles: self.lum[8],
+            pulsation: self.lum[9],
+            couleur: [self.lum[10], self.lum[11], self.lum[12]]
+                .map(|x| x.round().clamp(0.0, 255.0) as u8),
+            valence: self.humeur.valence,
+            energie: self.humeur.energie,
+            effort: self.humeur.effort,
             vitesse: self.vel,
             cible: self.cible.as_ref().map(|(c, _)| c.clone()),
             bulle: self.bulle.as_ref().map(|(b, _)| b.clone()),
         }
     }
+}
+
+/// Couleur automatique de la couronne : froide (bleutée), neutre (or pâle), chaude (or).
+fn couleur_de_chaleur(chaleur: f32) -> [f32; 3] {
+    const FROID: [f32; 3] = [150.0, 196.0, 255.0];
+    const NEUTRE: [f32; 3] = [255.0, 214.0, 150.0];
+    const CHAUD: [f32; 3] = [255.0, 168.0, 72.0];
+    let c = chaleur.clamp(-1.0, 1.0);
+    let (b, k) = if c < 0.0 { (FROID, -c) } else { (CHAUD, c) };
+    [0, 1, 2].map(|i| NEUTRE[i] + (b[i] - NEUTRE[i]) * k)
 }
 
 #[cfg(test)]
@@ -463,6 +626,8 @@ mod tests {
             eveillee: true,
             regarde_ecran: false,
             presence: false,
+            heure: 13.0,
+            mois: 6,
         }
     }
 
@@ -602,6 +767,65 @@ mod tests {
         e.activite = Activite::Libre;
         let s = avancer(&mut c, &mut e, 120.0, |_| {});
         assert!(s.envie < 0.1 && (s.echelle - 1.0).abs() < 0.01, "{s:?}");
+    }
+
+    #[test]
+    fn humeur_effort_et_moment_changent_la_lumiere() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        let repos = avancer(&mut c, &mut e, 10.0, |_| {});
+        // Joyeuse et vive : plus chaude, rayons plus longs, plus vive.
+        c.ressentir(1.0, 1.0, 1.0);
+        let joie = avancer(&mut c, &mut e, 8.0, |_| {});
+        assert!(joie.chaleur > repos.chaleur + 0.2, "{repos:?} {joie:?}");
+        assert!(joie.rayons > repos.rayons && joie.vivacite > repos.vivacite);
+        // Morose : plus froide et plus terne.
+        c.ressentir(-1.0, 0.2, 1.0);
+        let peine = avancer(&mut c, &mut e, 8.0, |_| {});
+        assert!(peine.chaleur < repos.chaleur && peine.eclat < repos.eclat);
+        // Gros effort : rayons et vivacité augmentent.
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        e.activite = Activite::Reflechit;
+        let effort = avancer(&mut c, &mut e, 40.0, |_| {});
+        assert!(effort.effort > 0.9 && effort.vivacite > 2.0, "{effort:?}");
+        // La nuit : plus froide.
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        e.heure = 2.0;
+        let nuit = avancer(&mut c, &mut e, 10.0, |_| {});
+        assert!(nuit.chaleur < repos.chaleur - 0.15);
+    }
+
+    #[test]
+    fn apparence_choisie_puis_retour_a_l_automatique() {
+        let mut c = cerveau(0.5);
+        let mut e = entrees(0.0);
+        let auto = avancer(&mut c, &mut e, 10.0, |_| {});
+        let a = Apparence {
+            couleur: crate::apparence::lire_couleur("bleu"),
+            nombre_rayons: Some(5),
+            ..Apparence::default()
+        };
+        c.choisir_apparence(a, e.t, 60.0);
+        // Un second choix complète le premier.
+        c.choisir_apparence(
+            Apparence {
+                rayons: Some(1.5),
+                ..Apparence::default()
+            },
+            e.t,
+            60.0,
+        );
+        let s = avancer(&mut c, &mut e, 10.0, |_| {});
+        assert!(s.couleur[2] > s.couleur[0], "{:?}", s.couleur);
+        assert_eq!(s.nombre_rayons, 5);
+        assert!((s.rayons - 1.5).abs() < 0.05);
+        // Après la durée choisie, tout redevient automatique.
+        let s = avancer(&mut c, &mut e, 70.0, |_| {});
+        assert!(c.apparence_choisie().is_none());
+        assert_eq!(s.nombre_rayons, auto.nombre_rayons);
+        assert_eq!(s.couleur, auto.couleur);
     }
 
     #[test]
