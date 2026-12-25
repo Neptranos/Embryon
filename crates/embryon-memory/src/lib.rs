@@ -6,6 +6,7 @@
 //! - [`sauvegarde`] : copies datées du coffre, vérifiées, et leur restauration.
 //! - [`Sceau`] : fichiers personnels chiffrés hors de la base (experts appris).
 
+mod rappel;
 pub mod sauvegarde;
 mod sceau;
 mod store;

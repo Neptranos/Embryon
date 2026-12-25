@@ -1,7 +1,6 @@
 //! Rappel des souvenirs pendant la discussion, et extraction des souvenirs
 //! d'une conversation (« relire la journée »).
 
-use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -10,33 +9,23 @@ use embryon_core::Config;
 use embryon_llm::{ChatSession, Embedder, Model, SessionOptions};
 use embryon_memory::{ChunkHit, Memory, MemoryItem, MemoryKind};
 
-/// Souvenirs pertinents pour un message : recherche par le sens + par mots-clés.
+/// Souvenirs pertinents pour un message : par le sens et par les mots qui comptent.
 pub fn recall(
     cfg: &Config,
     memory: &Memory,
     embedder: Option<&mut Embedder<'_>>,
     message: &str,
 ) -> Result<Vec<MemoryItem>> {
-    let k = cfg.memory.recall;
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    if let Some(e) = embedder {
-        let v = e.embed(message)?;
-        for (m, dist) in memory.search_by_embedding(&v, k)? {
-            if dist <= cfg.memory.max_distance && seen.insert(m.id) {
-                out.push(m);
-            }
-        }
-    }
-    for m in memory.search_text(message, k / 2 + 1)? {
-        if out.len() >= k {
-            break;
-        }
-        if seen.insert(m.id) {
-            out.push(m);
-        }
-    }
-    Ok(out)
+    let v = match embedder {
+        Some(e) => Some(e.embed(message)?),
+        None => None,
+    };
+    memory.rappeler(
+        message,
+        v.as_deref(),
+        cfg.memory.recall,
+        cfg.memory.max_distance,
+    )
 }
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.
@@ -53,7 +42,16 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
     if !memories.is_empty() {
         s.push_str("[Souvenirs qui peuvent être utiles — ne les cite pas s'ils ne servent pas]\n");
         for m in memories {
-            s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content));
+            // La date dit si « en ce moment » ou « le mois prochain » valent encore.
+            match chrono::DateTime::parse_from_rfc3339(&m.created_at) {
+                Ok(d) => s.push_str(&format!(
+                    "- ({}, noté le {}) {}\n",
+                    m.kind.as_str(),
+                    d.format("%d/%m/%Y"),
+                    m.content
+                )),
+                Err(_) => s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content)),
+            }
         }
         s.push('\n');
     }
@@ -73,7 +71,8 @@ const EXTRACTION_PROMPT: &str = "Tu relis une conversation entre l'utilisateur e
 décider ce qu'il faut retenir à long terme. Retiens seulement ce qui sera utile plus tard : faits \
 durables sur l'utilisateur et sa vie, ses préférences, ses projets, son humeur du moment si elle est \
 marquante, et les corrections qu'il t'a faites. Ignore les banalités et ce qui ne concerne que cette \
-conversation. Écris chaque souvenir comme une phrase autonome à la 3e personne (« L'utilisateur… »).
+conversation. Écris chaque souvenir comme une phrase autonome à la 3e personne (« L'utilisateur… »). \
+Remplace les dates relatives (« demain », « la semaine prochaine ») par la vraie date.
 
 Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
 {\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5}
@@ -123,6 +122,12 @@ pub fn extract(
     if messages.is_empty() {
         return Ok(Vec::new());
     }
+    let jour = memory
+        .messages(conversation)?
+        .last()
+        .and_then(|m| chrono::DateTime::parse_from_rfc3339(&m.created_at).ok())
+        .unwrap_or_else(|| chrono::Local::now().fixed_offset())
+        .format("%d/%m/%Y");
     session.a_part(EXTRACTION_PROMPT, &[], 0.0, stop, |s| {
         let max = (s.n_ctx() * 2 / 3).max(256);
         let mut added = Vec::new();
@@ -143,7 +148,11 @@ pub fn extract(
                 n += 1;
             }
             s.reset();
-            let (answer, stats) = s.ask(&format!("Conversation :\n\n{texte}"), 1024, |_| {})?;
+            let (answer, stats) = s.ask(
+                &format!("Conversation du {jour} :\n\n{texte}"),
+                1024,
+                |_| {},
+            )?;
             if stats.interrompue {
                 break;
             }
@@ -195,6 +204,139 @@ fn ranger(
     Ok(added)
 }
 
+const CONSOLIDATION_PROMPT: &str = "Tu ranges ta mémoire sur l'utilisateur. On te donne un souvenir \
+récent et d'anciens souvenirs qui parlent peut-être de la même chose, avec leur date. Décide :
+- le récent rend un ancien faux ou dépassé (déménagement, changement d'avis, projet terminé) : \
+{\"action\": \"remplacer\", \"ids\": [anciens dépassés]}
+- ils disent la même chose ou se complètent sur le même sujet précis : {\"action\": \"fusionner\", \
+\"ids\": [anciens à fondre], \"contenu\": \"une phrase qui garde TOUTES les informations, sans rien inventer\"}
+- ils sont différents, ou tu hésites : {\"action\": \"garder\"}
+
+Réponds UNIQUEMENT par une ligne JSON.";
+
+/// Au-delà de cette distance, deux souvenirs ne parlent pas de la même chose.
+const DISTANCE_PROCHE: f64 = 0.35;
+
+/// Ce que le modèle propose pour un souvenir récent.
+#[derive(Debug, PartialEq)]
+enum Rangement {
+    Garder,
+    Remplacer(Vec<i64>),
+    Fusionner(Vec<i64>, String),
+}
+
+/// Lit la décision ; tout ce qui est douteux devient « garder ».
+fn lire_rangement(reponse: &str, permis: &[i64]) -> Rangement {
+    let lire = || {
+        let json = reponse.get(reponse.find('{')?..=reponse.rfind('}')?)?;
+        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        let mut ids: Vec<i64> = v
+            .get("ids")?
+            .as_array()?
+            .iter()
+            .filter_map(|i| i.as_i64())
+            .filter(|i| permis.contains(i))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return None;
+        }
+        match v.get("action")?.as_str()? {
+            "remplacer" => Some(Rangement::Remplacer(ids)),
+            "fusionner" => {
+                let c = v.get("contenu")?.as_str()?.trim();
+                (c.chars().count() >= 8 && c.chars().count() <= 600)
+                    .then(|| Rangement::Fusionner(ids, c.to_owned()))
+            }
+            _ => None,
+        }
+    };
+    lire().unwrap_or(Rangement::Garder)
+}
+
+/// Compare les souvenirs récents aux anciens : ce qui est dépassé est archivé, ce qui se
+/// répète est regroupé. Rien n'est effacé pour de bon. Rend le nombre de souvenirs archivés.
+pub fn consolider(
+    session: &mut ChatSession<'_>,
+    memory: &Memory,
+    embedder: &mut Embedder<'_>,
+    stop: Arc<AtomicBool>,
+) -> Result<usize> {
+    let mut archives = memory.oublier_humeurs(30)?;
+    let nouveaux = memory.a_consolider(20)?;
+    // (récent, son vecteur, anciens proches du même genre)
+    let mut a_voir = Vec::new();
+    for m in nouveaux {
+        let v = embedder.embed(&m.content)?;
+        let proches: Vec<MemoryItem> = memory
+            .search_by_embedding(&v, 8)?
+            .into_iter()
+            .filter(|(p, d)| p.id < m.id && p.kind == m.kind && *d <= DISTANCE_PROCHE)
+            .map(|x| x.0)
+            .take(5)
+            .collect();
+        // Une humeur ne remplace pas une autre : elles s'effacent avec le temps.
+        if proches.is_empty() || m.kind == MemoryKind::Humeur {
+            memory.consolide(m.id)?;
+        } else {
+            a_voir.push((m, proches));
+        }
+    }
+    if a_voir.is_empty() {
+        return Ok(archives);
+    }
+    session.a_part(CONSOLIDATION_PROMPT, &[], 0.0, Some(stop), |s| {
+        for (m, proches) in &a_voir {
+            // Un ancien a pu être archivé au tour précédent.
+            let mut permis = Vec::new();
+            let mut liste = String::new();
+            for p in proches {
+                if let Some(p) = memory.souvenir(p.id)? {
+                    permis.push(p.id);
+                    liste.push_str(&format!("{} ({}) : {}\n", p.id, jour(&p), p.content));
+                }
+            }
+            if permis.is_empty() {
+                memory.consolide(m.id)?;
+                continue;
+            }
+            s.reset();
+            let (r, stats) = s.ask(
+                &format!(
+                    "Souvenir récent ({}) : {}\n\nAnciens souvenirs :\n{liste}",
+                    jour(m),
+                    m.content
+                ),
+                400,
+                |_| {},
+            )?;
+            if stats.interrompue {
+                break;
+            }
+            let (ids, raison) = match lire_rangement(&r, &permis) {
+                Rangement::Garder => (Vec::new(), ""),
+                Rangement::Remplacer(ids) => (ids, "remplacé par un souvenir plus récent"),
+                Rangement::Fusionner(ids, contenu) => {
+                    let v = embedder.embed(&contenu)?;
+                    memory.reecrire(m.id, &contenu, Some(&v))?;
+                    (ids, "regroupé avec un autre souvenir")
+                }
+            };
+            for id in ids {
+                memory.archiver(id, raison)?;
+                archives += 1;
+            }
+            memory.consolide(m.id)?;
+        }
+        Ok(archives)
+    })
+}
+
+fn jour(m: &MemoryItem) -> &str {
+    m.created_at.get(..10).unwrap_or("?")
+}
+
 /// Lit les lignes JSON produites par le modèle, en tolérant le bruit autour.
 pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64)> {
     answer
@@ -229,6 +371,28 @@ mod tests {
         assert_eq!(out[0].2, 4);
         assert_eq!(out[1].2, 3);
         assert!(parse_extraction("AUCUN").is_empty());
+    }
+
+    #[test]
+    fn decisions_de_rangement() {
+        let l = |r: &str| lire_rangement(r, &[3, 7]);
+        assert_eq!(
+            l(r#"```{"action": "remplacer", "ids": [3, 99, 3]}```"#),
+            Rangement::Remplacer(vec![3])
+        );
+        assert_eq!(
+            l(r#"{"action":"fusionner","ids":[7],"contenu":"Il habite à Nantes."}"#),
+            Rangement::Fusionner(vec![7], "Il habite à Nantes.".into())
+        );
+        // Identifiant inventé, texte vide, bavardage : on ne touche à rien.
+        for r in [
+            r#"{"action":"remplacer","ids":[42]}"#,
+            r#"{"action":"fusionner","ids":[3],"contenu":""}"#,
+            r#"{"action":"garder"}"#,
+            "je ne sais pas",
+        ] {
+            assert_eq!(l(r), Rangement::Garder);
+        }
     }
 
     #[test]

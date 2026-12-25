@@ -6,6 +6,7 @@
 //! - `souvenirs` : ce qu'Embryon retient (faits, préférences, humeurs, corrections) ;
 //! - `souvenirs_fts` : index plein texte des souvenirs ;
 //! - `souvenirs_vec` : vecteurs des souvenirs (créée dès que la dimension est connue) ;
+//! - `souvenirs_archives` : souvenirs remplacés ou dépassés, plus jamais rappelés ;
 //! - `documents`, `morceaux`, `morceaux_fts`, `morceaux_vec` : base documentaire (RAG).
 
 use std::path::Path;
@@ -20,7 +21,25 @@ use crate::vault::Vault;
 /// Nom du fichier de base dans le dossier du coffre.
 pub const DB_FILE: &str = "memoire.db";
 
-const SCHEMA_VERSION: i64 = 1;
+/// Changements de la base depuis la version 1, dans l'ordre : le premier mène à la
+/// version 2, et ainsi de suite. **Ne jamais modifier une ligne déjà publiée** : en
+/// ajouter une.
+const MIGRATIONS: &[&str] = &[
+    // 2 : souvenirs regroupés et mis à jour, les anciens gardés à part.
+    "ALTER TABLE souvenirs ADD COLUMN consolide INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE souvenirs_archives (
+         id INTEGER PRIMARY KEY,
+         genre TEXT NOT NULL,
+         contenu TEXT NOT NULL,
+         importance INTEGER NOT NULL,
+         cree TEXT NOT NULL,
+         archive TEXT NOT NULL,
+         raison TEXT NOT NULL
+     );",
+];
+
+/// Version du schéma que ce programme sait lire.
+const SCHEMA_VERSION: i64 = 1 + MIGRATIONS.len() as i64;
 
 /// Genre de souvenir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -155,13 +174,66 @@ impl Memory {
             cle: zeroize::Zeroizing::new(key.to_owned()),
             dim: None,
         };
-        mem.migrate()?;
+        mem.migrate(path.parent())?;
         mem.dim = mem.meta("embedding_dim")?.and_then(|d| d.parse().ok());
         Ok(mem)
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(
+    /// Met la base au format actuel. Une base existante est d'abord sauvegardée, puis
+    /// changée d'un bloc : en cas d'échec, elle reste exactement comme avant.
+    fn migrate(&mut self, coffre: Option<&Path>) -> Result<()> {
+        let existante = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let version: i64 = if existante {
+            self.meta("schema")?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        if version > SCHEMA_VERSION {
+            bail!(
+                "ce coffre a été ouvert par une version plus récente d'Embryon (format {version}, \
+                 celle-ci lit jusqu'au format {SCHEMA_VERSION}) : mets Embryon à jour"
+            );
+        }
+        if existante && version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        if let (true, Some(coffre)) = (existante, coffre) {
+            let copie = self
+                .sauvegarder(coffre)
+                .context("sauvegarde avant la mise à jour du coffre (rien n'a été changé)")?;
+            tracing::info!(
+                "coffre sauvegardé dans {} avant sa mise à jour",
+                copie.display()
+            );
+        }
+        let tx = self.conn.transaction()?;
+        Self::creer_v1(&tx)?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize - 1) {
+            tx.execute_batch(sql)
+                .with_context(|| format!("passage du coffre au format {}", i + 2))?;
+        }
+        tx.execute(
+            "INSERT INTO meta(cle, valeur) VALUES ('schema', ?1)
+             ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tables de la version 1.
+    fn creer_v1(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS conversations (
                  id INTEGER PRIMARY KEY,
@@ -254,7 +326,6 @@ impl Memory {
                  traite INTEGER NOT NULL DEFAULT 0
              );",
         )?;
-        self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
         Ok(())
     }
 
@@ -643,9 +714,7 @@ impl Memory {
         let rows = stmt.query_map(params![f32_bytes(embedding), k as i64], |r| {
             Ok((row_to_memory(r)?, r.get::<_, f64>(5)?))
         })?;
-        let out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.touch(out.iter().map(|(m, _)| m.id))?;
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Recherche plein texte (mots-clés, sans accents ni casse).
@@ -659,12 +728,23 @@ impl Memory {
              WHERE souvenirs_fts MATCH ?1 ORDER BY rank LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![q, k as i64], row_to_memory)?;
-        let out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.touch(out.iter().map(|m| m.id))?;
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    fn touch(&self, ids: impl Iterator<Item = i64>) -> Result<()> {
+    /// Un souvenir, s'il existe encore.
+    pub fn souvenir(&self, id: i64) -> Result<Option<MemoryItem>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, genre, contenu, importance, cree FROM souvenirs WHERE id = ?1",
+                [id],
+                row_to_memory,
+            )
+            .optional()?)
+    }
+
+    /// Note que ces souvenirs viennent de servir.
+    pub(crate) fn touch(&self, ids: impl Iterator<Item = i64>) -> Result<()> {
         let date = now();
         for id in ids {
             self.conn.execute(
@@ -802,12 +882,35 @@ impl Memory {
             > 0)
     }
 
-    /// Morceaux sans vecteur (après un changement de modèle d'embeddings).
+    /// Un extrait, avec le titre de son document.
+    pub(crate) fn extrait(&self, id: i64) -> Result<Option<ChunkHit>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.id, d.titre, m.texte FROM morceaux m
+                 JOIN documents d ON d.id = m.document WHERE m.id = ?1",
+                [id],
+                |r| {
+                    Ok(ChunkHit {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        text: r.get(2)?,
+                        distance: None,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Morceaux sans vecteur (après un changement de modèle d'embeddings), précédés du
+    /// titre de leur document comme à l'ajout.
     pub fn chunks_without_embedding(&self) -> Result<Vec<(i64, String)>> {
         let sql = if self.dim.is_some() {
-            "SELECT id, texte FROM morceaux WHERE id NOT IN (SELECT rowid FROM morceaux_vec) ORDER BY id"
+            "SELECT m.id, d.titre || char(10) || m.texte FROM morceaux m JOIN documents d ON d.id = m.document
+             WHERE m.id NOT IN (SELECT rowid FROM morceaux_vec) ORDER BY m.id"
         } else {
-            "SELECT id, texte FROM morceaux ORDER BY id"
+            "SELECT m.id, d.titre || char(10) || m.texte FROM morceaux m JOIN documents d ON d.id = m.document
+             ORDER BY m.id"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -915,6 +1018,42 @@ mod tests {
         )
         .unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn ancienne_base_sauvegardee_puis_mise_a_jour() {
+        let racine = tempfile::tempdir().unwrap();
+        let coffre = racine.path().join("coffre");
+        let (v, _) =
+            Vault::create(&coffre, "mot de passe", KdfParams::insecure_for_tests()).unwrap();
+        {
+            // Une base de la version 1, avec un souvenir.
+            register_sqlite_vec();
+            let c = Connection::open(coffre.join(DB_FILE)).unwrap();
+            c.pragma_update(None, "key", v.sqlcipher_key().as_str())
+                .unwrap();
+            Memory::creer_v1(&c).unwrap();
+            c.execute_batch(
+                "INSERT INTO meta VALUES ('schema', '1');
+                 INSERT INTO souvenirs(genre, contenu, cree) VALUES ('fait', 'Il aime le thé', '2026-12-16');",
+            )
+            .unwrap();
+        }
+        let m = Memory::open(&v).unwrap();
+        assert_eq!(m.a_consolider(9).unwrap().len(), 1);
+        assert_eq!(m.meta("schema").unwrap().unwrap(), "2");
+        let copies = crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre));
+        assert_eq!(copies.len(), 1);
+        drop(m);
+        // Déjà à jour : pas de nouvelle copie. Trop récente : refusée sans y toucher.
+        let m = Memory::open(&v).unwrap();
+        assert_eq!(
+            crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre)).len(),
+            1
+        );
+        m.set_meta("schema", "99").unwrap();
+        drop(m);
+        assert!(Memory::open(&v).is_err());
     }
 
     #[test]

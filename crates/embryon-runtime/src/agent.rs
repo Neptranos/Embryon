@@ -4,7 +4,7 @@
 //! moteur llama.cpp, la mémoire et la conversation vivent tous sur ce fil, ce qui
 //! évite tout partage de modèles entre fils.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -728,6 +728,8 @@ fn run(
     };
     let mut conversation = memory.new_conversation()?;
     let mut etat: Option<embryon_llm::EtatSession> = None;
+    // Documents scannés en cours de lecture, une page à la fois entre deux messages.
+    let mut scans: VecDeque<LectureScan> = VecDeque::new();
     let mut premier = true;
     let mut derniere_activite = Instant::now();
     // Dernier échange (question, réponse), en attente de ce que Jérémie dira ensuite.
@@ -844,12 +846,45 @@ fn run(
                 Ok(())
             };
             loop {
-                let req = match rx.recv_timeout(Duration::from_secs(60)) {
+                let req = match rx.recv_timeout(if scans.is_empty() {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_millis(200)
+                }) {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
                         // Temps mort : une seule chose à la fois, et tout s'arrête dès
                         // qu'une demande arrive.
                         if !signaux.debut_fond() {
+                            continue;
+                        }
+                        if !scans.is_empty() {
+                            if let Some(i) = expert_actif.take() {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            let fait = load_vision(&mut vision).and_then(|()| {
+                                lire_scan(
+                                    &mut scans[0],
+                                    &mut session,
+                                    vision.as_mut().expect("chargé juste avant"),
+                                    &mut memory,
+                                    embedder.as_mut(),
+                                    &signaux.arret,
+                                    emit,
+                                )
+                            });
+                            match fait {
+                                Ok(false) => {}
+                                Ok(true) => {
+                                    scans.pop_front();
+                                }
+                                Err(e) => {
+                                    let nom = scans.pop_front().map(|s| s.nom).unwrap_or_default();
+                                    emit(Event::Error {
+                                        message: format!("« {nom} » : lecture impossible. {e:#}"),
+                                    });
+                                }
+                            }
                             continue;
                         }
                         let calme = derniere_activite.elapsed();
@@ -876,6 +911,19 @@ fn run(
                                     Some(Arc::clone(&signaux.arret)),
                                 ) {
                                     tracing::warn!("relecture de la conversation {c} : {e:#}");
+                                }
+                            } else if let Some(e) = embedder
+                                .as_mut()
+                                .filter(|_| memory.a_consolider(1).is_ok_and(|v| !v.is_empty()))
+                            {
+                                match souvenirs::consolider(
+                                    &mut session,
+                                    &memory,
+                                    e,
+                                    Arc::clone(&signaux.arret),
+                                ) {
+                                    Ok(n) => tracing::info!("mémoire rangée : {n} archivés"),
+                                    Err(e) => tracing::warn!("rangement de la mémoire : {e:#}"),
                                 }
                             } else if let Some(t) = tools.as_mut() {
                                 // Tâches de fond confiées par Jérémie, quand il ne parle pas.
@@ -1183,6 +1231,45 @@ fn run(
                             });
                         }
                         Request::AddDocument { name, bytes } => {
+                            let scan =
+                                crate::scan::Scan::detecter(std::path::Path::new(&name), &bytes);
+                            if let Some(scan) = scan {
+                                let Some((cle, empreinte)) =
+                                    docs::cle_nouvelle(&memory, &name, &bytes)?
+                                else {
+                                    emit(Event::Info {
+                                        message: format!(
+                                            "« {name} » est déjà dans ma base de savoir."
+                                        ),
+                                    });
+                                    return Ok(());
+                                };
+                                let n = scan.pages();
+                                if n > crate::scan::PAGES_MAX {
+                                    anyhow::bail!(
+                                        "« {name} » est scanné et compte {n} pages : je peux en lire \
+                                         {} à la fois, découpe-le",
+                                        crate::scan::PAGES_MAX
+                                    );
+                                }
+                                scans.retain(|s| s.cle != cle);
+                                scans.push_back(LectureScan {
+                                    nom: name.clone(),
+                                    cle,
+                                    empreinte,
+                                    scan,
+                                    page: 0,
+                                    texte: String::new(),
+                                    manquees: 0,
+                                });
+                                emit(Event::Info {
+                                    message: format!(
+                                        "« {name} » est un document scanné ({n} pages). Je le lis page \
+                                         par page ; tu peux continuer à me parler pendant ce temps."
+                                    ),
+                                });
+                                return Ok(());
+                            }
                             let message = match docs::add_bytes(
                                 &mut memory,
                                 embedder.as_mut(),
@@ -1376,7 +1463,15 @@ fn run(
                 base: None,
                 duree: None,
             });
-            let _ = memory.set_meta("evolution_derniere", &aujourdhui());
+            // Interrompue ou en échec : elle reprend au prochain moment calme de la nuit.
+            let finie = r.is_ok() && !signaux.arret.load(Ordering::SeqCst);
+            noter_seance(&memory, finie);
+            // Les leçons de la séance se retrouvent dès le prochain message.
+            if let Some(e) = embedder.as_mut() {
+                if let Err(e) = prepare_index(cfg, &mut memory, e) {
+                    tracing::warn!("index de la mémoire : {e:#}");
+                }
+            }
             match r {
                 Ok(r) => emit(Event::Info { message: r.resume }),
                 Err(e) => emit(Event::Error {
@@ -1433,7 +1528,29 @@ fn tache_de_fond(
         0.3,
         Some(Arc::clone(arret)),
         |s| crate::veille::chercher(s, tools, &consigne, arret),
-    )?;
+    );
+    let trouve = match trouve {
+        Ok(t) => t,
+        Err(e) => {
+            // Ni acharnement chaque minute, ni silence quand elle renonce.
+            if liste.echouee(t.id, maintenant) {
+                emit(Event::Info {
+                    message: format!(
+                        "Je n'arrive pas à faire la tâche n° {} ({}) : {e:#}. {}",
+                        t.id,
+                        t.consigne,
+                        if t.frequence == taches::Frequence::UneFois {
+                            "Je l'abandonne ; redemande-la-moi si elle compte encore."
+                        } else {
+                            "Je réessaierai à son prochain tour."
+                        }
+                    ),
+                });
+            }
+            crate::outils_agent::sauver_taches(memory, &liste)?;
+            return Err(e);
+        }
+    };
     crate::veille::ranger_sources(memory, embedder.as_deref_mut(), &trouve.sources);
     let r = trouve.reponse;
     if arret.load(Ordering::SeqCst) {
@@ -1509,6 +1626,91 @@ fn initiative(cfg: &Config, memory: &Memory, text: &str) -> Option<String> {
          apprendre_langage : il lui montrera la recette et n'installera rien sans son accord.]",
         langages::nom_repere(&id)
     ))
+}
+
+/// Séances commencées au plus dans une même nuit.
+const SEANCES_MAX: u32 = 3;
+
+/// Note la séance de cette nuit : finie, ou à reprendre (trois essais au plus).
+fn noter_seance(memory: &Memory, finie: bool) {
+    let jour = aujourdhui();
+    let essais = memory
+        .meta("evolution_essais")
+        .ok()
+        .flatten()
+        .and_then(|v| v.strip_prefix(&format!("{jour}:"))?.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    let _ = memory.set_meta("evolution_essais", &format!("{jour}:{essais}"));
+    if finie || essais >= SEANCES_MAX {
+        let _ = memory.set_meta("evolution_derniere", &jour);
+    }
+}
+
+/// Un document scanné en cours de lecture.
+struct LectureScan {
+    nom: String,
+    cle: String,
+    empreinte: String,
+    scan: crate::scan::Scan,
+    /// Prochaine page à lire.
+    page: usize,
+    texte: String,
+    /// Pages dont l'image n'a pas pu être lue.
+    manquees: usize,
+}
+
+/// Lit la page suivante d'un document scanné. Rend vrai quand il est fini et rangé.
+fn lire_scan(
+    l: &mut LectureScan,
+    session: &mut ChatSession<'_>,
+    vision: &mut Vision,
+    memory: &mut Memory,
+    embedder: Option<&mut embryon_llm::Embedder<'_>>,
+    arret: &Arc<AtomicBool>,
+    emit: &dyn Fn(Event),
+) -> Result<bool> {
+    let total = l.scan.pages();
+    if l.page < total {
+        emit(Event::Progress {
+            message: format!("Je lis « {} » : page {} sur {total}…", l.nom, l.page + 1),
+        });
+        match l.scan.lire(l.page, session, vision, Arc::clone(arret)) {
+            Ok(None) => return Ok(false), // Jérémie parle : cette page sera relue ensuite.
+            Ok(Some(t)) => {
+                if !t.trim().is_empty() {
+                    l.texte
+                        .push_str(&format!("[Page {}]\n{}\n\n", l.page + 1, t.trim()));
+                }
+            }
+            Err(e) => {
+                tracing::warn!("page {} du document scanné : {e:#}", l.page + 1);
+                l.manquees += 1;
+                if l.manquees == total {
+                    return Err(e);
+                }
+            }
+        }
+        l.page += 1;
+        if l.page < total {
+            return Ok(false);
+        }
+    }
+    if l.texte.is_empty() {
+        anyhow::bail!("je n'y vois aucun texte");
+    }
+    let n = docs::store(memory, embedder, &l.cle, &l.nom, &l.empreinte, &l.texte)?;
+    let reste = match l.manquees {
+        0 => String::new(),
+        m => format!(" {m} page(s) sont restées illisibles."),
+    };
+    emit(Event::Info {
+        message: format!(
+            "J'ai lu « {} » en entier et je l'ai ajouté à ma base de savoir ({n} morceaux).{reste}",
+            l.nom
+        ),
+    });
+    Ok(true)
 }
 
 /// Vrai si c'est le moment d'une séance d'évolution : activée, la nuit (heures

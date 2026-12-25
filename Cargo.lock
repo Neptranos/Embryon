@@ -1944,6 +1944,7 @@ dependencies = [
  "embryon-medias",
  "embryon-memory",
  "embryon-sandbox",
+ "image",
  "pdf-extract",
  "serde",
  "serde_json",

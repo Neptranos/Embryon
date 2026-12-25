@@ -13,6 +13,8 @@ serde_json.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 pdf-extract.workspace = true
+# Pages des documents scannés.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 embryon-medias.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
