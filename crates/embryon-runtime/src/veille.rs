@@ -249,9 +249,7 @@ pub fn chercher(
             }
         }
         // Garder de quoi écrire la fiche.
-        let place = session
-            .n_ctx()
-            .saturating_sub(session.ctx_used() + 1500);
+        let place = session.n_ctx().saturating_sub(session.ctx_used() + 1500);
         let reponse = if place < 200 {
             serde_json::json!({"erreur": "plus de place : écris ta fiche maintenant"})
         } else {

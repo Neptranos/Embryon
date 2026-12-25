@@ -190,6 +190,10 @@ impl Avatar {
         match ev {
             Event::Unlocked { .. } => e.eveillee = true,
             Event::Closed { .. } => e.eveillee = false,
+            Event::Reflexion => {
+                e.activite = Activite::Reflechit;
+                e.activite_fin = Some(t + 60.0);
+            }
             Event::Token { .. } => {
                 e.activite = Activite::Parle;
                 e.activite_fin = Some(t + 1.5);
@@ -200,7 +204,7 @@ impl Avatar {
                     e.activite_fin = Some(t + 30.0);
                 }
             }
-            Event::Answer { .. } | Event::Error { .. } => {
+            Event::Answer { .. } | Event::Echec { .. } | Event::Error { .. } => {
                 e.activite_fin = Some(t + 1.0);
             }
             Event::CoupDOeil { reponse } => {
@@ -249,7 +253,7 @@ impl Avatar {
         let r = e.remarque.take()?;
         (t - r.1 < REMARQUE_S).then(|| {
             format!(
-                "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)\n",
+                "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)",
                 r.0
             )
         })

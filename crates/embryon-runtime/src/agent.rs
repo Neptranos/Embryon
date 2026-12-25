@@ -238,6 +238,8 @@ impl Signaux {
             self.arret.store(true, Ordering::SeqCst);
             return false;
         }
+        // Un « Stop » arrivé après la dernière réponse ne vise pas ce travail.
+        self.stop.store(false, Ordering::SeqCst);
         true
     }
 }
@@ -467,8 +469,7 @@ impl Discussion {
                 }
             };
             let max = (session.n_ctx() / 12).clamp(64, 1024);
-            self.fil
-                .resumer(n, &resume, max, &|t| session.compter(t));
+            self.fil.resumer(n, &resume, max, &|t| session.compter(t));
         }
         let amorce = self.fil.amorce(budget, &|t| session.compter(t));
         session.preparer(
@@ -593,9 +594,8 @@ impl Discussion {
                     ok: out.ok,
                     resume: out.resume.clone(),
                 });
-                let mut response = contexte::borner(&out.response, session.n_ctx() / 4, &|t| {
-                    session.compter(t)
-                });
+                let mut response =
+                    contexte::borner(&out.response, session.n_ctx() / 4, &|t| session.compter(t));
                 let images_ok = !out.images.is_empty()
                     && match charger_vision(vision) {
                         Ok(()) => true,

@@ -10,9 +10,9 @@ use embryon_perception::camera::FluxCamera;
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 
-/// Précisé au modèle devant le message quand l'image vient de la vision en direct.
-const PREFIXE: &str =
-    "(Vision en direct : l'image jointe est ce que voit ma caméra en ce moment.)\n";
+/// Précisé au modèle avec le message quand l'image vient de la vision en direct.
+const NOTE: &str =
+    "(Vision en direct : l'image jointe est ce que voit la caméra de Jérémie en ce moment.)";
 
 pub struct VisionDirecte {
     cfg: PerceptionConfig,
@@ -72,10 +72,10 @@ impl VisionDirecte {
         e
     }
 
-    /// Joint l'image en direct à un message sans image.
-    pub fn joindre(&self, texte: String, image: Option<Vec<u8>>) -> (String, Option<Vec<u8>>) {
+    /// Joint l'image en direct à un message sans image. Rend la note qui l'explique.
+    pub fn joindre(&self, image: Option<Vec<u8>>) -> (Option<String>, Option<Vec<u8>>) {
         if image.is_some() {
-            return (texte, image);
+            return (None, image);
         }
         let derniere = self
             .flux
@@ -84,8 +84,8 @@ impl VisionDirecte {
             .as_ref()
             .and_then(|(f, _)| f.derniere());
         match derniere {
-            Some(img) => (format!("{PREFIXE}{texte}"), Some(img)),
-            None => (texte, None),
+            Some(img) => (Some(NOTE.to_owned()), Some(img)),
+            None => (None, None),
         }
     }
 }

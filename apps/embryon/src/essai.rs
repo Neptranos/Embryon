@@ -234,7 +234,9 @@ impl Agent {
                 .recv_timeout(reste)
                 .context("délai dépassé en attendant l'agent")?;
             match ev {
-                Event::Error { message } => bail!("erreur de l'agent : {message}"),
+                Event::Error { message } | Event::Echec { message, .. } => {
+                    bail!("erreur de l'agent : {message}")
+                }
                 Event::Progress { message } | Event::Info { message } => {
                     println!("  … {message}")
                 }
@@ -268,6 +270,8 @@ impl Agent {
         self.handle.send(Request::Send {
             text: text.into(),
             image,
+            id: 0,
+            contexte: None,
         });
         let r = self.attendre(|ev| match ev {
             Event::Answer {

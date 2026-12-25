@@ -128,7 +128,10 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
         let texte = if i % 10 == 0 {
             "un tres long message ".repeat(600)
         } else {
-            format!("Question numero {i}, avec du texte. {}", "encore un peu ".repeat(20))
+            format!(
+                "Question numero {i}, avec du texte. {}",
+                "encore un peu ".repeat(20)
+            )
         };
         e.envoyer(i, &texte);
         let (_, occupe, interrompue) = e.reponse(i);

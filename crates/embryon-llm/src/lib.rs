@@ -13,7 +13,8 @@ mod utf8;
 
 pub use asr::{clean_transcript, Transcriber, ASR_SAMPLE_RATE};
 pub use chat::{
-    render_gemma4, ChatSession, ContextePlein, EtatSession, GenStats, ImageInput, Role, Turn, Vision,
+    render_gemma4, ChatSession, ContextePlein, EtatSession, GenStats, ImageInput, Role, Turn,
+    Vision,
 };
 pub use embed::Embedder;
 pub use engine::{BenchResult, DeviceInfo, Engine, LoadOptions, Model, SessionOptions};

@@ -136,8 +136,17 @@ pub const GROUPES: &[Groupe] = &[
         quoi: "photo par la webcam, sons ambiants, vidéo ou audio joint",
         outils: &["regarder_camera", "ecouter_sons", "comprendre_media"],
         mots: &[
-            "camera", "webcam", "video", "audio", "son ", "sons", "bruit", "musique", "ecoute",
-            "entends", "regarde-moi",
+            "camera",
+            "webcam",
+            "video",
+            "audio",
+            "son ",
+            "sons",
+            "bruit",
+            "musique",
+            "ecoute",
+            "entends",
+            "regarde-moi",
         ],
     },
     Groupe {
@@ -428,7 +437,12 @@ pub fn borner(
                 .max(1);
             Value::Object(
                 o.iter()
-                    .map(|(k, x)| (k.clone(), borner(x, (max * 3 / 4 / gros).max(petit), compter)))
+                    .map(|(k, x)| {
+                        (
+                            k.clone(),
+                            borner(x, (max * 3 / 4 / gros).max(petit), compter),
+                        )
+                    })
                     .collect(),
             )
         }

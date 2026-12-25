@@ -635,13 +635,7 @@ impl<'m> ChatSession<'m> {
         let t0 = Instant::now();
         let dernier = self.lire(&tokens)?;
         let prompt_s = t0.elapsed().as_secs_f64();
-        self.generate(
-            tokens.len(),
-            prompt_s,
-            dernier,
-            max_tokens,
-            on_text,
-        )
+        self.generate(tokens.len(), prompt_s, dernier, max_tokens, on_text)
     }
 
     /// Comme [`ask`](Self::ask), avec des images jointes au message (Gemma 4 lit les images
@@ -734,11 +728,7 @@ impl<'m> ChatSession<'m> {
         let mut interrompue = false;
         let t1 = Instant::now();
         while gen < max_tokens {
-            if self
-                .stop
-                .as_ref()
-                .is_some_and(|s| s.load(Ordering::SeqCst))
-            {
+            if self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
                 interrompue = true;
                 break;
             }
