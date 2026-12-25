@@ -815,6 +815,7 @@ fn run(
         let mut retained = Vec::new();
         {
             let mut expert_actif: Option<usize> = None;
+            let mut carte_pleine = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
             if disc.fil.vide() {
@@ -890,6 +891,35 @@ fn run(
                         let calme = derniere_activite.elapsed();
                         // Un échec a déjà été annoncé à l'ouverture : pas de rappel chaque minute.
                         sauvegarder(cfg, &memory, &|_| {});
+                        // Un autre programme (navigateur, jeu) remplit la carte : lui laisser de
+                        // la place plutôt que de ralentir tous les deux. Deux minutes de suite,
+                        // pour ne pas réagir à un pic.
+                        let serree = spec.n_ctx == 0
+                            && spec.n_gpu_layers > 0
+                            && ctx_max > 8192
+                            && engine.gpu_free_memory().is_some_and(|l| l < 100 << 20);
+                        carte_pleine = if serree { carte_pleine + 1 } else { 0 };
+                        if carte_pleine >= 2 {
+                            carte_pleine = 0;
+                            if let Some(i) = expert_actif.take() {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            let copie = session.sauver();
+                            drop(session);
+                            ctx_max /= 2;
+                            session = ouvrir_session(&model, &mut ctx_max)?;
+                            n_ctx = Some(ctx_max);
+                            session.set_stop(Some(Arc::clone(&signaux.stop)));
+                            disc.declarer(&mut session, tools.as_deref());
+                            if session.restaurer(&copie).is_err() {
+                                session.reset();
+                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                                deleguees.clear();
+                                prechauffer(&mut session);
+                            }
+                            tracing::warn!("carte pleine : contexte réduit à {ctx_max} tokens");
+                            continue;
+                        }
                         // Contexte bientôt plein : résumer maintenant, pas quand il attendra.
                         if session.ctx_used() > session.n_ctx() * 7 / 10 {
                             disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
@@ -1466,6 +1496,8 @@ fn run(
             // Interrompue ou en échec : elle reprend au prochain moment calme de la nuit.
             let finie = r.is_ok() && !signaux.arret.load(Ordering::SeqCst);
             noter_seance(&memory, finie);
+            // La place sur la carte a pu changer : la taille du contexte est choisie de nouveau.
+            n_ctx = None;
             // Les leçons de la séance se retrouvent dès le prochain message.
             if let Some(e) = embedder.as_mut() {
                 if let Err(e) = prepare_index(cfg, &mut memory, e) {

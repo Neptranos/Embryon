@@ -61,6 +61,13 @@ fn lecture_interdite(deps: &str, dossier: &Path) -> Option<String> {
         })
 }
 
+/// Fichier que `rustc` compile : `src/main.rs` (projet Cargo) ou `main.rs`.
+fn point_d_entree<'a>(fichiers: &[(&'a str, &str)]) -> Option<&'a str> {
+    ["src/main.rs", "main.rs"]
+        .iter()
+        .find_map(|e| fichiers.iter().map(|f| f.0).find(|n| n == e))
+}
+
 static COMPTEUR: AtomicU64 = AtomicU64::new(0);
 
 /// Rust compilé en WebAssembly, exécuté dans le bac à sable.
@@ -112,13 +119,8 @@ impl RustWasi {
     /// Compile et exécute un petit projet : fichiers à plat, `main.rs` et ses modules
     /// (`mod x;` → `x.rs`).
     pub fn executer_projet(&self, fichiers: &[(&str, &str)], limite: Duration) -> Result<Issue> {
-        if !fichiers.iter().any(|(n, _)| *n == "main.rs") {
-            bail!("un projet Rust a besoin de main.rs");
-        }
-        for (n, _) in fichiers {
-            if n.contains(['/', '\\']) || n.starts_with('.') || !n.ends_with(".rs") {
-                bail!("fichier refusé dans un projet Rust à plat : {n}");
-            }
+        if point_d_entree(fichiers).is_none() {
+            bail!("un projet Rust a besoin de main.rs (ou src/main.rs)");
         }
         let dossier = self.travail.join(format!(
             "rs-{}-{}",
@@ -155,8 +157,9 @@ impl RustWasi {
     ) -> Result<Issue> {
         let wasm = dossier.join("main.wasm");
         for (n, contenu) in fichiers {
-            std::fs::write(dossier.join(n), contenu)?;
+            embryon_sandbox::deposer(dossier, n, contenu.as_bytes())?;
         }
+        let entree = point_d_entree(fichiers).unwrap_or("main.rs");
         let echec = |erreur: String| {
             Ok(Issue {
                 reussi: false,
@@ -167,7 +170,7 @@ impl RustWasi {
         let deps = dossier.join("main.d");
         let mut c = self.commande(dossier);
         c.arg(format!("--emit=dep-info={}", deps.display()))
-            .arg("main.rs");
+            .arg(entree);
         let (statut, erreurs) = compilation::lancer(c, compilation::LIMITE)?;
         let Some(statut) = statut else {
             return echec("compilation trop longue".into());
@@ -196,9 +199,7 @@ impl RustWasi {
         }
         // 2. Compilation.
         let mut c = self.commande(dossier);
-        c.args(["-C", "opt-level=1", "-o"])
-            .arg(&wasm)
-            .arg("main.rs");
+        c.args(["-C", "opt-level=1", "-o"]).arg(&wasm).arg(entree);
         let (statut, erreurs) = compilation::lancer(c, compilation::LIMITE)?;
         match statut {
             None => return echec("compilation trop longue".into()),
@@ -295,6 +296,27 @@ mod tests {
                         "mod calcul;\nfn main() { assert_eq!(calcul::double(21), 42); }",
                     ),
                     ("calcul.rs", "pub fn double(x: i32) -> i32 { x * 2 }"),
+                ],
+                l,
+            )
+            .unwrap();
+        assert!(ok.reussi, "{}", ok.erreur);
+        // Projet rangé comme avec Cargo, avec un module dans un sous-dossier et des données.
+        let ok = r
+            .executer_projet(
+                &[
+                    ("Cargo.toml", ""),
+                    (
+                        "src/main.rs",
+                        "mod outils;\nfn main() { assert_eq!(outils::calcul::double(4), 8); \
+                         assert!(include_str!(\"../donnees/a.txt\").contains(\"abc\")); }",
+                    ),
+                    ("src/outils/mod.rs", "pub mod calcul;"),
+                    (
+                        "src/outils/calcul.rs",
+                        "pub fn double(x: i32) -> i32 { x * 2 }",
+                    ),
+                    ("donnees/a.txt", "abc"),
                 ],
                 l,
             )

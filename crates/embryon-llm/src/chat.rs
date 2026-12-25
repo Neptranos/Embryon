@@ -877,6 +877,7 @@ impl<'e> Model<'e> {
         tracing::info!("chargement du lecteur d'images (sur la carte : {sur_carte})");
         let params = MtmdContextParams {
             use_gpu: sur_carte,
+            image_max_tokens: crate::engine::TOKENS_IMAGE,
             ..MtmdContextParams::default()
         };
         let ctx = MtmdContext::init_from_file(p, &self.model, &params)

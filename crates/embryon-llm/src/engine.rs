@@ -52,6 +52,14 @@ impl Default for LoadOptions {
     }
 }
 
+/// Taille des lots de lecture. 512 tokens prenaient 200 à 300 Mo de plus sur la carte pour la
+/// même vitesse d'écriture (mesuré le 25/12). Une image doit tenir dans un seul lot, sinon
+/// le modèle 26B la lit en morceaux qui ne se voient pas : d'où 280 (le budget d'une image),
+/// arrondi au-dessus.
+pub(crate) const LOT: u32 = 288;
+/// Budget d'une image, en tokens (Gemma 4 : 70, 140, 280, 560 ou 1120).
+pub(crate) const TOKENS_IMAGE: i32 = 280;
+
 /// Options d'une session (contexte llama.cpp).
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
@@ -67,7 +75,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             n_ctx: 8192,
-            n_batch: 512,
+            n_batch: LOT,
             n_threads: 0,
         }
     }
@@ -191,7 +199,15 @@ impl Engine {
         self.devices()
             .into_iter()
             .find(|d| d.is_gpu)
-            .map(|d| d.memory_free)
+            // Carte débordée (un autre programme a pris la place) : ggml calcule « budget moins
+            // occupé » sans signe, et le résultat devient gigantesque.
+            .map(|d| {
+                if d.memory_free > d.memory_total {
+                    0
+                } else {
+                    d.memory_free
+                }
+            })
     }
 
     /// Vrai si llama.cpp a été compilé avec un backend GPU.
@@ -234,10 +250,10 @@ impl Engine {
 /// égale. Il faut garder de la place pour le lecteur d'images (~1,2 Go) et ses calculs.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
-    const GO: usize = 1 << 30;
+    const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 11 * GO / 4 => 32_768,
-        Some(l) if l >= 9 * GO / 4 => 16_384,
+        Some(l) if l >= 1_850 * MO => 32_768,
+        Some(l) if l >= 1_650 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -286,7 +302,7 @@ impl<'e> Model<'e> {
     }
 
     /// Mémoire libre sur la carte graphique.
-    pub(crate) fn memoire_libre(&self) -> Option<usize> {
+    pub fn memoire_libre(&self) -> Option<usize> {
         self.engine.gpu_free_memory()
     }
 
@@ -459,7 +475,8 @@ mod tests {
     #[test]
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
-        assert_eq!(taille_auto(Some(5 << 29)), 16_384);
+        assert_eq!(taille_auto(Some(1 << 30)), 8192);
+        assert_eq!(taille_auto(Some(1_700 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
     }
 }

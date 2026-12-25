@@ -624,11 +624,6 @@ impl Outils {
                 let lim = Duration::from_secs(30);
                 let (reussi, sortie, erreurs) = match langage.as_str() {
                     "python" => {
-                        let code: Vec<(String, String)> = tous
-                            .into_iter()
-                            .filter(|(n, _)| n.ends_with(".py"))
-                            .collect();
-                        let plat = embryon_runtime::projets::a_plat(&code)?;
                         if self.python.is_none() {
                             self.python = Some(embryon_sandbox::Python::charger(
                                 &self.home.join("outils").join("python-wasi"),
@@ -636,8 +631,10 @@ impl Outils {
                                 &b.join("cache"),
                             )?);
                         }
-                        let octets: Vec<(&str, &[u8])> =
-                            plat.iter().map(|(n, c)| (*n, c.as_bytes())).collect();
+                        let octets: Vec<(&str, &[u8])> = tous
+                            .iter()
+                            .map(|(n, c)| (n.as_str(), c.as_bytes()))
+                            .collect();
                         let r = self.python.as_ref().expect("chargé").executer_projet(
                             &octets,
                             &entree,
@@ -649,13 +646,10 @@ impl Outils {
                         (r.code == Some(0) && !r.temps_depasse, r.sortie, r.erreurs)
                     }
                     "rust" => {
-                        let code: Vec<(String, String)> = tous
-                            .into_iter()
-                            .filter(|(n, _)| n.ends_with(".rs"))
-                            .collect();
-                        let plat = embryon_runtime::projets::a_plat(&code)?;
+                        let fichiers: Vec<(&str, &str)> =
+                            tous.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
                         let r = embryon_evolution::rust::RustWasi::trouver(&b.join("rust"))?
-                            .executer_projet(&plat, lim)?;
+                            .executer_projet(&fichiers, lim)?;
                         (r.reussi, String::new(), r.erreur)
                     }
                     id => {
@@ -846,8 +840,8 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "tester_projet",
                 "Exécute un projet dans le bac à sable (sans Internet ni fichiers du PC, 30 s) pour \
-                 vérifier qu'il marche : Python (fichiers .py à plat, lance « entree »), Rust \
-                 (main.rs et ses modules à plat) ou un langage appris (fichier « entree » seul). \
+                 vérifier qu'il marche : Python (sous-dossiers et fichiers de données permis, lance « entree »), Rust \
+                 (main.rs ou src/main.rs et ses modules, sans dépendance externe) ou un langage appris (fichier « entree » seul). \
                  Corrige avec ecrire_projet jusqu'à ce que ses tests passent.",
                 vec![
                     p_str("nom", "Nom du projet"),
