@@ -7,12 +7,14 @@
 //!
 //! Fichiers (dans `[training].adapters_dir`, par défaut `%LOCALAPPDATA%\Embryon\experts`) :
 //! - `registre.json` : experts, versions, scores, journal des décisions ;
-//! - `<expert>-v<N>.gguf` : adaptateurs ;
+//! - `<expert>-v<N>.gguf` : adaptateurs ; `….gguf.scelle` quand ils viennent aussi des
+//!   conversations (chiffrés par le coffre, voir [`crate::scelles`]) ;
 //! - `exemples/code-python.jsonl` : solutions d'Embryon qui ont passé les tests (données
 //!   publiques : exercices ouverts) ;
 //! - `rappels/<modèle>.jsonl` : réponses du modèle de base à des questions générales
 //!   (anti-oubli) ;
-//! - `rapports/seance-<date>.md` : ce qui a été fait, mesuré, gardé ou rejeté.
+//! - `rapports/seance-<date>.md` : ce qui a été fait, mesuré, gardé ou rejeté, sans rien
+//!   citer des conversations (ces lignes vont dans le journal du coffre).
 //!
 //! Les exemples tirés des conversations restent dans le coffre chiffré (table `exemples`).
 
@@ -37,6 +39,8 @@ use embryon_evolution::tri::{self, Avis};
 use embryon_evolution::{Exemple, Generateur, Message, Verification};
 use embryon_llm::{Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn};
 use embryon_memory::{Memory, MemoryKind};
+
+use crate::scelles::{self, charger_lora};
 
 /// Questions générales dont les réponses du modèle de base servent d'anti-oubli.
 const QUESTIONS_GENERALES: &[&str] = &[
@@ -91,6 +95,8 @@ pub struct Seance<'a> {
 #[derive(Debug, Default)]
 pub struct Rapport {
     pub lignes: Vec<String>,
+    /// Lignes personnelles, rangées dans le coffre seulement.
+    prives: Vec<String>,
     pub fichier: Option<PathBuf>,
     /// Une phrase pour Jérémie (journal, message du matin).
     pub resume: String,
@@ -101,6 +107,12 @@ impl Rapport {
         let l = l.into();
         tracing::info!("évolution : {l}");
         self.lignes.push(l);
+    }
+
+    /// Détail tiré des conversations : gardé pour le journal du coffre, jamais écrit en
+    /// clair (ni rapport, ni journal technique).
+    fn noter_prive(&mut self, l: impl Into<String>) {
+        self.prives.push(l.into());
     }
 }
 
@@ -786,6 +798,8 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     let racine = dossier_experts(cfg);
     let dossier = cfg.dossier_experts(&base);
     std::fs::create_dir_all(&dossier)?;
+    // Une séance dure quelques heures : au-delà, ces fichiers viennent d'une coupure.
+    scelles::effacer_restes(&dossier, Duration::from_secs(6 * 3600));
     if !base.is_file() {
         bail!(
             "modèle de base des experts introuvable : {}\n→ lance INSTALLER.cmd",
@@ -908,7 +922,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             if let Some(e) = registre.expert(l.domaine()) {
                 if e.statut == Statut::Actif && e.base == nom_base {
                     let v = e.courante().expect("expert actif sans version");
-                    adaptateurs.insert(l, model.load_lora(&v.adaptateur)?);
+                    adaptateurs.insert(l, charger_lora(&mut model, s.memoire, &v.adaptateur)?);
                 }
             }
         }
@@ -1080,7 +1094,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     t.ecartes.len()
                 ));
                 for e in t.ecartes {
-                    rapport.noter(format!("  écarté : {e}"));
+                    rapport.noter_prive(format!("écarté : {e}"));
                 }
             }
         }
@@ -1094,7 +1108,10 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     n_ctx,
                 };
                 match reviser_charte(&mut gen, mem, &rappels_tous, s.progres) {
-                    Ok(Some(l)) => rapport.noter(l),
+                    Ok(Some(l)) => {
+                        rapport.noter("Charte relue : le détail est dans le journal du coffre.");
+                        rapport.noter_prive(l);
+                    }
                     Ok(None) => {}
                     Err(e) => rapport.noter(format!("Révision de la charte : {e:#}")),
                 }
@@ -1261,25 +1278,53 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             registre.prochain_numero(&garde) as u64,
         );
         let numero = registre.prochain_numero(&garde);
-        let sortie = dossier.join(format!("{garde}-v{numero}.gguf"));
+        let mut sortie = dossier.join(format!("{garde}-v{numero}.gguf"));
+        // Expert personnel : appris de conversations, ou affiné à partir d'un tel expert.
+        let personnel =
+            scelles::personnel(&jeu) || depart.as_deref().is_some_and(embryon_memory::est_scelle);
         (s.progres)(&format!(
             "Entraînement de {garde} v{numero} ({motif}, {} exemples)…",
             jeu.len()
         ));
-        let bilan = match entrainement::entrainer(
-            &cfg.finetune_exe(),
-            &base,
-            &jeu,
-            depart.as_deref(),
-            &sortie,
-            &reglages,
-        ) {
+        let entraine = {
+            let depart = depart
+                .as_deref()
+                .map(|p| scelles::ouvrir(s.memoire, p))
+                .transpose()?;
+            entrainement::entrainer(
+                &cfg.finetune_exe(),
+                &base,
+                &jeu,
+                depart.as_ref().map(|f| f.chemin()),
+                &sortie,
+                &reglages,
+            )
+        };
+        if personnel {
+            // Le journal de l'outil peut citer les exemples.
+            let _ = std::fs::remove_file(sortie.with_extension("log"));
+        }
+        let bilan = match entraine {
             Ok(b) => b,
+            Err(e) if personnel => {
+                rapport.noter(format!(
+                    "Entraînement de {garde} v{numero} échoué (détail dans le journal du coffre)."
+                ));
+                rapport.noter_prive(format!("{garde} v{numero} : {e:#}"));
+                let _ = std::fs::remove_file(&sortie);
+                continue;
+            }
             Err(e) => {
                 rapport.noter(format!("Entraînement de {garde} v{numero} échoué : {e:#}"));
                 continue;
             }
         };
+        if personnel {
+            let m = s
+                .memoire
+                .context("expert personnel entraîné sans le coffre")?;
+            sortie = m.sceau()?.sceller_fichier(&sortie)?;
+        }
         rapport.noter(format!(
             "{garde} v{numero} entraîné en {:.0} min ({}){}",
             bilan.secondes / 60.0,
@@ -1303,12 +1348,14 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             rappels_banc: &rappels_banc,
         };
         let mut model = charger(&base)?;
-        let mut candidat = model.load_lora(&sortie)?;
+        let mut candidat = charger_lora(&mut model, s.memoire, &sortie)?;
         let mut en_service = match (&depart, registre.expert(&garde)) {
-            (Some(p), _) => Some(model.load_lora(p)?),
+            (Some(p), _) => Some(charger_lora(&mut model, s.memoire, p)?),
             (None, Some(e)) if e.base == nom_base && e.statut != Statut::Retire => {
                 match e.courante() {
-                    Some(v) if v.adaptateur.is_file() => Some(model.load_lora(&v.adaptateur)?),
+                    Some(v) if v.adaptateur.is_file() => {
+                        Some(charger_lora(&mut model, s.memoire, &v.adaptateur)?)
+                    }
                     _ => None,
                 }
             }
@@ -1472,7 +1519,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             let r: Result<(Mesure, Mesure)> = (|| {
                 let m2 = {
                     let mut model = charger(&base)?;
-                    let mut a = model.load_lora(&adaptateur)?;
+                    let mut a = charger_lora(&mut model, s.memoire, &adaptateur)?;
                     let mut g = Gen {
                         model: &model,
                         expert: Some(&mut a),
@@ -1496,7 +1543,9 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                         .find(|e| e.domaine == domaine)
                         .and_then(|e| e.courante())
                     {
-                        Some(v) if v.adaptateur.is_file() => Some(model.load_lora(&v.adaptateur)?),
+                        Some(v) if v.adaptateur.is_file() => {
+                            Some(charger_lora(&mut model, s.memoire, &v.adaptateur)?)
+                        }
                         _ => None,
                     };
                     let mut g = Gen {
@@ -1577,6 +1626,9 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
     std::fs::write(&f, md)?;
     if let Some(mem) = s.memoire {
         let _ = mem.journal_add("evolution", &rapport.resume);
+        for l in rapport.prives.drain(..) {
+            let _ = mem.journal_add("evolution_detail", &l);
+        }
     }
     rapport.fichier = Some(f);
     Ok(rapport)

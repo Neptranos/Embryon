@@ -2,6 +2,8 @@
 //! d'une conversation (« relire la journée »).
 
 use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use anyhow::Result;
 use embryon_core::Config;
@@ -77,47 +79,96 @@ Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
 {\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5}
 Si rien ne mérite d'être retenu, réponds exactement : AUCUN";
 
-/// Extrait et enregistre les souvenirs d'une conversation. Renvoie les souvenirs ajoutés.
-pub fn extract(
+/// Comme [`extract`], en ouvrant une session pour l'occasion.
+pub fn extract_avec_modele(
     model: &Model<'_>,
     memory: &Memory,
-    mut embedder: Option<&mut Embedder<'_>>,
+    embedder: Option<&mut Embedder<'_>>,
     conversation: i64,
 ) -> Result<Vec<String>> {
-    let messages = memory.messages(conversation)?;
-    if messages.is_empty() {
-        memory.mark_reviewed(conversation)?;
-        return Ok(Vec::new());
-    }
-    let mut transcript = String::new();
-    for m in &messages {
-        let who = if m.role == "user" {
-            "Utilisateur"
-        } else {
-            "Embryon"
-        };
-        transcript.push_str(&format!("{who} : {}\n", m.content));
-    }
-    // Les longues conversations sont coupées au début (on garde la fin, plus récente).
-    let max_chars = 24_000;
-    if transcript.len() > max_chars {
-        let mut cut = transcript.len() - max_chars;
-        while !transcript.is_char_boundary(cut) {
-            cut += 1;
-        }
-        transcript = transcript[cut..].to_owned();
-    }
-
     let opts = SessionOptions {
         n_ctx: 12_288,
         ..SessionOptions::default()
     };
-    let mut session: ChatSession<'_> = model.chat(&opts, EXTRACTION_PROMPT, 0.0)?;
-    let (answer, _) = session.ask(&format!("Conversation :\n\n{transcript}"), 1024, |_| {})?;
-    drop(session);
+    let mut session = model.chat(&opts, EXTRACTION_PROMPT, 0.0)?;
+    extract(&mut session, memory, embedder, conversation, None)
+}
 
+/// Extrait et enregistre les souvenirs d'une conversation : seulement ce qui n'a pas
+/// encore été relu, morceau par morceau. Renvoie les souvenirs ajoutés. `stop` arrête la
+/// relecture au plus tôt : le morceau en cours sera repris une autre fois.
+///
+/// Se fait à part dans le contexte de la session, qui retrouve ensuite sa conversation.
+pub fn extract(
+    session: &mut ChatSession<'_>,
+    memory: &Memory,
+    mut embedder: Option<&mut Embedder<'_>>,
+    conversation: i64,
+    stop: Option<Arc<AtomicBool>>,
+) -> Result<Vec<String>> {
+    let relu = memory.reviewed_until(conversation)?;
+    let messages: Vec<(i64, String)> = memory
+        .messages_depuis(relu)?
+        .into_iter()
+        .filter(|(_, c, _, _)| *c == conversation)
+        .map(|(id, _, role, texte)| {
+            let qui = if role == "user" {
+                "Utilisateur"
+            } else {
+                "Embryon"
+            };
+            (id, format!("{qui} : {texte}\n"))
+        })
+        .collect();
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    session.a_part(EXTRACTION_PROMPT, &[], 0.0, stop, |s| {
+        let max = (s.n_ctx() * 2 / 3).max(256);
+        let mut added = Vec::new();
+        let mut reste = &messages[..];
+        while !reste.is_empty() {
+            let compter = |t: &str| s.compter(t);
+            let mut texte = String::new();
+            let mut place = max;
+            let mut n = 0;
+            for (_, m) in reste {
+                let m = crate::contexte::couper(m, max / 2, &compter);
+                let t = compter(&m);
+                if t > place && n > 0 {
+                    break;
+                }
+                place = place.saturating_sub(t);
+                texte.push_str(&m);
+                n += 1;
+            }
+            s.reset();
+            let (answer, stats) = s.ask(&format!("Conversation :\n\n{texte}"), 1024, |_| {})?;
+            if stats.interrompue {
+                break;
+            }
+            added.extend(ranger(
+                memory,
+                embedder.as_deref_mut(),
+                conversation,
+                &answer,
+            )?);
+            memory.mark_reviewed(conversation, reste[n - 1].0)?;
+            reste = &reste[n..];
+        }
+        Ok(added)
+    })
+}
+
+/// Enregistre les souvenirs écrits par le modèle, sauf ceux déjà connus.
+fn ranger(
+    memory: &Memory,
+    mut embedder: Option<&mut Embedder<'_>>,
+    conversation: i64,
+    answer: &str,
+) -> Result<Vec<String>> {
     let mut added = Vec::new();
-    for (kind, content, importance) in parse_extraction(&answer) {
+    for (kind, content, importance) in parse_extraction(answer) {
         let emb = match embedder.as_deref_mut() {
             Some(e) => Some(e.embed(&content)?),
             None => None,
@@ -141,7 +192,6 @@ pub fn extract(
         )?;
         added.push(content);
     }
-    memory.mark_reviewed(conversation)?;
     Ok(added)
 }
 

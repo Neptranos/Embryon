@@ -5,7 +5,8 @@
 # chose : sans fichier, Embryon utilise exactement ces valeurs par défaut.
 # Sous Windows, écris les chemins entre apostrophes : 'D:\IA\modeles'.
 
-# Dossier racine des données (par défaut %LOCALAPPDATA%\Embryon).
+# Dossier racine des données (par défaut le dossier « donnees » à côté d'EMBRYON.cmd s'il
+# existe, sinon %LOCALAPPDATA%\Embryon).
 # home = 'D:\Embryon'
 
 # Dossier des modèles GGUF (par défaut <home>\modeles).
@@ -15,7 +16,8 @@
 [core]
 file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
 n_gpu_layers = 999   # 999 = tout sur la carte graphique
-n_ctx = 8192         # contexte ; à monter une fois la VRAM mesurée
+n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
+reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
 mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
@@ -24,7 +26,8 @@ mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, cha
 file = "gemma-4-E4B-it-Q8_0.gguf"
 mmproj = "mmproj-gemma-4-E4B-it-F16.gguf"
 n_gpu_layers = 999
-n_ctx = 8192
+n_ctx = 0
+reflexion = 2048
 
 # Entraînement des experts LoRA en Vulkan (QVAC Fabric).
 [training]
@@ -58,6 +61,7 @@ sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) :
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]
 embedding_model = "bge-m3-Q8_0.gguf"
+n_gpu_layers = 0             # sur le processeur : la carte est réservée au cœur
 recall = 6           # souvenirs rappelés à chaque message
 max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 
@@ -77,6 +81,7 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # profile_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\profil'
 # filtres_dir = 'C:\Users\toi\AppData\Local\Embryon\navigateur\filtres'
 sites_bloques = []           # ex. ["exemple.com"] : interdit aussi les sous-domaines
+adresses_locales = []        # ex. ["nas.local", "127.0.0.1:8080"] : fermées à Embryon sinon (box, PC)
 recherche = "https://search.brave.com/search?q={q}"
 max_caracteres = 3500        # taille d'un morceau de page lu par le modèle
 

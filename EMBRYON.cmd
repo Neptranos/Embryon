@@ -5,11 +5,9 @@ if not exist "%~dp0target\release\embryon-fenetre.exe" (
   pause
   exit /b 1
 )
-rem Mode portable : si le dossier "donnees" existe, tout Embryon reste dans ce dossier.
-if exist "%~dp0donnees\" (
-  set "EMBRYON_HOME=%~dp0donnees"
-  set "PATH=%~dp0donnees\outils\ffmpeg\bin;%PATH%"
-)
+rem Mode portable : si le dossier "donnees" existe, tout Embryon reste dans ce dossier
+rem (donnees, fichiers temporaires, Rust, FFmpeg).
+call "%~dp0scripts\windows\portable.cmd"
 rem DLL de la voix a cote de l'executable, listes des Shields rafraichies (sans bloquer si hors ligne).
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\windows\fenetre.ps1"
 start "" "%~dp0target\release\embryon-fenetre.exe"

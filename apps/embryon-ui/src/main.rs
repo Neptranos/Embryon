@@ -16,6 +16,7 @@ mod hello;
 mod humeur;
 mod medias;
 mod outils;
+mod pannes;
 mod sons;
 mod vision;
 mod voix;
@@ -37,7 +38,6 @@ use voix::Voix;
 #[allow(clippy::too_many_arguments)]
 fn agent_send(
     agent: tauri::State<'_, AgentHandle>,
-    voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
     pieces: tauri::State<'_, creation::PiecesPartagees>,
     humeur: tauri::State<'_, Arc<humeur::Humeur>>,
@@ -46,23 +46,39 @@ fn agent_send(
     frappe: Option<humeur::Frappe>,
 ) {
     let request = match request {
-        Request::Send { text, image } => {
-            voix.message_tape();
+        Request::Send {
+            text, image, id, ..
+        } => {
             if let Some(i) = &image {
                 pieces.lock().unwrap().image = Some(i.clone());
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
-            let text = humeur::annoter(text, &indices);
-            let text = match avatar.message_envoye() {
-                Some(note) => format!("{note}{text}"),
-                None => text,
-            };
-            let (text, image) = vision.joindre(text, image);
-            Request::Send { text, image }
+            let (note_vision, image) = vision.joindre(image);
+            let contexte =
+                humeur::reunir([avatar.message_envoye(), note_vision, humeur::note(&indices)]);
+            Request::Send {
+                text,
+                image,
+                id,
+                contexte,
+            }
         }
         r => r,
     };
     agent.send(request);
+}
+
+/// Stop : la réponse en cours s'arrête, écrite comme parlée. Une validation en attente est
+/// refusée, pour que l'outil qui l'attend rende la main.
+#[tauri::command]
+fn agent_stop(
+    agent: tauri::State<'_, AgentHandle>,
+    voix: tauri::State<'_, Arc<Voix>>,
+    approbations: tauri::State<'_, Arc<Approbations>>,
+) {
+    agent.send(Request::Stop);
+    voix.se_taire();
+    approbations.tout_refuser();
 }
 
 /// Ferme l'application (appelé par la page une fois la conversation relue).
@@ -321,6 +337,7 @@ fn main() {
     tauri::Builder::default()
         .setup(move |app| {
             let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
+            pannes::demarrer(&cfg.home);
             let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
                 .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
@@ -475,6 +492,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             agent_send,
+            agent_stop,
             quitter,
             capteurs_etat,
             capteur_basculer,
