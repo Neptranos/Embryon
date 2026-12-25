@@ -554,6 +554,23 @@ impl Outils {
                 )
                 .with_image(jpeg)
             }
+            "se_mettre_en_veille" => {
+                let ecoutait = self
+                    .app
+                    .try_state::<Arc<crate::voix::Voix>>()
+                    .is_some_and(|v| v.mettre_en_veille());
+                if ecoutait {
+                    ToolOutput::ok(
+                        "se met en veille",
+                        json!({"statut": "l'écoute s'arrête après ta réponse ; dis-lui juste un mot, comme « à tout à l'heure »"}),
+                    )
+                } else {
+                    ToolOutput::ok(
+                        "micro déjà coupé",
+                        json!({"statut": "le micro est coupé : tu n'écoutes pas"}),
+                    )
+                }
+            }
             "montrer" => {
                 let cadre: Vec<f64> = call
                     .args
@@ -973,6 +990,13 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "regarder_ecran",
                 "Prend une capture de l'écran de Jérémie et te la montre.",
+                vec![],
+            ),
+            ToolSpec::new(
+                "se_mettre_en_veille",
+                "Arrête d'écouter le micro jusqu'à « Réveille-toi Embryon ». Appelle-le dès que \
+                 Jérémie te fait comprendre, avec ses mots à lui, que c'est fini pour l'instant ou \
+                 que tu peux te reposer. Jamais sur un simple merci.",
                 vec![],
             ),
             ToolSpec::new(

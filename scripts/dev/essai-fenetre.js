@@ -68,6 +68,18 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.setInputFiles('#fichier-image',{name:'a.png',mimeType:'image/png',buffer:Buffer.from([1,2,3])});await p.waitForSelector('#piece-jointe',{state:'visible'});await p.fill('#message','img');await p.keyboard.press('Enter');
  ok((await p.evaluate(()=>S.findLast(s=>s[1]?.request?.type==='send')[1].request.image))==='AQID','image en base64');
  await photo('b');
+ // --- voix
+ const voix=e=>p.evaluate(e=>ev(e,'voix'),e),dernier=()=>p.evaluate(()=>S.at(-1)[0]);
+ await voix({type:'pret',micro:'m',sortie:'s',empreinte:false});ok((await p.innerText('#bandeau-voix')).includes('Réveille-toi Embryon'),'on voit qu\'elle dort et comment la réveiller');await photo('voix-veille');
+ await voix({type:'endormie'});ok(await p.locator('#bandeau-voix.appel').count()===1,'elle réagit quand on lui parle pendant sa veille');
+ await p.click('#bandeau-action');ok(await dernier()==='voix_reveiller','réveil d\'un clic');
+ await voix({type:'eveillee'});ok(await p.isHidden('#bandeau-voix'),'éveillée : bandeau rangé');
+ await p.evaluate(()=>{attendues.clear();actualiserSaisie()});await voix({type:'parle',oui:true});ok(await p.isVisible('#btn-stop'),'Stop visible tant qu\'elle parle');
+ await p.evaluate(()=>S.push(['']));await p.keyboard.press('Escape');ok(await dernier()==='agent_stop','Échap coupe la voix');
+ await voix({type:'parle',oui:false});ok(await p.isHidden('#btn-stop'),'Stop rangé quand elle se tait');
+ await p.getByText('Lui apprendre ma voix').click();ok(await dernier()==='voix_empreinte','enregistrer sa voix');
+ await voix({type:'empreinte',numero:2,total:5,phrase:'Le soleil se lève.',refaire:true});ok((await p.innerText('#bandeau-voix')).includes('2 sur 5'),'phrase à lire');await photo('voix-lecture');
+ await voix({type:'empreinte_faite',coherence:0.9});ok((await p.innerText('#bandeau-voix')).includes('Je dors'),'voix enregistrée');await voix({type:'eveillee'});
  // --- verrou d'absence
  await p.evaluate(()=>{window.__TAURI__.core;ev(true,'verrou')});
  ok(await p.isVisible('#mdp')&&await p.isHidden('#mdp2')&&await p.isHidden('#ecran-chat'),'verrouillée : rien de visible');

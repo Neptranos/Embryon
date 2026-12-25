@@ -14,6 +14,7 @@ let modeSecours = false;
 let enCours = null;          // bulle de la réponse que l'agent écrit en ce moment
 const attendues = new Map(); // numéro du message → bulle de sa réponse
 let numero = 0;              // dernier numéro donné à un message tapé
+let parle = false;            // sa voix se fait entendre
 let imageJointe = null;      // { octets: base64, url: string }
 let pret = false;
 let outilEnCours = null;     // ligne « outil » en cours dans le fil
@@ -205,7 +206,7 @@ function boutonsAvis(question, reponse) {
 function actualiserSaisie() {
   $("btn-envoyer").disabled = !pret;
   $("message").disabled = !pret;
-  $("btn-stop").hidden = !attendues.size;
+  $("btn-stop").hidden = !attendues.size && !parle;
 }
 
 // Bulle vide où viendra la réponse au message de ce numéro.
@@ -225,11 +226,13 @@ function finirReponse(id) {
   return b;
 }
 function arreter() {
-  if (attendues.size) invoke("agent_stop");
+  if (attendues.size || parle) invoke("agent_stop");
 }
 $("btn-stop").addEventListener("click", arreter);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !fermerPanneaux()) arreter();
+  if (e.key !== "Escape") return;
+  // Échap la fait taire même si un panneau est ouvert.
+  if (!fermerPanneaux() || parle) arreter();
 });
 // Un lien d'une réponse s'ouvre dans le navigateur d'Embryon, jamais à la place de la page.
 document.addEventListener("click", (e) => {
@@ -391,7 +394,7 @@ $("btn-retirer-image").addEventListener("click", retirerImage);
 
 $("btn-reset").addEventListener("click", () => {
   // Une réponse en cours s'arrête d'abord : elle n'a plus de bulle où venir.
-  if (attendues.size) invoke("agent_stop");
+  if (attendues.size || parle) invoke("agent_stop");
   $("fil").textContent = "";
   envoyer({ type: "reset" });
 });
@@ -651,36 +654,98 @@ function etatVoix(texte, classe) {
   el.className = classe || "";
   el.hidden = !texte;
 }
+// Bandeau bien visible : elle dort, le micro est muet, ou une phrase est à lire.
+let lecture = false;          // enregistrement de la voix en cours
+function bandeau(texte, bouton, action, classe) {
+  const el = $("bandeau-voix");
+  el.hidden = !texte;
+  el.className = classe || "";
+  $("bandeau-texte").textContent = texte || "";
+  $("bandeau-action").textContent = bouton || "";
+  $("bandeau-action").hidden = !bouton;
+  $("bandeau-action").onclick = action || null;
+}
+function endormie(appel) {
+  etatVoix("🎙 en veille");
+  if (lecture) return;
+  bandeau("😴 Je dors. Dis « Réveille-toi Embryon » pour me parler.", "Réveiller", () => invoke("voix_reveiller"));
+  if (appel) {
+    void $("bandeau-voix").offsetWidth; // relance l'animation
+    $("bandeau-voix").classList.add("appel");
+  }
+}
+function reveillee() {
+  etatVoix("🎙 je t'écoute", "ecoute");
+  if (!lecture) bandeau("");
+}
+function enregistrerVoix() {
+  invoke("voix_empreinte", { annuler: false }).catch((e) => bulle("info", String(e)));
+}
+function finLecture() {
+  lecture = false;
+  endormie();
+}
 listen("voix", ({ payload: ev }) => {
   switch (ev.type) {
     case "demarrage":
       etatVoix("🎙 chargement de la voix…");
       break;
     case "pret":
-      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      endormie();
       $("etat-voix").title = "Micro : " + ev.micro + " · sortie : " + ev.sortie;
-      if (!ev.empreinte) bulle("info", "Pas encore d'empreinte vocale : Embryon écoute toutes les voix. Lance VOIX.cmd une fois pour enregistrer la tienne.");
+      if (!ev.empreinte) {
+        const b = bulle("info", "Embryon ne connaît pas encore ta voix : elle écoute tout le monde. ");
+        const btn = document.createElement("button");
+        btn.className = "lien";
+        btn.textContent = "Lui apprendre ma voix (cinq phrases à lire)";
+        btn.addEventListener("click", enregistrerVoix);
+        b.appendChild(btn);
+      }
       break;
     case "eveillee":
-      etatVoix("🎙 je t'écoute", "ecoute");
+    case "interrompue":
+      reveillee();
       break;
     case "en_veille":
-      etatVoix("🎙 en veille : dis « Réveille-toi Embryon »");
+      endormie();
+      break;
+    case "endormie":
+      endormie(true);
+      break;
+    case "parle":
+      parle = ev.oui;
+      actualiserSaisie();
+      break;
+    case "micro_muet":
+      etatVoix(ev.oui ? "🎙 aucun son du micro : est-il coupé, ou le casque éteint ?" : "🎙 micro revenu", ev.oui ? "erreur" : "");
+      break;
+    case "empreinte":
+      lecture = true;
+      bandeau((ev.refaire ? "Je n'ai pas bien entendu, encore une fois. " : "") + "Lis à voix normale (" + ev.numero + " sur " + ev.total + ") : « " + ev.phrase + " »",
+        "Annuler", () => { invoke("voix_empreinte", { annuler: true }); finLecture(); }, "lecture");
+      break;
+    case "empreinte_faite":
+      finLecture();
+      bulle("info", ev.coherence < 0.7
+        ? "Ta voix est enregistrée, mais il y avait du bruit : refais-le au calme pour qu'Embryon te reconnaisse mieux."
+        : "Ta voix est enregistrée : Embryon n'écoute plus que toi.");
       break;
     case "requete":
+      reveillee();
       bulle("moi", "🎙 " + (visionActive ? "👁 " : "") + ev.texte);
       attendreReponse(ev.id);
-      break;
-    case "interrompue":
-      etatVoix("🎙 je t'écoute", "ecoute");
       break;
     case "voix_inconnue":
       etatVoix("🎙 voix inconnue ignorée");
       break;
     case "arretee":
+      lecture = parle = false;
+      actualiserSaisie();
       etatVoix("");
+      bandeau("");
       break;
     case "erreur":
+      if (lecture) finLecture();
       etatVoix("🎙 voix indisponible", "erreur");
       bulle("info", "Voix : " + ev.message);
       break;

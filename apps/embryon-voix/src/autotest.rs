@@ -401,9 +401,11 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
                     true,
                     &format!("{nom} : silence en {s:.2} s, coupée en {t:.2} s"),
                 );
+                // Avec des haut-parleurs, l'annuleur mange souvent le premier mot.
+                let max = if echo > 0.0 { 2.0 } else { 1.0 };
                 rep.perf(
-                    s < 1.0,
-                    &format!("{nom} : silence en moins d'une seconde ({s:.2} s)"),
+                    s < max,
+                    &format!("{nom} : silence en moins de {max} s ({s:.2} s)"),
                 );
             }
             _ => rep.check(false, &format!("{nom} : l'utilisateur lui coupe la parole")),
@@ -468,10 +470,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     );
 
     // 6. Phrase dite en deux fois, avec une hésitation de plus d'une seconde.
-    let (p1, _) = synth(
-        a.utilisateur,
-        "Explique-moi comment fonctionne le",
-    )?;
+    let (p1, _) = synth(a.utilisateur, "Explique-moi comment fonctionne le")?;
     let (p2, _) = synth(a.utilisateur, "moteur de ma voiture.")?;
     let mut flux = p1;
     flux.extend(silence(1.2));

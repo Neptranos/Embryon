@@ -226,6 +226,11 @@ impl VoiceSession {
                                 EcouteCmd::AnnulerEnrolement => {
                                     if enrolement.take().is_some() {
                                         listener.set_voiceprint(ancienne.take());
+                                        emit(if dialogue.is_awake() {
+                                            VoiceEvent::Awake
+                                        } else {
+                                            VoiceEvent::Asleep
+                                        });
                                     }
                                 }
                             }
@@ -283,6 +288,9 @@ impl VoiceSession {
                                                     ancienne = None;
                                                     listener.set_voiceprint(Some(p.clone()));
                                                     emit(VoiceEvent::Enrolled(p));
+                                                    // Il est devant le micro : autant l'écouter.
+                                                    dialogue.set_awake(true, now);
+                                                    emit(VoiceEvent::Awake);
                                                 }
                                                 Err(e) => {
                                                     listener.set_voiceprint(ancienne.take());

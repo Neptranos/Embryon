@@ -1489,8 +1489,10 @@ fn run(
                                 key,
                             });
                         }
-                        // Seules les habitudes s'écrivent ainsi (pas l'empreinte ni le reste du coffre).
-                        Request::SetMeta { key, value } if key.starts_with("habitudes_") => {
+                        // Seules les habitudes et l'empreinte vocale s'écrivent ainsi.
+                        Request::SetMeta { key, value }
+                            if key.starts_with("habitudes_") || key == "empreinte_vocale" =>
+                        {
                             memory.set_meta(&key, &value)?
                         }
                         Request::SetMeta { .. } => {}

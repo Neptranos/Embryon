@@ -395,6 +395,8 @@ fn main() {
             avatar::avatar_clic,
             avatar::avatar_afficher,
             avatar::avatar_visible,
+            voix::voix_reveiller,
+            voix::voix_empreinte,
             verrou::verrou_activite,
             verrou::verrou_fermer,
             verrou::verrou_etat,
