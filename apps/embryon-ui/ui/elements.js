@@ -63,7 +63,7 @@ const Elements = (() => {
   // Remplit une carte ; `el` vient de l'outil « afficher ».
   function remplir(carte, el) {
     const suivi = enBas();
-    carte.className = "carte-element " + el.genre;
+    carte.className = "carte-element genre-" + el.genre;
     const tete = creer("div", "tete");
     const actions = creer("div", "actions");
     const corps = creer("div", "corps");

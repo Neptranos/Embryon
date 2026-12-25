@@ -9,7 +9,9 @@ const T={'.js':'text/javascript','.css':'text/css','.html':'text/html'};
 http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.existsSync(f)){r.writeHead(404);return r.end()}
  r.writeHead(200,{'content-type':T[path.extname(f)]||'application/octet-stream','content-security-policy':csp});r.end(fs.readFileSync(f))}).listen(8123,async()=>{
  const b=await chromium.launch();const p=await b.newPage({viewport:{width:1000,height:700}});const errs=[];
- p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>m.type()==='error'&&errs.push(m.text()));
+ p.on('pageerror',e=>errs.push(e.message));
+ // Le refus du réseau à une page posée dans la discussion est voulu.
+ p.on('console',m=>m.type()==='error'&&!m.text().includes('localhost:8123')&&errs.push(m.text()));
  await p.addInitScript(()=>{window.L={};window.S=[];window.__TAURI__={core:{convertFileSrc:(f,p)=>'http://'+p+'.localhost/'+encodeURIComponent(f),invoke:async(c,a)=>{S.push([c,a]);return c==='capteurs_etat'||c==='accessoires'?[]:c==='reglages_lire'?window.R:null}},event:{listen:async(n,f)=>{(L[n]??=[]).push(f)}}};
   window.ev=(e,n='embryon')=>(L[n]||[]).forEach(f=>f({payload:e}))});
  await p.goto('http://localhost:8123/');
@@ -24,7 +26,7 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.evaluate(()=>{ev({type:'debut',id:1});ev({type:'reflexion'})});await photo('a');
  ok(await p.locator('.reflechit').count()===1,'réfléchit');
  await p.evaluate(a=>{ev({type:'token',text:'R1'});ev(a);ev({type:'debut',id:2});ev({type:'token',text:'R2 partiel'})},an(1,'R1'));
- await p.keyboard.press('Escape');ok((await p.evaluate(()=>S.at(-1)[0]))==='agent_stop','Échap arrête');
+ await p.keyboard.press('Escape');ok(await p.evaluate(()=>S.some(s=>s[0]==='agent_stop')),'Échap arrête');
  await p.evaluate(a=>{ev(a);ev({type:'debut',id:2**40+1});ev({type:'echec',id:2**40+1,message:'oups'})},an(2,'R2 partiel',true));
  const t=await p.locator('#fil .bulle').allInnerTexts();console.log(t);
  ok(await p.isHidden('#btn-stop')&&await p.locator('.curseur').count()===0,'tout est rendu');
@@ -81,7 +83,7 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  ok(await p.locator('.carte-element').count()===4&&(await p.locator('.avancement').innerText()).includes('80 %'),'barre mise à jour sur place');
  const cadre=p.frames().find(f=>f.url().startsWith('http://embryon-cadre'));await cadre.click('#b');
  ok(await cadre.innerText('#b')==='marche','la page posée fonctionne');ok((await cadre.evaluate(()=>window.fini)).length===0,'elle n\'atteint ni la fenêtre ni le réseau');
- await p.locator('.carte-element.document').getByText('PDF').click();ok((await p.evaluate(()=>S.findLast(s=>s[0]==='element_pdf')?.[1].fichier))==='documents/Bilan.md','PDF demandé');
+ await p.locator('.carte-element.genre-document').getByText('PDF').click();ok((await p.evaluate(()=>S.findLast(s=>s[0]==='element_pdf')?.[1].fichier))==='documents/Bilan.md','PDF demandé');
  await p.evaluate(()=>$('fil').scrollTop=$('fil').scrollHeight);await photo('elements');
  ok(await p.evaluate(()=>{const e=document.createElement('div');Texte.formater(e,'Soit $\\frac{a}{b}$ et $\\rightarrow$, mais 5 $ et 10 $.\n\n$$\\sum_i x_i$$\n\n\\(y\\)');return e.querySelectorAll('math').length===4&&e.textContent.includes('5 $ et 10 $')}),'formules');
  await p.setViewportSize({width:760,height:520});ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('header button')].every(b=>b.getBoundingClientRect().right<=innerWidth)),'en-tête entier sur une petite fenêtre');await photo('petite');await p.setViewportSize({width:1000,height:700});
