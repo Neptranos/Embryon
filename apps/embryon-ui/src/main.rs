@@ -371,34 +371,35 @@ fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
 
 fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
-    let commandes: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
-        agent_send,
-        agent_stop,
-        reglages_lire,
-        reglages_changer,
-        quitter,
-        capteurs_etat,
-        capteur_basculer,
-        capturer,
-        accessoires,
-        validation_repondre,
-        vision_directe,
-        joindre_video,
-        navigateur_ouvrir,
-        navigateur_aller,
-        navigateur_retour,
-        navigateur_placer,
-        navigateur_fermer,
-        avatar::avatar_saisir,
-        avatar::avatar_lacher,
-        avatar::avatar_clic,
-        avatar::avatar_afficher,
-        avatar::avatar_visible,
-        verrou::verrou_activite,
-        verrou::verrou_fermer,
-        verrou::verrou_etat,
-        verrou::verrou_ouvrir,
-    ]);
+    let commandes: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
+        Box::new(tauri::generate_handler![
+            agent_send,
+            agent_stop,
+            reglages_lire,
+            reglages_changer,
+            quitter,
+            capteurs_etat,
+            capteur_basculer,
+            capturer,
+            accessoires,
+            validation_repondre,
+            vision_directe,
+            joindre_video,
+            navigateur_ouvrir,
+            navigateur_aller,
+            navigateur_retour,
+            navigateur_placer,
+            navigateur_fermer,
+            avatar::avatar_saisir,
+            avatar::avatar_lacher,
+            avatar::avatar_clic,
+            avatar::avatar_afficher,
+            avatar::avatar_visible,
+            verrou::verrou_activite,
+            verrou::verrou_fermer,
+            verrou::verrou_etat,
+            verrou::verrou_ouvrir,
+        ]);
     tauri::Builder::default()
         // À garder en premier : une seconde Embryon s'arrête avant de toucher au coffre.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -497,11 +498,7 @@ fn main() {
                     porte.set_hwnd(h.0 as isize);
                 }
             }
-            let verrou = Verrou::new(
-                cfg.vault_dir(),
-                cfg.fenetre.verrou_min,
-                handle.clone(),
-            );
+            let verrou = Verrou::new(cfg.vault_dir(), cfg.fenetre.verrou_min, handle.clone());
             app.manage(verrou.clone());
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();

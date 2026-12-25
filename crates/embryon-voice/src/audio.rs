@@ -108,6 +108,8 @@ where
 
 struct PlayerState {
     queue: VecDeque<f32>,
+    /// Lecture suspendue : du silence sort, la file est gardée.
+    suspendue: bool,
 }
 
 /// Lecteur audio : file d'attente d'extraits, coupure immédiate possible.
@@ -138,6 +140,7 @@ impl Player {
         let config: StreamConfig = sc.into();
         let state = Arc::new(Mutex::new(PlayerState {
             queue: VecDeque::new(),
+            suspendue: false,
         }));
         let playing = Arc::new(AtomicBool::new(false));
         let channels = config.channels as usize;
@@ -173,8 +176,7 @@ impl Player {
 
     /// Coupe la parole immédiatement et vide la file.
     pub fn stop(&self) {
-        self.state.lock().unwrap().queue.clear();
-        self.playing.store(false, Ordering::SeqCst);
+        self.control().stop();
     }
 
     /// Fréquence de la sortie.
@@ -217,8 +219,20 @@ pub struct PlayerControl {
 
 impl PlayerControl {
     pub fn stop(&self) {
-        self.state.lock().unwrap().queue.clear();
+        let mut st = self.state.lock().unwrap();
+        st.queue.clear();
+        st.suspendue = false;
         self.playing.store(false, Ordering::SeqCst);
+    }
+
+    /// Suspend la lecture (silence immédiat), ou la reprend où elle en était.
+    pub fn suspendre(&self, oui: bool) {
+        self.state.lock().unwrap().suspendue = oui;
+    }
+
+    /// Vrai tant qu'il reste du son à jouer, même suspendu.
+    pub fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::SeqCst)
     }
 }
 
@@ -239,7 +253,11 @@ where
             let mut st = state.lock().unwrap();
             let mut copy = Vec::with_capacity(data.len() / channels);
             for frame in data.chunks_mut(channels) {
-                let v = st.queue.pop_front().unwrap_or(0.0);
+                let v = if st.suspendue {
+                    0.0
+                } else {
+                    st.queue.pop_front().unwrap_or(0.0)
+                };
                 copy.push(v);
                 for s in frame.iter_mut() {
                     *s = T::from_sample(v);

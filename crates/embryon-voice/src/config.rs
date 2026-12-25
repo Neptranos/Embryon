@@ -58,7 +58,7 @@ impl Default for VoiceConfig {
             tts_steps: 8,
             threads: 4,
             speaker_threshold: 0.5,
-            idle_timeout_s: 60.0,
+            idle_timeout_s: 180.0,
             barge_in: true,
             barge_in_threshold: 0.4,
             barge_in_s: 0.5,

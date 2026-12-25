@@ -227,7 +227,9 @@ impl NavHolder {
                         if approbations.demander(
                             "telechargement",
                             &format!("Télécharger « {nom} » ?"),
-                            &format!("Ce genre de fichier peut lancer un programme. Adresse : {url}"),
+                            &format!(
+                                "Ce genre de fichier peut lancer un programme. Adresse : {url}"
+                            ),
                             embryon_browser::DELAI_VALIDATION,
                         ) {
                             acceptes.lock().unwrap().insert(url.to_string());
@@ -259,7 +261,9 @@ impl NavHolder {
                 let message = match embryon_browser::deguise(&nom, &debut) {
                     Some(vrai) => match std::fs::remove_file(&p) {
                         Ok(()) => format!("« {nom} » était en fait {vrai} : je l'ai effacé."),
-                        Err(_) => format!("Attention, « {nom} » est en fait {vrai} : ne l'ouvre pas."),
+                        Err(_) => {
+                            format!("Attention, « {nom} » est en fait {vrai} : ne l'ouvre pas.")
+                        }
                     },
                     None => format!("Téléchargé : {}", p.display()),
                 };
@@ -413,7 +417,11 @@ const SENSIBLES: &[&str] = &[
 
 impl Provenance {
     /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
-    fn risque(&self, nom: &str, args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    fn risque(
+        &self,
+        nom: &str,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<String> {
         if self.externe && SENSIBLES.contains(&nom) {
             return Some(
                 "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
@@ -1260,7 +1268,9 @@ mod tests {
         assert!(p.risque("regarder_ecran", &rien).is_some());
         let aller = |a: &str| args(json!({ "adresse": a }));
         assert!(p.risque("ouvrir_page", &aller(&p.liens[0])).is_none());
-        assert!(p.risque("ouvrir_page", &aller("https://a.fr/page")).is_none());
+        assert!(p
+            .risque("ouvrir_page", &aller("https://a.fr/page"))
+            .is_none());
         let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
         assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
         assert!(p.risque("lire_page", &rien).is_none());

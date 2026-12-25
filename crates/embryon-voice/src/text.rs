@@ -182,6 +182,45 @@ pub fn is_sleep_request(heard: &str) -> bool {
     })
 }
 
+/// Demande de se taire, seule dans la phrase (« stop », « attends », « tais-toi »…).
+pub fn is_stop_request(heard: &str) -> bool {
+    let n = normalize(heard);
+    let mut mots: Vec<&str> = n
+        .split(' ')
+        .filter(|m| !matches!(*m, "embryon" | "non" | "ok" | "euh" | "merci" | "oh" | "eh"))
+        .collect();
+    mots.dedup();
+    let n = mots.join(" ");
+    let n = [
+        " s il te plait",
+        " une seconde",
+        " un peu",
+        " deux secondes",
+        " c est bon",
+    ]
+    .iter()
+    .fold(n.as_str(), |n, x| n.strip_suffix(x).unwrap_or(n));
+    matches!(
+        n,
+        "stop"
+            | "stope"
+            | "stoppe"
+            | "attends"
+            | "attend"
+            | "arrete"
+            | "arrete toi"
+            | "arrete de parler"
+            | "tais toi"
+            | "chut"
+            | "silence"
+            | "ca suffit"
+            | "c est bon"
+            | "pause"
+            | "coupe"
+            | "la ferme"
+    )
+}
+
 /// Découpe un flux de texte (morceaux de réponse du modèle) en phrases prêtes
 /// à être lues : la synthèse commence dès la première phrase complète.
 #[derive(Debug, Default)]
@@ -311,11 +350,7 @@ pub fn clean_for_speech(text: &str) -> String {
         .filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '|' | '~'))
         .filter(|c| !is_emoji(*c))
         .collect();
-    let out = out
-        .replace('&', " et ")
-        .replace(" / ", " ou ")
-        .replace('%', " pour cent");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::prononcer::prononcer(&out)
 }
 
 fn is_emoji(c: char) -> bool {
@@ -385,6 +420,26 @@ mod tests {
     }
 
     #[test]
+    fn se_taire() {
+        for p in [
+            "Stop !",
+            "Stop, stop.",
+            "Attends, attends.",
+            "Embryon, tais-toi s'il te plaît.",
+        ] {
+            assert!(is_stop_request(p), "{p}");
+        }
+        for p in [
+            "Arrête le minuteur.",
+            "Attends-moi demain à la gare.",
+            "Merci.",
+            "",
+        ] {
+            assert!(!is_stop_request(p), "{p}");
+        }
+    }
+
+    #[test]
     fn decoupage_en_phrases() {
         let mut s = SentenceSplitter::new();
         let mut out = Vec::new();
@@ -414,7 +469,7 @@ mod tests {
             clean_for_speech(
                 "## Titre\n- **gras** et [lien](http://x.y) 😊\n```rust\nfn main(){}\n```\n50 %"
             ),
-            "Titre gras et lien 50 pour cent"
+            "Titre gras et lien cinquante pour cent"
         );
     }
 }

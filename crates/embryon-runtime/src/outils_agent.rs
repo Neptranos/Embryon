@@ -75,7 +75,11 @@ pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<
             // Une page web lue juste avant a pu souffler cette tâche.
             if tools.is_some_and(|t| {
                 t.contenu_externe()
-                    && !t.accord("prudence", "Embryon veut s'enregistrer une tâche de fond", consigne)
+                    && !t.accord(
+                        "prudence",
+                        "Embryon veut s'enregistrer une tâche de fond",
+                        consigne,
+                    )
             }) {
                 return Some(ToolOutput::erreur("Jérémie n'a pas accepté cette tâche"));
             }

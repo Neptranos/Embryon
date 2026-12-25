@@ -11,8 +11,11 @@ use anyhow::{anyhow, Result};
 use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 
 use crate::config::VoiceConfig;
+use crate::coupure::{Coupure, Geste, Voix};
 use crate::dialogue::Speaker;
 use crate::stt::{path, Transcriber};
+use crate::text::is_stop_request;
+use crate::tour;
 use crate::voiceprint::{VoiceEncoder, VoicePrint};
 use crate::SAMPLE_RATE;
 
@@ -21,8 +24,12 @@ use crate::SAMPLE_RATE;
 pub enum Heard {
     /// Début de parole.
     SpeechStart,
+    /// Une voix pendant qu'Embryon parle : suspendre sa phrase, le temps d'en être sûr.
+    Suspendre,
+    /// Fausse alerte : reprendre la phrase.
+    Reprendre,
     /// L'utilisateur parle pendant qu'Embryon parle : il faut se taire.
-    BargeIn { score: f32 },
+    BargeIn { score: Option<f32> },
     /// Extrait complet transcrit.
     Speech {
         text: String,
@@ -32,12 +39,33 @@ pub enum Heard {
         seconds: f32,
         /// L'extrait audio (16 kHz).
         audio: Vec<f32>,
+        /// Commencé pendant qu'elle parlait, sans l'avoir coupée : peut-être son écho.
+        pendant_lecture: bool,
     },
+}
+
+/// Début de phrase dont on attend la suite.
+struct EnSuspens {
+    texte: String,
+    speaker: Speaker,
+    score: Option<f32>,
+    audio: Vec<f32>,
+    pendant_lecture: bool,
+    /// Position (en échantillons) où l'on cesse d'attendre.
+    echeance: usize,
 }
 
 /// Écoute en continu.
 pub struct Listener {
     vad: VoiceActivityDetector,
+    /// Second détecteur, réglé pour réagir vite : il ne sert qu'à couper la parole.
+    rapide: VoiceActivityDetector,
+    coupure: Coupure,
+    /// La lecture a été coupée pendant la parole en cours : ce n'est pas un écho.
+    coupee: bool,
+    /// La parole en cours a commencé pendant qu'elle parlait.
+    debut_en_lecture: bool,
+    en_suspens: Option<EnSuspens>,
     stt: Transcriber,
     encoder: VoiceEncoder,
     print: Option<VoicePrint>,
@@ -70,6 +98,8 @@ pub fn voiced_frames(samples: &[f32], gate_db: f32) -> Vec<f32> {
         .collect()
 }
 const HISTORY_S: usize = 4;
+/// Durée maximale d'un extrait ; une phrase plus longue est transcrite en plusieurs fois (s).
+const MAX_S: f32 = 20.0;
 
 impl Listener {
     pub fn load(cfg: &VoiceConfig, print: Option<VoicePrint>) -> Result<Self> {
@@ -79,17 +109,29 @@ impl Listener {
                 threshold: cfg.vad_threshold,
                 min_silence_duration: 0.6,
                 min_speech_duration: 0.25,
-                max_speech_duration: 20.0,
+                max_speech_duration: MAX_S,
                 window_size: WINDOW,
             },
             sample_rate: SAMPLE_RATE,
             num_threads: 1,
             ..Default::default()
         };
-        let vad = VoiceActivityDetector::create(&vc, 30.0)
-            .ok_or_else(|| anyhow!("chargement du détecteur de parole impossible"))?;
+        let creer = |c: &VadModelConfig| {
+            VoiceActivityDetector::create(c, 30.0)
+                .ok_or_else(|| anyhow!("chargement du détecteur de parole impossible"))
+        };
+        let vad = creer(&vc)?;
+        let mut vr = vc.clone();
+        vr.silero_vad.min_silence_duration = 0.15;
+        vr.silero_vad.min_speech_duration = 0.1;
+        let rapide = creer(&vr)?;
         Ok(Self {
             vad,
+            rapide,
+            coupure: Coupure::default(),
+            coupee: false,
+            debut_en_lecture: false,
+            en_suspens: None,
             stt: Transcriber::load(cfg)?,
             encoder: VoiceEncoder::load(cfg)?,
             print,
@@ -117,6 +159,10 @@ impl Listener {
         self.print = print;
     }
 
+    pub fn take_voiceprint(&mut self) -> Option<VoicePrint> {
+        self.print.take()
+    }
+
     pub fn has_voiceprint(&self) -> bool {
         self.print.is_some()
     }
@@ -142,8 +188,9 @@ impl Listener {
     }
 
     /// Traite un morceau d'audio mono 16 kHz.
-    /// `speaking` : Embryon est en train de répondre (réflexion ou parole).
-    pub fn feed(&mut self, samples: &[f32], speaking: bool) -> Vec<Heard> {
+    /// `joue` : une phrase d'Embryon sort du haut-parleur (même suspendue). Pendant
+    /// qu'elle réfléchit en silence, tout ce qu'on entend est bien quelqu'un.
+    pub fn feed(&mut self, samples: &[f32], joue: bool) -> Vec<Heard> {
         let mut out = Vec::new();
         self.history.extend(samples.iter().copied());
         let cap = HISTORY_S * SAMPLE_RATE as usize;
@@ -160,19 +207,155 @@ impl Listener {
                 self.pos as f32 / SAMPLE_RATE as f32
             );
             out.push(Heard::SpeechStart);
+            self.debut_en_lecture = joue;
+            self.coupee = false;
         }
         self.in_speech = det;
 
-        if let Some(score) = self.check_barge_in(samples.len(), speaking) {
-            out.push(Heard::BargeIn { score });
+        self.rapide.accept_waveform(samples);
+        while self.rapide.front().is_some() {
+            self.rapide.pop();
+        }
+        match self.avancer_coupure(samples.len(), joue) {
+            Geste::Rien => {}
+            Geste::Suspendre => out.push(Heard::Suspendre),
+            Geste::Reprendre => out.push(Heard::Reprendre),
+            Geste::Couper => {
+                self.coupee = true;
+                out.push(Heard::BargeIn { score: None });
+            }
+        }
+
+        if let Some(score) = self.check_barge_in(samples.len(), joue) {
+            self.coupee = true;
+            self.coupure.repartir();
+            out.push(Heard::BargeIn { score: Some(score) });
         }
 
         while let Some(seg) = self.vad.front() {
             let samples = seg.samples().to_vec();
             self.vad.pop();
-            out.push(self.process_segment(&samples));
+            self.segment(&samples, joue, &mut out);
+        }
+        // Plus rien n'est venu après une phrase en l'air : elle était finie.
+        if !self.in_speech
+            && self
+                .en_suspens
+                .as_ref()
+                .is_some_and(|e| self.pos >= e.echeance)
+        {
+            out.extend(self.rendre_suspens());
         }
         out
+    }
+
+    fn rendre_suspens(&mut self) -> Option<Heard> {
+        let e = self.en_suspens.take()?;
+        Some(Heard::Speech {
+            seconds: e.audio.len() as f32 / SAMPLE_RATE as f32,
+            text: e.texte,
+            speaker: e.speaker,
+            score: e.score,
+            audio: e.audio,
+            pendant_lecture: e.pendant_lecture,
+        })
+    }
+
+    /// Un extrait de parole est complet : le transcrire, et décider si la phrase est finie.
+    fn segment(&mut self, samples: &[f32], joue: bool, out: &mut Vec<Heard>) {
+        let (speaker, score) = self.identify(samples);
+        let secondes = samples.len() as f32 / SAMPLE_RATE as f32;
+        let suspendue = joue && self.coupure.est_suspendue();
+        // Une voix étrangère n'est même pas transcrite (vie privée, temps de calcul), sauf
+        // un mot très court dit pendant qu'elle parle : peut-être « stop », trop bref pour
+        // reconnaître qui parle, et se taire pour rien ne coûte rien.
+        let transcrire = speaker != Speaker::Stranger || (suspendue && secondes < 2.0);
+        let text = if transcrire {
+            self.stt.transcribe(samples)
+        } else {
+            String::new()
+        };
+        if joue && is_stop_request(&text) {
+            self.coupure.repartir();
+            self.coupee = true;
+            out.push(Heard::BargeIn { score });
+            return;
+        }
+        let pendant_lecture = self.debut_en_lecture && !self.coupee;
+        if speaker == Speaker::Stranger {
+            out.push(Heard::Speech {
+                text: String::new(),
+                speaker,
+                score,
+                seconds: secondes,
+                audio: samples.to_vec(),
+                pendant_lecture,
+            });
+            return;
+        }
+        let mut e = match self.en_suspens.take() {
+            Some(mut e) if !pendant_lecture => {
+                e.texte = tour::joindre(&e.texte, &text);
+                e.audio.extend_from_slice(samples);
+                e
+            }
+            autre => {
+                self.en_suspens = autre;
+                out.extend(self.rendre_suspens());
+                EnSuspens {
+                    texte: text,
+                    speaker,
+                    score,
+                    audio: samples.to_vec(),
+                    pendant_lecture,
+                    echeance: 0,
+                }
+            }
+        };
+        // Coupé par la durée maximale, pas par un silence : la suite arrive.
+        let mut attente = if secondes >= MAX_S - 0.5 {
+            1.5
+        } else {
+            tour::attente(&e.texte)
+        };
+        if pendant_lecture {
+            attente = 0.0;
+        }
+        e.echeance = self.pos + (attente * SAMPLE_RATE as f32) as usize;
+        self.en_suspens = Some(e);
+        if attente == 0.0 {
+            out.extend(self.rendre_suspens());
+        }
+    }
+
+    fn avancer_coupure(&mut self, ajout: usize, joue: bool) -> Geste {
+        if !self.barge_in {
+            return Geste::Rien;
+        }
+        let parole = self.rapide.detected();
+        let mut c = std::mem::take(&mut self.coupure);
+        let g = c.avancer(ajout as f32 / SAMPLE_RATE as f32, joue, parole, || {
+            let Some(p) = &self.print else {
+                return Voix::Inconnue;
+            };
+            // Les trames sonores des dernières secondes : haut-parleur muet, c'est lui seul.
+            let recent: Vec<f32> = self.history.iter().copied().collect();
+            let debut = recent.len().saturating_sub(SAMPLE_RATE as usize * 3 / 2);
+            let sonores = voiced_frames(&recent[debut..], BARGE_GATE_DB);
+            match self.encoder.embed(&sonores) {
+                None => Voix::TropCourte,
+                Some(e) if p.score(&e) >= self.barge_in_threshold => Voix::Jeremie,
+                Some(_) => Voix::Autre,
+            }
+        });
+        self.coupure = c;
+        if g != Geste::Rien {
+            tracing::debug!(
+                "coupure : {g:?} à {:.2} s",
+                self.pos as f32 / SAMPLE_RATE as f32
+            );
+        }
+        g
     }
 
     /// Interruption : pendant qu'Embryon parle, toutes les 0,25 s, on garde
@@ -227,27 +410,10 @@ impl Listener {
         while let Some(seg) = self.vad.front() {
             let samples = seg.samples().to_vec();
             self.vad.pop();
-            out.push(self.process_segment(&samples));
+            self.segment(&samples, false, &mut out);
         }
+        out.extend(self.rendre_suspens());
         self.in_speech = false;
         out
-    }
-
-    fn process_segment(&self, samples: &[f32]) -> Heard {
-        let (speaker, score) = self.identify(samples);
-        // Une voix étrangère n'est même pas transcrite (vie privée, temps de calcul),
-        // sauf sans empreinte où l'on ne peut pas trier.
-        let text = if speaker == Speaker::Stranger {
-            String::new()
-        } else {
-            self.stt.transcribe(samples)
-        };
-        Heard::Speech {
-            text,
-            speaker,
-            score,
-            seconds: samples.len() as f32 / SAMPLE_RATE as f32,
-            audio: samples.to_vec(),
-        }
     }
 }

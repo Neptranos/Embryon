@@ -45,8 +45,8 @@ fn print_voice_event(e: &VoiceEvent) {
                 println!("Empreinte vocale active : seule ta voix est écoutée.");
             } else {
                 println!(
-                    "Pas d'empreinte vocale : toutes les voix sont écoutées et tu ne peux pas \
-                     lui couper la parole (sauf avec un casque). Lance « embryon-voix enroler »."
+                    "Pas d'empreinte vocale : toutes les voix sont écoutées. \
+                     Lance « embryon-voix enroler »."
                 );
             }
             println!("\nDis « Réveille-toi Embryon ». Ctrl+C pour quitter.\n");
@@ -60,7 +60,14 @@ fn print_voice_event(e: &VoiceEvent) {
         },
         VoiceEvent::Overheard(t) => println!("[en veille, entendu : {t}]"),
         VoiceEvent::Error(e) => eprintln!("[erreur voix : {e}]"),
-        VoiceEvent::Request(_) | VoiceEvent::Prosody(_) | VoiceEvent::SpokenDone => {}
+        VoiceEvent::Silent(true) => println!("[le micro ne capte aucun son]"),
+        VoiceEvent::Silent(false) => println!("[le micro capte de nouveau]"),
+        VoiceEvent::Request(_)
+        | VoiceEvent::Prosody(_)
+        | VoiceEvent::Speaking
+        | VoiceEvent::SpokenDone
+        | VoiceEvent::Enrolling { .. }
+        | VoiceEvent::Enrolled(_) => {}
     }
 }
 

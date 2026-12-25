@@ -152,9 +152,38 @@ const EFFETS: &[&str] = &[
 
 /// Fichiers qu'Embryon peut télécharger sans demander : ils ne lancent rien.
 const SANS_DANGER: &[&str] = &[
-    "txt", "md", "csv", "json", "xml", "pdf", "epub", "png", "jpg", "jpeg", "gif", "webp", "avif",
-    "bmp", "mp3", "ogg", "opus", "flac", "wav", "m4a", "mp4", "webm", "mkv", "srt", "vtt", "toml",
-    "yaml", "yml", "jsonl", "parquet", "gguf", "safetensors",
+    "txt",
+    "md",
+    "csv",
+    "json",
+    "xml",
+    "pdf",
+    "epub",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "bmp",
+    "mp3",
+    "ogg",
+    "opus",
+    "flac",
+    "wav",
+    "m4a",
+    "mp4",
+    "webm",
+    "mkv",
+    "srt",
+    "vtt",
+    "toml",
+    "yaml",
+    "yml",
+    "jsonl",
+    "parquet",
+    "gguf",
+    "safetensors",
 ];
 
 /// Un fichier à télécharger demande-t-il l'accord de Jérémie ? Tout ce qui n'est pas connu
@@ -196,8 +225,7 @@ pub fn deguise(nom: &str, debut: &[u8]) -> Option<&'static str> {
 
 const EXECUTABLES: &[&str] = &[
     ".exe", ".msi", ".msix", ".bat", ".cmd", ".ps1", ".scr", ".dll", ".jar", ".apk", ".vbs",
-    ".appx", ".lnk", ".url", ".hta",
-    ".jse", ".wsf", ".reg", ".cab", ".docm", ".xlsm",
+    ".appx", ".lnk", ".url", ".hta", ".jse", ".wsf", ".reg", ".cab", ".docm", ".xlsm",
 ];
 
 fn has_any(text: &str, words: &[&str]) -> bool {
@@ -460,7 +488,12 @@ mod tests {
             label: label.into(),
             ..Default::default()
         };
-        for l in ["Supprimer mon compte", "Publier", "Send message", "Confirmer"] {
+        for l in [
+            "Supprimer mon compte",
+            "Publier",
+            "Send message",
+            "Confirmer",
+        ] {
             assert!(matches!(g.clic(&bouton(l)), Verdict::AValider(..)), "{l}");
         }
         for l in ["Afficher plus", "Tout accepter", "Menu", "Next"] {
@@ -474,7 +507,15 @@ mod tests {
         };
         assert_eq!(g.clic(&lien), Verdict::Libre);
 
-        for f in ["a.zip", "a.iso", "a.pdf.lnk", "setup.EXE", "sansnom", "a.exe. ", "a.docm"] {
+        for f in [
+            "a.zip",
+            "a.iso",
+            "a.pdf.lnk",
+            "setup.EXE",
+            "sansnom",
+            "a.exe. ",
+            "a.docm",
+        ] {
             assert!(telechargement_a_valider(f), "{f}");
         }
         for f in ["notice.pdf", "Photo.JPG", "donnees.csv"] {

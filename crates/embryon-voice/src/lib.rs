@@ -13,9 +13,12 @@
 //! [`vad`] (détection d'activité par l'énergie), [`wake`] (phrase d'éveil),
 //! [`resample`] (mono 16 kHz), [`micro`] (option `micro`), [`text`], [`dialogue`].
 
+pub mod coupure;
 pub mod dialogue;
+pub mod prononcer;
 pub mod resample;
 pub mod text;
+pub mod tour;
 pub mod vad;
 pub mod wake;
 
@@ -26,6 +29,8 @@ pub mod micro;
 pub mod aec;
 #[cfg(feature = "moteurs")]
 pub mod config;
+#[cfg(feature = "moteurs")]
+pub mod enrolement;
 #[cfg(feature = "moteurs")]
 pub mod filtered;
 #[cfg(feature = "moteurs")]
