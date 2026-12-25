@@ -138,13 +138,18 @@ fn fermeture(app: &tauri::AppHandle) {
         sortir(app);
         return;
     }
+    tracing::info!("fermeture demandée : l'agent relit la conversation");
     let _ = app.emit_to("main", "embryon-fermeture", ());
     let app = app.clone();
     std::thread::spawn(move || {
-        app.state::<Arc<Approbations>>().tout_refuser();
         let voix = app.state::<Arc<Voix>>().inner().clone();
         std::thread::spawn(move || voix.arreter());
-        std::thread::sleep(RELECTURE_MAX);
+        let t0 = Instant::now();
+        while t0.elapsed() < RELECTURE_MAX {
+            // Un outil encore en route peut demander un accord que plus personne ne donnera.
+            app.state::<Arc<Approbations>>().tout_refuser();
+            std::thread::sleep(Duration::from_millis(500));
+        }
         tracing::warn!("l'agent n'a pas fini de relire : fermeture quand même");
         sortir(&app);
     });
@@ -154,6 +159,7 @@ fn fermeture(app: &tauri::AppHandle) {
 fn agent_termine(app: &tauri::AppHandle) {
     let f = app.state::<Fermeture>();
     f.agent_fini.store(true, Ordering::SeqCst);
+    tracing::info!("l'agent s'est arrêté");
     if f.demandee.lock().unwrap().is_some() {
         sortir(app);
     }
