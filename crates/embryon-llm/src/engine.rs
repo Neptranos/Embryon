@@ -140,6 +140,21 @@ pub fn noter_arrets() {
     }
 }
 
+/// Vitesse mesurée à un remplissage donné du contexte.
+#[derive(Debug, Clone, Serialize)]
+pub struct Palier {
+    /// Tokens déjà dans le contexte au moment d'écrire.
+    pub remplissage: usize,
+    /// Tokens lus depuis le palier précédent.
+    pub lus: usize,
+    /// Vitesse de lecture de ces tokens (tokens/s).
+    pub lecture_tps: f64,
+    /// Vitesse d'écriture à ce remplissage (tokens/s).
+    pub ecriture_tps: f64,
+    /// Mémoire GPU libre à ce moment (octets), si connue.
+    pub gpu_libre: Option<usize>,
+}
+
 /// Point d'entrée : initialise llama.cpp une seule fois par processus.
 pub struct Engine {
     backend: LlamaBackend,
@@ -194,7 +209,12 @@ impl Engine {
             );
         }
         let started = Instant::now();
-        let mut params = pin!(LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers));
+        // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre
+        // les pages déjà copiées sur la carte, et ~11 Go de RAM restaient occupés sur 16
+        // (mesuré le 25/12 : 350 Mo disponibles, en 16K comme en 32K).
+        let mut params = pin!(LlamaModelParams::default()
+            .with_n_gpu_layers(opts.n_gpu_layers)
+            .with_use_mmap(false));
         if opts.moe_on_cpu {
             params.as_mut().add_cpu_moe_override();
         }
@@ -280,6 +300,79 @@ impl<'e> Model<'e> {
             .context("création du contexte (VRAM insuffisante ? baisse n_ctx)")
     }
 
+    // ------------------------------------------------------------------------
+    //  COURBE : vitesse selon le remplissage du contexte, en un seul chargement
+    // ------------------------------------------------------------------------
+    /// Remplit le contexte palier par palier et mesure la vitesse à chacun.
+    /// `gen_tokens` tokens sont écrits à chaque palier et restent dans le contexte.
+    pub fn courbe(
+        &self,
+        opts: &SessionOptions,
+        paliers: &[usize],
+        gen_tokens: usize,
+        mut a_chaque: impl FnMut(&Palier),
+    ) -> Result<Vec<Palier>> {
+        let mut ctx = self.new_context(opts)?;
+        let n_batch = opts.n_batch as usize;
+        let max = paliers.iter().copied().max().unwrap_or(0);
+        if max + gen_tokens + 1 > opts.n_ctx as usize {
+            bail!(
+                "palier de {max} tokens trop grand pour un contexte de {}",
+                opts.n_ctx
+            );
+        }
+        let text = "Embryon apprend chaque nuit à partir de ce qu'il a vécu dans la journée. \
+                    Il range ses souvenirs, repère ses lacunes et prépare de nouveaux experts. "
+            .repeat(max / 20 + 2);
+        let tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
+
+        let mut batch = LlamaBatch::new(n_batch, 1);
+        let mut sampler = LlamaSampler::greedy();
+        let mut pos = 0usize;
+        let mut res = Vec::new();
+        for &palier in paliers {
+            if palier <= pos || palier > tokens.len() {
+                continue;
+            }
+            // 1) Lecture jusqu'au palier, par lots.
+            let debut = pos;
+            let t0 = Instant::now();
+            for lot in tokens[debut..palier].chunks(n_batch) {
+                batch.clear();
+                for (i, &tok) in lot.iter().enumerate() {
+                    batch.add(tok, (pos + i) as i32, &[0], i + 1 == lot.len())?;
+                }
+                ctx.decode(&mut batch).context("décodage du prompt")?;
+                pos += lot.len();
+            }
+            ctx.synchronize();
+            let lecture_s = t0.elapsed().as_secs_f64();
+            // 2) Écriture, token par token.
+            let mut idx = batch.n_tokens() - 1;
+            let t1 = Instant::now();
+            for _ in 0..gen_tokens {
+                let tok = sampler.sample(&ctx, idx);
+                batch.clear();
+                batch.add(tok, pos as i32, &[0], true)?;
+                ctx.decode(&mut batch)
+                    .context("décodage pendant la génération")?;
+                pos += 1;
+                idx = 0;
+            }
+            ctx.synchronize();
+            let p = Palier {
+                remplissage: palier,
+                lus: palier - debut,
+                lecture_tps: (palier - debut) as f64 / lecture_s.max(1e-9),
+                ecriture_tps: gen_tokens as f64 / t1.elapsed().as_secs_f64().max(1e-9),
+                gpu_libre: self.engine.gpu_free_memory(),
+            };
+            a_chaque(&p);
+            res.push(p);
+        }
+        Ok(res)
+    }
+
     /// Mesure la vitesse de lecture du prompt et de génération.
     pub fn bench(
         &self,
@@ -317,6 +410,9 @@ impl<'e> Model<'e> {
             }
             ctx.decode(&mut batch).context("décodage du prompt")?;
         }
+        // Le calcul Vulkan est asynchrone : sans cette attente, le dernier lot n'est pas
+        // compté dans la lecture (512 tokens « lus » à 4 294 t/s) et il fausse l'écriture.
+        ctx.synchronize();
         let prompt_s = t0.elapsed().as_secs_f64();
 
         // 2) Génération, token par token (gloutonne, sans arrêt sur fin de texte
@@ -333,6 +429,7 @@ impl<'e> Model<'e> {
                 .context("décodage pendant la génération")?;
             last_idx = 0;
         }
+        ctx.synchronize();
         let gen_s = t1.elapsed().as_secs_f64();
 
         let (model_size, n_params) = self.size_and_params();
