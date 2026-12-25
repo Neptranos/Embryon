@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use embryon_sandbox::{Bac, Limites, Python, Resultat};
 
-use crate::banque::{Correction, Epreuve, Famille};
+use crate::banque::{Correction, Epreuve};
 
 /// Cible WebAssembly des programmes Rust.
 const CIBLE: &str = "wasm32-wasip1";
@@ -497,11 +497,6 @@ pub fn reponse_balisee(reponse: &str) -> String {
         }
         None => reponse_finale(reponse).to_owned(),
     }
-}
-
-/// Une réponse a-t-elle été coupée par la limite de longueur ?
-pub fn coupee(famille: Famille, jetons: usize) -> bool {
-    jetons >= famille.max_tokens()
 }
 
 #[cfg(test)]

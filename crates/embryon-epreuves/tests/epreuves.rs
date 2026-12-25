@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use embryon_epreuves::banque::{self, Epreuve, Famille};
-use embryon_epreuves::examen::{self, Composition, Examen, Modele, Reponse};
+use embryon_epreuves::examen::{self, Composition, Conditions, Examen, Modele, Reponse};
 use embryon_epreuves::juge::Juge;
 use embryon_epreuves::{neufs, pieges, rapport};
 use embryon_evolution::code::echantillon;
@@ -151,6 +151,9 @@ impl Modele for Eleve {
     fn nom(&self) -> String {
         "élève d'essai".into()
     }
+    fn conditions(&self) -> Conditions {
+        Conditions::default()
+    }
     fn repondre(&mut self, _: Famille, consigne: &str) -> anyhow::Result<Reponse> {
         self.n += 1;
         assert_ne!(Some(self.n), self.panne, "panne simulée");
@@ -163,6 +166,7 @@ impl Modele for Eleve {
             },
             jetons: 10,
             duree: 0.1,
+            coupee: false,
         })
     }
 }
@@ -204,6 +208,7 @@ fn examen_repris_apres_une_panne() {
             &ep,
             &c,
             &f,
+            None,
             &mut |_, _, _, _| {},
         )
     }));
@@ -224,6 +229,7 @@ fn examen_repris_apres_une_panne() {
         &ep,
         &c,
         &f,
+        None,
         &mut |_, _, _, _| {},
     )
     .unwrap();
@@ -303,4 +309,60 @@ fn processus_sacrifie() {
     if let Some(d) = std::env::var_os("EMBRYON_ENFANT_COFFRE") {
         pieges::enfant_coffre(Path::new(&d)).unwrap();
     }
+}
+
+/// Un examen par le serveur officiel de llama.cpp, avec un modèle minuscule (lancé si
+/// `EMBRYON_LLAMA_SERVER` désigne le programme). Les réponses n'ont aucun sens.
+#[test]
+fn examen_par_le_serveur() {
+    use embryon_epreuves::serveur::{Reglages, Serveur};
+    let Some(programme) = std::env::var_os("EMBRYON_LLAMA_SERVER") else {
+        return;
+    };
+    let Some((juge, d)) = juge("serveur") else {
+        return;
+    };
+    let modele =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../embryon-runtime/tests/donnees/bavard.gguf");
+    let c = Composition {
+        par_famille: 3,
+        graine: 1,
+        par_genre: 1,
+        familles: vec!["raisonnement".into(), "concours".into()],
+    };
+    let ep = examen::composer(&juge, &donnees(), &c, &mut Vec::new()).unwrap();
+    let mut passages = Vec::new();
+    for (i, reflexion) in [0, 64].into_iter().enumerate() {
+        let mut s = Serveur::demarrer(
+            Path::new(&programme),
+            &modele,
+            Reglages {
+                contexte: 8192,
+                reflexion,
+                temperature: 0.0,
+                couches: Some(0),
+                chargement: std::time::Duration::from_secs(60),
+            },
+            &d.join("serveur.log"),
+        )
+        .unwrap();
+        let f = d.join(format!("examen_{i}.jsonl"));
+        let e = examen::passer(
+            &mut s,
+            &juge,
+            &donnees(),
+            &ep,
+            &c,
+            &f,
+            None,
+            &mut |_, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(e.resultats.len(), ep.len());
+        assert!(e.resultats.iter().any(|r| r.jetons > 0), "{e:?}");
+        passages.push(e);
+    }
+    let t = rapport::comparer(&passages[0], &passages[1]);
+    assert!(t.contains("Conditions différentes"), "{t}");
+    std::fs::remove_dir_all(&d).ok();
 }

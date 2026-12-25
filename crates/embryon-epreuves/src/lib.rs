@@ -7,6 +7,8 @@
 //! - [`juge`] : juger une réponse en l'exécutant dans le bac à sable, sans se laisser
 //!   tromper par un programme qui s'arrête avant les tests ;
 //! - [`examen`] : passer l'examen, reprendre après une coupure ;
+//! - [`serveur`] : faire répondre n'importe quel modèle GGUF par le serveur officiel de
+//!   llama.cpp, pour départager deux modèles à conditions égales ;
 //! - [`stats`] : séparer un vrai progrès du hasard ;
 //! - [`rapport`] : le compte rendu lisible ;
 //! - [`pieges`] : essais pour piéger le bac à sable, le banc de la nuit et le coffre.
@@ -19,4 +21,5 @@ pub mod juge;
 pub mod neufs;
 pub mod pieges;
 pub mod rapport;
+pub mod serveur;
 pub mod stats;

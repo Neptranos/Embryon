@@ -253,6 +253,15 @@ jobs:
         env:
           EMBRYON_TEST_ECRAN: "1"
         run: cargo test --release -p embryon-browser -p embryon-perception -p embryon-core -p embryon-sandbox -p embryon-evolution -p embryon-medias -- --nocapture
+      - name: Tests exigeants (juge, pièges, énigmes neuves, llama-server)
+        shell: pwsh
+        run: |
+          & scripts\windows\examen.ps1 -Serveur
+          $x = "$env:EMBRYON_HOME\exercices\examen"
+          if (-not (Test-Path "$x\gpqa_diamond.csv")) { throw 'GPQA absent' }
+          $env:EMBRYON_ROUES = "$x\roues"
+          $env:EMBRYON_LLAMA_SERVER = "$env:EMBRYON_HOME\outils\llama-server\llama-server.exe"
+          cargo test --release -p embryon-epreuves -- --nocapture
       - name: La fenêtre compile (sans Vulkan)
         shell: pwsh
         run: cargo build --release -p embryon-ui --no-default-features

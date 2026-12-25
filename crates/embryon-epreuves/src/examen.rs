@@ -17,15 +17,33 @@ use crate::neufs;
 #[derive(Debug, Clone, Default)]
 pub struct Reponse {
     pub texte: String,
+    /// Jetons écrits, réflexion comprise.
     pub jetons: usize,
     /// Secondes de calcul.
     pub duree: f64,
+    /// Arrêtée par la limite de longueur.
+    pub coupee: bool,
+}
+
+/// Dans quelles conditions le modèle répond. Deux modèles ne se départagent équitablement
+/// qu'à conditions égales.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Conditions {
+    /// Programme qui fait tourner le modèle.
+    pub moteur: String,
+    /// Tokens de réflexion permis par question (0 = réponse directe).
+    pub reflexion: usize,
+    /// Taille du contexte.
+    pub contexte: u32,
+    /// 0 = toujours le mot le plus probable.
+    pub temperature: f32,
 }
 
 /// Le modèle interrogé.
 pub trait Modele {
     /// Nom écrit dans le rapport (fichier du modèle, experts actifs).
     fn nom(&self) -> String;
+    fn conditions(&self) -> Conditions;
     fn repondre(&mut self, famille: Famille, consigne: &str) -> Result<Reponse>;
 }
 
@@ -46,6 +64,8 @@ pub struct Entete {
     pub modele: String,
     pub date: String,
     pub composition: Composition,
+    #[serde(default)]
+    pub conditions: Conditions,
 }
 
 /// Une ligne du journal par épreuve.
@@ -149,7 +169,17 @@ pub fn composer(
         };
         v.extend(embryon_evolution::code::echantillon(&e, n));
     }
+    // Ordre mélangé, le même à chaque fois : un examen arrêté en route garde un échantillon
+    // équilibré, et deux examens arrêtés en route ont le plus d'épreuves en commun.
+    v.sort_by_cached_key(|e| (melange(&e.id), e.id.clone()));
     Ok(v)
+}
+
+/// Empreinte FNV-1a : stable d'une version de Rust à l'autre, contrairement à `Hash`.
+fn melange(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, o| {
+        (h ^ u64::from(o)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Journal ouvert en ajout ; chaque ligne est poussée sur le disque.
@@ -168,7 +198,9 @@ impl Journal {
 /// Avancement : (épreuves faites, total, réussies, secondes restantes estimées).
 pub type Progres<'a> = dyn FnMut(usize, usize, usize, f64) + 'a;
 
-/// Passe (ou reprend) l'examen dont le journal est `fichier`.
+/// Passe (ou reprend) l'examen dont le journal est `fichier`. Passé `limite`, plus aucune
+/// question n'est posée : le reste attend la prochaine fois.
+#[allow(clippy::too_many_arguments)]
 pub fn passer(
     modele: &mut dyn Modele,
     juge: &Juge,
@@ -176,13 +208,17 @@ pub fn passer(
     epreuves: &[Epreuve],
     composition: &Composition,
     fichier: &Path,
+    limite: Option<Instant>,
     progres: &mut Progres<'_>,
 ) -> Result<Examen> {
-    let nom = modele.nom();
+    let (nom, conditions) = (modele.nom(), modele.conditions());
     let mut deja: HashSet<String> = HashSet::new();
     if fichier.is_file() {
         let e = Examen::lire(fichier)?;
-        if e.entete.composition != *composition || e.entete.modele != nom {
+        if e.entete.composition != *composition
+            || e.entete.modele != nom
+            || e.entete.conditions != conditions
+        {
             bail!(
                 "{} est un autre examen ({}) : choisis un autre nom de fichier",
                 fichier.display(),
@@ -210,12 +246,17 @@ pub fn passer(
             modele: nom,
             date: chrono::Local::now().format("%d/%m/%Y %H:%M").to_string(),
             composition: composition.clone(),
+            conditions,
         })?;
     }
     let reste: Vec<&Epreuve> = epreuves.iter().filter(|e| !deja.contains(&e.id)).collect();
     let debut = Instant::now();
     let mut reussies = 0;
+    let mut faites = deja.len();
     for (i, e) in reste.iter().enumerate() {
+        if limite.is_some_and(|l| Instant::now() >= l) {
+            break;
+        }
         let par_epreuve = debut.elapsed().as_secs_f64() / i.max(1) as f64;
         progres(
             deja.len() + i,
@@ -237,7 +278,7 @@ pub fn passer(
         };
         match modele.repondre(e.famille, &e.consigne) {
             Ok(rep) => {
-                r.coupee = juge::coupee(e.famille, rep.jetons);
+                r.coupee = rep.coupee;
                 r.jetons = rep.jetons;
                 r.duree = rep.duree;
                 if !matches!(e.correction, Correction::Neuf { .. }) {
@@ -264,6 +305,7 @@ pub fn passer(
         }
         reussies += usize::from(r.reussi == Some(true));
         journal.ajouter(&r)?;
+        faites += 1;
     }
     // Énigmes neuves : notées ensemble, une seule exécution du correcteur.
     let e = Examen::lire(fichier)?;
@@ -288,7 +330,7 @@ pub fn passer(
             journal.ajouter(&r)?;
         }
     }
-    progres(epreuves.len(), epreuves.len(), reussies, 0.0);
+    progres(faites, epreuves.len(), reussies, 0.0);
     Examen::lire(fichier)
 }
 

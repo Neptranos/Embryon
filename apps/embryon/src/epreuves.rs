@@ -1,0 +1,489 @@
+//! `embryon epreuves` : les tests exigeants.
+//!
+//! ```text
+//! embryon epreuves tout               pièges, journée complète, puis examen
+//! embryon epreuves examen             mesurer l'intelligence (reprend après une coupure)
+//! embryon epreuves duel A.gguf B.gguf départager deux modèles à conditions égales
+//! embryon epreuves comparer A B       comparer deux examens déjà passés
+//! embryon epreuves pieges             essayer de tromper Embryon (sans carte graphique)
+//! embryon epreuves journee            une journée complète, en accéléré
+//! embryon epreuves endurance          la faire tourner des heures
+//! ```
+//!
+//! Tout est écrit dans `mesures/epreuves` du dossier d'Embryon. Les vraies conversations et
+//! le vrai coffre ne sont jamais ouverts.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use embryon_core::{Config, ModelSpec};
+use embryon_epreuves::banque::{self, Famille};
+use embryon_epreuves::examen::{self, Composition, Conditions, Examen, Modele, Reponse};
+use embryon_epreuves::juge::Juge;
+use embryon_epreuves::serveur::{self, Reglages, Serveur};
+use embryon_epreuves::{pieges, rapport};
+use embryon_evolution::aiguilleur::Aiguilleur;
+use embryon_evolution::registre::{Expert, Registre};
+use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, LoadOptions, SessionOptions};
+
+use crate::{journee, stamp};
+
+/// Contexte d'une question : la plus longue tient avec sa réflexion et sa réponse.
+const CONTEXTE: u32 = 16_384;
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Pièges, journée complète, puis examen : tout ce qui vérifie Embryon.
+    Tout(ArgsExamen),
+    /// Mesure l'intelligence sur des bancs ouverts, jamais appris. Relancer la même
+    /// commande reprend où elle s'était arrêtée.
+    Examen(ArgsExamen),
+    /// Départage deux modèles GGUF : même programme, mêmes questions, mêmes limites.
+    Duel(ArgsDuel),
+    /// Compare deux examens déjà passés (fichiers .jsonl).
+    Comparer { a: PathBuf, b: PathBuf },
+    /// Essaie de tromper le bac à sable, le banc de la nuit et le coffre.
+    Pieges,
+    /// Une journée complète en accéléré : longue conversation, images, voix, apprentissage,
+    /// pages piégées, coupure en pleine réponse.
+    Journee(journee::Args),
+    /// Fait tourner Embryon des heures et cherche ralentissements, fuites et plantages.
+    Endurance(journee::ArgsEndurance),
+    /// Processus sacrifié par les pièges.
+    #[command(hide = true)]
+    EnfantCoffre { dossier: PathBuf },
+    /// Processus sacrifié par la journée complète.
+    #[command(hide = true)]
+    EnfantAgent { dossier: PathBuf },
+}
+
+#[derive(clap::Args, Clone)]
+struct Choix {
+    /// Réflexion permise par question, en tokens (0 = réponse directe).
+    #[arg(long)]
+    reflexion: Option<usize>,
+    /// Questions par famille (0 = toutes).
+    #[arg(long, default_value_t = 0)]
+    par_famille: usize,
+    /// Échantillon réduit : 25 questions par famille.
+    #[arg(long)]
+    rapide: bool,
+    /// Familles, séparées par des virgules : concours, python, rust, classes, raisonnement,
+    /// sciences, neufs (défaut : toutes).
+    #[arg(long, value_delimiter = ',')]
+    familles: Vec<String>,
+    /// Graine des énigmes neuves : la même pour comparer, une autre pour des questions neuves.
+    #[arg(long, default_value_t = 2026)]
+    graine: u64,
+    /// Durée maximale, en heures ; le reste attend la prochaine fois.
+    #[arg(long)]
+    heures: Option<f64>,
+}
+
+#[derive(clap::Args)]
+struct ArgsExamen {
+    #[command(flatten)]
+    choix: Choix,
+    /// Fichier GGUF à la place du cœur. Sans --serveur, il doit parler le format de Gemma 4.
+    #[arg(long)]
+    modele: Option<PathBuf>,
+    /// Passer par llama-server plutôt que par le moteur d'Embryon.
+    #[arg(long)]
+    serveur: bool,
+    /// Ne pas activer les experts créés la nuit.
+    #[arg(long)]
+    sans_experts: bool,
+}
+
+#[derive(clap::Args)]
+struct ArgsDuel {
+    /// Premier modèle (fichier GGUF, dans le dossier des modèles ou chemin complet).
+    a: PathBuf,
+    /// Second modèle.
+    b: PathBuf,
+    #[command(flatten)]
+    choix: Choix,
+}
+
+pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) -> Result<()> {
+    match args.action {
+        Action::Tout(a) => {
+            // Chaque partie est rapportée, même si une précédente a trouvé des défauts.
+            let mut ko = Vec::new();
+            for (nom, r) in [
+                ("pièges", lancer_pieges(cfg)),
+                (
+                    "journée complète",
+                    journee::run(cfg, config_path, journee::Args::default()),
+                ),
+                ("examen", lancer_examen(cfg, &a, verbose).map(drop)),
+            ] {
+                if let Err(e) = r {
+                    eprintln!("\n{nom} : {e:#}");
+                    ko.push(nom);
+                }
+            }
+            if !ko.is_empty() {
+                bail!("défauts trouvés : {}", ko.join(", "));
+            }
+            Ok(())
+        }
+        Action::Examen(a) => lancer_examen(cfg, &a, verbose).map(drop),
+        Action::Duel(a) => duel(cfg, &a),
+        Action::Comparer { a, b } => {
+            let t = rapport::comparer(&Examen::lire(&a)?, &Examen::lire(&b)?);
+            enregistrer(cfg, "comparaison", &t)
+        }
+        Action::Pieges => lancer_pieges(cfg),
+        Action::Journee(a) => journee::run(cfg, config_path, a),
+        Action::Endurance(a) => journee::endurance(cfg, a),
+        Action::EnfantCoffre { dossier } => pieges::enfant_coffre(&dossier),
+        Action::EnfantAgent { dossier } => journee::enfant(&dossier),
+    }
+}
+
+/// Dossier des résultats.
+pub(crate) fn mesures(cfg: &Config) -> Result<PathBuf> {
+    let d = cfg.home.join("mesures").join("epreuves");
+    std::fs::create_dir_all(&d).with_context(|| format!("création de {}", d.display()))?;
+    Ok(d)
+}
+
+/// Affiche un rapport et le range à côté des mesures.
+pub(crate) fn enregistrer(cfg: &Config, nom: &str, texte: &str) -> Result<()> {
+    let f = mesures(cfg)?.join(format!("{nom}_{}.md", stamp()));
+    std::fs::write(&f, texte)?;
+    println!("\n{texte}\nRapport : {}", f.display());
+    Ok(())
+}
+
+/// Dossier de travail effacé à la fin, sur le même disque que les données d'Embryon.
+pub(crate) struct Temporaire(pub PathBuf);
+
+impl Temporaire {
+    pub fn nouveau(cfg: &Config, nom: &str) -> Result<Self> {
+        let d = cfg
+            .home
+            .join("essais")
+            .join(format!("{nom}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).with_context(|| format!("création de {}", d.display()))?;
+        Ok(Self(d))
+    }
+}
+
+impl Drop for Temporaire {
+    fn drop(&mut self) {
+        // Sous Windows, un fichier peut rester pris un instant après la fermeture.
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        eprintln!("dossier d'essai à effacer : {}", self.0.display());
+    }
+}
+
+fn ouvrir_juge(cfg: &Config, tmp: &Path) -> Result<Juge> {
+    Juge::ouvrir(&cfg.home.join("outils").join("python-wasi"), tmp)
+        .context("bac à sable (installé par EPREUVES.cmd)")
+}
+
+fn lancer_pieges(cfg: &Config) -> Result<()> {
+    let tmp = Temporaire::nouveau(cfg, "pieges")?;
+    let juge = ouvrir_juge(cfg, &tmp.0.join("juge"))?;
+    let enfant = |d: &Path| {
+        let mut c = std::process::Command::new(std::env::current_exe()?);
+        c.args(["epreuves", "enfant-coffre"]).arg(d);
+        Ok(c)
+    };
+    let v = pieges::tous(&juge, &tmp.0, &enfant, &mut |m| eprintln!("… {m}"))?;
+    enregistrer(cfg, "pieges", &pieges::rediger(&v))?;
+    let ko = v.iter().filter(|c| !c.reussi).count();
+    if ko > 0 {
+        bail!("{ko} pièges ont trompé Embryon");
+    }
+    Ok(())
+}
+
+impl Choix {
+    fn composition(&self) -> Result<Composition> {
+        let familles: Vec<String> = if self.familles.is_empty() {
+            Famille::TOUTES.iter().map(|f| f.id().to_owned()).collect()
+        } else {
+            self.familles.clone()
+        };
+        if let Some(f) = familles.iter().find(|f| Famille::depuis_id(f).is_none()) {
+            bail!("famille inconnue : {f}");
+        }
+        Ok(Composition {
+            par_famille: if self.rapide { 25 } else { self.par_famille },
+            graine: self.graine,
+            par_genre: 1,
+            familles,
+        })
+    }
+
+    fn limite(&self, part: f64) -> Option<Instant> {
+        self.heures
+            .map(|h| Instant::now() + Duration::from_secs_f64((h * part).max(0.0) * 3600.0))
+    }
+}
+
+/// Tout ce qu'il faut pour poser les questions.
+struct Salle {
+    juge: Juge,
+    dossier: PathBuf,
+    epreuves: Vec<banque::Epreuve>,
+    composition: Composition,
+    absences: Vec<String>,
+    _tmp: Temporaire,
+}
+
+impl Salle {
+    fn ouvrir(cfg: &Config, choix: &Choix) -> Result<Self> {
+        let tmp = Temporaire::nouveau(cfg, "examen")?;
+        let juge = ouvrir_juge(cfg, &tmp.0)?;
+        let dossier = banque::dossier(&cfg.evolution.exercices_dir);
+        let composition = choix.composition()?;
+        let mut absences = Vec::new();
+        eprintln!("… préparation des questions");
+        let epreuves = examen::composer(&juge, &dossier, &composition, &mut absences)?;
+        for a in &absences {
+            eprintln!("  non mesuré : {a}");
+        }
+        if epreuves.is_empty() {
+            bail!(
+                "aucune épreuve dans {} : lance EPREUVES.cmd",
+                dossier.display()
+            );
+        }
+        Ok(Self {
+            juge,
+            dossier,
+            epreuves,
+            composition,
+            absences,
+            _tmp: tmp,
+        })
+    }
+
+    /// Journal d'un examen semblable et inachevé, sinon un nouveau.
+    fn journal(&self, cfg: &Config, m: &dyn Modele) -> Result<PathBuf> {
+        let d = mesures(cfg)?;
+        for f in examen::precedents(&d).into_iter().rev() {
+            let Ok(e) = Examen::lire(&f) else { continue };
+            if e.entete.modele == m.nom()
+                && e.entete.conditions == m.conditions()
+                && e.entete.composition == self.composition
+                && e.resultats.len() < self.epreuves.len()
+            {
+                eprintln!(
+                    "… reprise : {} questions déjà faites sur {}",
+                    e.resultats.len(),
+                    self.epreuves.len()
+                );
+                return Ok(f);
+            }
+        }
+        Ok(d.join(format!("examen_{}.jsonl", stamp())))
+    }
+
+    fn passer(&self, cfg: &Config, m: &mut dyn Modele, limite: Option<Instant>) -> Result<Examen> {
+        let f = self.journal(cfg, m)?;
+        eprintln!("=== Examen de {} ===", m.nom());
+        let e = examen::passer(
+            m,
+            &self.juge,
+            &self.dossier,
+            &self.epreuves,
+            &self.composition,
+            &f,
+            limite,
+            &mut |faites, total, reussies, reste| {
+                if faites % 5 == 0 || faites == total {
+                    eprintln!(
+                        "  {faites} / {total}, {reussies} réussies cette fois, encore {:.0} min environ",
+                        reste / 60.0
+                    );
+                }
+            },
+        )?;
+        let mut absences = self.absences.clone();
+        if e.resultats.len() < self.epreuves.len() {
+            absences.push(format!(
+                "{} questions pas encore posées : relance la même commande pour continuer",
+                self.epreuves.len() - e.resultats.len()
+            ));
+        }
+        enregistrer(cfg, "examen", &rapport::rediger(&e, &absences))?;
+        println!("Réponses : {}", f.display());
+        Ok(e)
+    }
+}
+
+fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
+    let salle = Salle::ouvrir(cfg, &a.choix)?;
+    let spec = ModelSpec {
+        file: a.modele.clone().unwrap_or_else(|| cfg.core.file.clone()),
+        ..cfg.core.clone()
+    };
+    let reflexion = a.choix.reflexion.unwrap_or(spec.reflexion as usize);
+    if a.serveur {
+        let mut s = servir(cfg, &spec.file, reflexion)?;
+        return salle.passer(cfg, &mut s, a.choix.limite(1.0));
+    }
+    let engine = Engine::new(verbose)?;
+    let chemin = cfg.model_path(&spec.file);
+    let mut model = engine.load(
+        &chemin,
+        &LoadOptions {
+            n_gpu_layers: spec.n_gpu_layers,
+            moe_on_cpu: spec.moe_on_cpu,
+        },
+    )?;
+    let nom = chemin
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut experts = Vec::new();
+    if !a.sans_experts {
+        let registre = Registre::charger(&cfg.dossier_experts(&chemin)).unwrap_or_default();
+        for e in registre.actifs(&nom) {
+            let Some(v) = e.courante() else { continue };
+            // Un expert personnel est scellé par le coffre, qui reste fermé ici.
+            match embryon_runtime::scelles::charger_lora(&mut model, None, &v.adaptateur) {
+                Ok(l) => experts.push((e.clone(), l)),
+                Err(x) => eprintln!("  expert {} non mesuré : {x:#}", e.id),
+            }
+        }
+    }
+    let session = model.chat(
+        &SessionOptions {
+            n_ctx: CONTEXTE,
+            ..SessionOptions::default()
+        },
+        "",
+        0.0,
+    )?;
+    let mut m = Local {
+        session,
+        experts,
+        actif: None,
+        fichier: nom,
+        reflexion,
+    };
+    salle.passer(cfg, &mut m, a.choix.limite(1.0))
+}
+
+/// Le moteur d'Embryon, avec l'expert que son aiguilleur choisirait.
+struct Local<'m> {
+    session: ChatSession<'m>,
+    experts: Vec<(Expert, LlamaLoraAdapter)>,
+    actif: Option<usize>,
+    fichier: String,
+    reflexion: usize,
+}
+
+impl Modele for Local<'_> {
+    fn nom(&self) -> String {
+        let mut n = self.fichier.clone();
+        for (e, _) in &self.experts {
+            let v = e.courante().map_or(0, |v| v.numero);
+            n.push_str(&format!(" + {} v{v}", e.id));
+        }
+        n
+    }
+
+    fn conditions(&self) -> Conditions {
+        Conditions {
+            moteur: "moteur d'Embryon".into(),
+            reflexion: self.reflexion,
+            contexte: CONTEXTE,
+            temperature: 0.0,
+        }
+    }
+
+    fn repondre(&mut self, famille: Famille, consigne: &str) -> Result<Reponse> {
+        let voulu = Aiguilleur::default()
+            .choisir(self.experts.iter().map(|(e, _)| e), consigne, None)
+            .and_then(|c| self.experts.iter().position(|(e, _)| e.id == c.expert));
+        if voulu != self.actif {
+            if let Some(i) = self.actif.take() {
+                self.session.clear_lora(&mut self.experts[i].1)?;
+            }
+            if let Some(i) = voulu {
+                self.session.set_lora(&mut self.experts[i].1, 1.0)?;
+            }
+            self.actif = voulu;
+        }
+        self.session
+            .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
+        let debut = Instant::now();
+        let (texte, s) =
+            self.session
+                .ask(consigne, famille.max_tokens() + self.reflexion, |_| {})?;
+        Ok(Reponse {
+            texte,
+            jetons: s.gen_tokens,
+            duree: debut.elapsed().as_secs_f64(),
+            coupee: s.tronquee,
+        })
+    }
+}
+
+fn servir(cfg: &Config, modele: &Path, reflexion: usize) -> Result<Serveur> {
+    let programme = cfg
+        .home
+        .join("outils")
+        .join("llama-server")
+        .join(serveur::PROGRAMME);
+    if !programme.is_file() {
+        bail!(
+            "llama-server absent ({}) : lance EPREUVES.cmd duel",
+            programme.display()
+        );
+    }
+    let chemin = cfg.model_path(modele);
+    eprintln!("… chargement de {}", chemin.display());
+    Serveur::demarrer(
+        &programme,
+        &chemin,
+        Reglages {
+            contexte: CONTEXTE,
+            reflexion,
+            temperature: 0.0,
+            // Réparti par llama.cpp, à l'identique pour les deux : un modèle trop gros pour la
+            // carte est ralenti, pas refusé.
+            couches: None,
+            chargement: Duration::from_secs(15 * 60),
+        },
+        &mesures(cfg)?.join("llama-server.log"),
+    )
+}
+
+fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
+    let salle = Salle::ouvrir(cfg, &a.choix)?;
+    let reflexion = a.choix.reflexion.unwrap_or(cfg.core.reflexion as usize);
+    // Les deux fichiers sont vérifiés avant des heures de calcul.
+    for m in [&a.a, &a.b] {
+        let f = cfg.model_path(m);
+        if !f.is_file() {
+            bail!("modèle introuvable : {}", f.display());
+        }
+    }
+    let mut examens = Vec::new();
+    for m in [&a.a, &a.b] {
+        let mut s = servir(cfg, m, reflexion)?;
+        examens.push(salle.passer(cfg, &mut s, a.choix.limite(0.5))?);
+    }
+    enregistrer(cfg, "duel", &rapport::comparer(&examens[0], &examens[1]))
+}
