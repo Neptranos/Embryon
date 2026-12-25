@@ -18,7 +18,7 @@ pub use chat::{
 };
 pub use embed::Embedder;
 pub use engine::{
-    noter_arrets, BenchResult, DeviceInfo, Engine, LoadOptions, Model, SessionOptions,
+    noter_arrets, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier, SessionOptions,
 };
 pub use llama_cpp_2::model::LlamaLoraAdapter;
 pub use tools::{ParamType, ToolCall, ToolParam, ToolSpec};
