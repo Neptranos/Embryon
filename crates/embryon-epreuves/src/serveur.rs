@@ -13,13 +13,15 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::banque::Famille;
-use crate::examen::{Conditions, Modele, Reponse};
+use crate::examen::{Conditions, Modele, Panne, Reponse};
 
 /// Nom du programme sur ce système.
 pub const PROGRAMME: &str = if cfg!(windows) {
@@ -34,15 +36,33 @@ pub struct Reglages {
     pub contexte: u32,
     pub reflexion: usize,
     pub temperature: f32,
-    /// Couches sur la carte ; `None` : llama.cpp répartit au mieux ce qui tient.
-    pub couches: Option<u32>,
+    /// Où ranger le modèle.
+    pub placement: Placement,
+    /// Le serveur est arrêté si la mémoire vive libre de Windows descend sous ce seuil
+    /// (octets) : le PC se figerait.
+    pub ram_min: u64,
     /// Temps permis pour charger le modèle.
     pub chargement: Duration,
 }
 
+/// Où ranger un modèle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// llama.cpp répartit au mieux ce qui tient sur la carte.
+    Auto,
+    /// Tout sur la carte, sauf les experts des N premières couches, en mémoire vive.
+    ExpertsEnRam(u32),
+    /// Sans carte graphique.
+    Processeur,
+}
+
 /// Un modèle servi par `llama-server`, arrêté quand cette valeur disparaît.
 pub struct Serveur {
-    processus: Child,
+    processus: Arc<Mutex<Child>>,
+    /// Levé pour arrêter la surveillance de la mémoire.
+    fini: Arc<AtomicBool>,
+    /// La surveillance a arrêté le serveur.
+    ram_epuisee: Arc<AtomicBool>,
     adresse: SocketAddr,
     modele: PathBuf,
     reglages: Reglages,
@@ -80,14 +100,27 @@ impl Serveur {
                 "--no-ui",
                 "--offline",
             ])
+            // Des copies du contexte gardées en mémoire vive ne servent à rien ici.
+            .args(["--ctx-checkpoints", "0", "--load-mode", "none"])
+            // Réglages mesurés sur la 6900 XT (16 Go) : le contexte y tient à côté du modèle.
+            .args(["--batch-size", "256", "--ubatch-size", "256"])
+            .args(["--flash-attn", "on"])
+            .args(["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"])
             .args(["--jinja", "--reasoning-format", "auto"])
             .args(["--reasoning-budget", &reglages.reflexion.to_string()])
             .args([
                 "--reasoning",
                 if reglages.reflexion > 0 { "on" } else { "off" },
             ]);
-        if let Some(n) = reglages.couches {
-            c.args(["--n-gpu-layers", &n.to_string()]);
+        match reglages.placement {
+            Placement::Auto => {}
+            Placement::ExpertsEnRam(n) => {
+                c.args(["--fit", "off", "--n-gpu-layers", "all"])
+                    .args(["--n-cpu-moe", &n.to_string()]);
+            }
+            Placement::Processeur => {
+                c.args(["--n-gpu-layers", "0"]);
+            }
         }
         let processus = c
             .stdin(Stdio::null())
@@ -96,20 +129,21 @@ impl Serveur {
             .spawn()
             .with_context(|| format!("démarrage de {}", programme.display()))?;
         let mut s = Self {
-            processus,
+            processus: Arc::new(Mutex::new(processus)),
+            fini: Arc::default(),
+            ram_epuisee: Arc::default(),
             adresse: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             modele: modele.to_path_buf(),
             reglages,
             journal: journal.to_path_buf(),
             version: String::new(),
         };
+        s.surveiller_ram();
         let debut = Instant::now();
         loop {
-            if let Some(code) = s.processus.try_wait()? {
-                bail!(
-                    "llama-server s'est arrêté ({code}) :\n{}",
-                    s.fin_du_journal()
-                );
+            let arret = verrou(&s.processus).try_wait()?;
+            if let Some(code) = arret {
+                bail!("llama-server s'est arrêté ({code}) : {}", s.cause());
             }
             // 503 pendant le chargement, puis 200.
             if matches!(s.requete("GET", "/health", None), Ok((200, _))) {
@@ -123,6 +157,45 @@ impl Serveur {
         let (_, infos) = s.requete("GET", "/props", None)?;
         s.version = infos["build_info"].as_str().unwrap_or("?").to_owned();
         Ok(s)
+    }
+
+    /// Arrête le serveur avant que la mémoire vive ne soit épuisée.
+    fn surveiller_ram(&self) {
+        let (processus, fini, epuisee) = (
+            Arc::clone(&self.processus),
+            Arc::clone(&self.fini),
+            Arc::clone(&self.ram_epuisee),
+        );
+        let minimum = self.reglages.ram_min;
+        std::thread::spawn(move || {
+            let Ok(mut s) = sysinfo::System::new() else {
+                return;
+            };
+            while !fini.load(Ordering::SeqCst) {
+                s.refresh_memory();
+                if s.available_memory() < minimum {
+                    epuisee.store(true, Ordering::SeqCst);
+                    let _ = verrou(&processus).kill();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
+
+    /// Pourquoi le serveur ne répond plus.
+    fn cause(&self) -> String {
+        if self.ram_epuisee.load(Ordering::SeqCst) {
+            format!(
+                "arrêté car il restait moins de {:.1} Go de mémoire vive libre",
+                self.reglages.ram_min as f64 / f64::from(1 << 30)
+            )
+        } else {
+            format!(
+                "dernières lignes de son journal :\n{}",
+                self.fin_du_journal()
+            )
+        }
     }
 
     fn fin_du_journal(&self) -> String {
@@ -171,20 +244,31 @@ fn lire_reponse(octets: &[u8]) -> Result<(u16, Value)> {
     Ok((code, json))
 }
 
+fn verrou(p: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    p.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Drop for Serveur {
     fn drop(&mut self) {
-        let _ = self.processus.kill();
-        let _ = self.processus.wait();
+        self.fini.store(true, Ordering::SeqCst);
+        let mut p = verrou(&self.processus);
+        let _ = p.kill();
+        let _ = p.wait();
     }
 }
 
 impl Modele for Serveur {
     fn nom(&self) -> String {
-        self.modele
+        let f = self
+            .modele
             .file_name()
             .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+            .to_string_lossy();
+        // Ne change que la vitesse, donc ne compte pas parmi les conditions.
+        match self.reglages.placement {
+            Placement::ExpertsEnRam(n) if n > 0 => format!("{f} ({n} couches d'experts en RAM)"),
+            _ => f.into_owned(),
+        }
     }
 
     fn conditions(&self) -> Conditions {
@@ -215,9 +299,19 @@ impl Modele for Serveur {
                     "stream": false,
                 })),
             )
-            .with_context(|| format!("llama-server ne répond plus :\n{}", self.fin_du_journal()))?;
+            .map_err(|e| {
+                Panne(format!(
+                    "llama-server ne répond plus ({e:#}) : {}",
+                    self.cause()
+                ))
+            })?;
         if code != 200 {
-            bail!("{}", r["error"]["message"].as_str().unwrap_or("refus"));
+            let m = r["error"]["message"].as_str().unwrap_or("refus");
+            // 4xx : cette question est refusée (trop longue). 5xx : le calcul lui-même échoue.
+            if code >= 500 {
+                return Err(Panne(format!("llama-server : {m}. {}", self.cause())).into());
+            }
+            bail!("{m}");
         }
         let choix = &r["choices"][0];
         Ok(Reponse {

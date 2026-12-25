@@ -39,6 +39,19 @@ pub struct Conditions {
     pub temperature: f32,
 }
 
+/// Le modèle ne peut plus répondre à rien (programme arrêté, mémoire épuisée) : l'examen
+/// s'interrompt et pourra reprendre. Toute autre erreur ne vaut que pour la question posée.
+#[derive(Debug)]
+pub struct Panne(pub String);
+
+impl std::fmt::Display for Panne {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Panne {}
+
 /// Le modèle interrogé.
 pub trait Modele {
     /// Nom écrit dans le rapport (fichier du modèle, experts actifs).
@@ -296,6 +309,13 @@ pub fn passer(
                     }
                 }
                 r.reponse = rep.texte;
+            }
+            // Compter fausses les questions restantes fausserait la note.
+            Err(x) if x.is::<Panne>() => {
+                return Err(x.context(format!(
+                    "examen interrompu après {faites} questions ; elles sont gardées, relance la \
+                     même commande pour continuer"
+                )));
             }
             Err(x) => {
                 // Énoncé trop long pour le contexte, par exemple : raté, avec la raison.

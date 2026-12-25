@@ -40,6 +40,8 @@ embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
 embryon-epreuves = { path = "crates/embryon-epreuves" }
+# Mémoire vive libre ou occupée (tests exigeants).
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 sqlite-vec = "0.1.9"

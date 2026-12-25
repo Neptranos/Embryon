@@ -21,7 +21,7 @@ use embryon_core::{Config, ModelSpec};
 use embryon_epreuves::banque::{self, Famille};
 use embryon_epreuves::examen::{self, Composition, Conditions, Examen, Modele, Reponse};
 use embryon_epreuves::juge::Juge;
-use embryon_epreuves::serveur::{self, Reglages, Serveur};
+use embryon_epreuves::serveur::{self, Placement, Reglages, Serveur};
 use embryon_epreuves::{pieges, rapport};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{Expert, Registre};
@@ -108,6 +108,10 @@ struct ArgsDuel {
     a: PathBuf,
     /// Second modèle.
     b: PathBuf,
+    /// Couches dont les experts restent en mémoire vive, pour A puis B (ex. 4,8). Sinon,
+    /// llama.cpp répartit seul.
+    #[arg(long, value_delimiter = ',')]
+    experts_ram: Vec<u32>,
     #[command(flatten)]
     choix: Choix,
 }
@@ -345,7 +349,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
     };
     let reflexion = a.choix.reflexion.unwrap_or(spec.reflexion as usize);
     if a.serveur {
-        let mut s = servir(cfg, &spec.file, reflexion)?;
+        let mut s = servir(cfg, &spec.file, Placement::Auto, reflexion)?;
         return salle.passer(cfg, &mut s, a.choix.limite(1.0));
     }
     let engine = Engine::new(verbose)?;
@@ -448,7 +452,10 @@ impl Modele for Local<'_> {
     }
 }
 
-fn servir(cfg: &Config, modele: &Path, reflexion: usize) -> Result<Serveur> {
+/// Mémoire vive toujours laissée à Windows.
+const RAM_MIN: u64 = 1536 << 20;
+
+fn servir(cfg: &Config, modele: &Path, placement: Placement, reflexion: usize) -> Result<Serveur> {
     let programme = cfg
         .home
         .join("outils")
@@ -469,9 +476,8 @@ fn servir(cfg: &Config, modele: &Path, reflexion: usize) -> Result<Serveur> {
             contexte: CONTEXTE,
             reflexion,
             temperature: 0.0,
-            // Réparti par llama.cpp, à l'identique pour les deux : un modèle trop gros pour la
-            // carte est ralenti, pas refusé.
-            couches: None,
+            placement,
+            ram_min: RAM_MIN,
             chargement: Duration::from_secs(15 * 60),
         },
         &mesures(cfg)?.join("llama-server.log"),
@@ -479,6 +485,9 @@ fn servir(cfg: &Config, modele: &Path, reflexion: usize) -> Result<Serveur> {
 }
 
 fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
+    if !matches!(a.experts_ram.len(), 0 | 2) {
+        bail!("--experts-ram attend deux nombres, pour A puis B (ex. 4,8)");
+    }
     let salle = Salle::ouvrir(cfg, &a.choix)?;
     let reflexion = a.choix.reflexion.unwrap_or(cfg.core.reflexion as usize);
     // Les deux fichiers sont vérifiés avant des heures de calcul.
@@ -489,8 +498,12 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
         }
     }
     let mut examens = Vec::new();
-    for m in [&a.a, &a.b] {
-        let mut s = servir(cfg, m, reflexion)?;
+    for (i, m) in [&a.a, &a.b].into_iter().enumerate() {
+        let placement = a
+            .experts_ram
+            .get(i)
+            .map_or(Placement::Auto, |n| Placement::ExpertsEnRam(*n));
+        let mut s = servir(cfg, m, placement, reflexion)?;
         examens.push(salle.passer(cfg, &mut s, a.choix.limite(0.5))?);
     }
     enregistrer(cfg, "duel", &rapport::comparer(&examens[0], &examens[1]))

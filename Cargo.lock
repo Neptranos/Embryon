@@ -1877,6 +1877,7 @@ dependencies = [
  "flate2",
  "serde",
  "serde_json",
+ "sysinfo",
  "zip",
 ]
 

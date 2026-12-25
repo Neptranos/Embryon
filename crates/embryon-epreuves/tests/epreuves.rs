@@ -315,7 +315,7 @@ fn processus_sacrifie() {
 /// `EMBRYON_LLAMA_SERVER` désigne le programme). Les réponses n'ont aucun sens.
 #[test]
 fn examen_par_le_serveur() {
-    use embryon_epreuves::serveur::{Reglages, Serveur};
+    use embryon_epreuves::serveur::{Placement, Reglages, Serveur};
     let Some(programme) = std::env::var_os("EMBRYON_LLAMA_SERVER") else {
         return;
     };
@@ -331,21 +331,55 @@ fn examen_par_le_serveur() {
         familles: vec!["raisonnement".into(), "concours".into()],
     };
     let ep = examen::composer(&juge, &donnees(), &c, &mut Vec::new()).unwrap();
+    let reglages = |reflexion, ram_min| Reglages {
+        contexte: 8192,
+        reflexion,
+        temperature: 0.0,
+        placement: Placement::Processeur,
+        ram_min,
+        chargement: std::time::Duration::from_secs(60),
+    };
+    let journal = d.join("serveur.log");
+    let demarrer = |r| Serveur::demarrer(Path::new(&programme), &modele, r, &journal);
+
+    // Mémoire vive insuffisante : arrêté avec la raison.
+    let e = demarrer(reglages(0, u64::MAX)).err().unwrap();
+    assert!(e.to_string().contains("mémoire vive"), "{e:#}");
+
+    // Panne en route : l'examen s'arrête, les questions restantes ne sont pas comptées fausses.
+    struct EnPanne(usize);
+    impl Modele for EnPanne {
+        fn nom(&self) -> String {
+            "en panne".into()
+        }
+        fn conditions(&self) -> Conditions {
+            Conditions::default()
+        }
+        fn repondre(&mut self, _: Famille, _: &str) -> anyhow::Result<Reponse> {
+            self.0 += 1;
+            if self.0 > 2 {
+                return Err(examen::Panne("éteint".into()).into());
+            }
+            Ok(Reponse::default())
+        }
+    }
+    let f = d.join("examen_panne.jsonl");
+    let r = examen::passer(
+        &mut EnPanne(0),
+        &juge,
+        &donnees(),
+        &ep,
+        &c,
+        &f,
+        None,
+        &mut |_, _, _, _| {},
+    );
+    assert!(format!("{:#}", r.unwrap_err()).contains("éteint"));
+    assert_eq!(Examen::lire(&f).unwrap().resultats.len(), 2);
+
     let mut passages = Vec::new();
     for (i, reflexion) in [0, 64].into_iter().enumerate() {
-        let mut s = Serveur::demarrer(
-            Path::new(&programme),
-            &modele,
-            Reglages {
-                contexte: 8192,
-                reflexion,
-                temperature: 0.0,
-                couches: Some(0),
-                chargement: std::time::Duration::from_secs(60),
-            },
-            &d.join("serveur.log"),
-        )
-        .unwrap();
+        let mut s = demarrer(reglages(reflexion, 0)).unwrap();
         let f = d.join(format!("examen_{i}.jsonl"));
         let e = examen::passer(
             &mut s,

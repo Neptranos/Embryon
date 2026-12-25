@@ -69,13 +69,13 @@ Get-Verifie "$pypi/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae
 Write-Ok "Questions de l'examen : $Examen"
 
 if ($Serveur) {
-    $version = 'b12939'
+    $version = 'b13714'
     $dest = Join-Path $EmbryonHome 'outils\llama-server'
     $temoin = Join-Path $dest 'version.txt'
     if (-not ((Test-Path $temoin) -and ((Get-Content -Raw $temoin).Trim() -eq $version))) {
         $zip = Join-Path $EmbryonHome "outils\llama-$version.zip"
         New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
-        Get-Verifie "https://github.com/ggml-org/llama.cpp/releases/download/$version/llama-$version-bin-win-vulkan-x64.zip" $zip 'c12b1deb323c3ec7158d6c16184fcd701b7da2ec5ad1c7d929c50931d3c14edf'
+        Get-Verifie "https://github.com/ggml-org/llama.cpp/releases/download/$version/llama-$version-bin-win-vulkan-x64.zip" $zip '30a96b8e4fdcbe33ad5b5b9fb23be2562c5d8f5371afb90e4247ec4ebe0d58e1'
         if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
         Expand-Archive -Path $zip -DestinationPath $dest -Force
         Remove-Item -Force $zip

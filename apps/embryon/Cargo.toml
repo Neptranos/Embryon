@@ -30,5 +30,4 @@ embryon-evolution.workspace = true
 embryon-epreuves.workspace = true
 embryon-voice.workspace = true
 rpassword.workspace = true
-# Mémoire vive occupée (test d'endurance).
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo.workspace = true
