@@ -97,7 +97,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         None => None,
     };
     let opts = SessionOptions {
-        n_ctx: args.ctx.unwrap_or(spec.n_ctx),
+        n_ctx: model.taille_contexte(args.ctx.unwrap_or(spec.n_ctx)),
         ..SessionOptions::default()
     };
 
@@ -253,7 +253,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     if let (Some(m), Some(c)) = (&store, conversation) {
         if !m.messages(c)?.is_empty() {
             eprintln!("Je relis notre conversation pour m'en souvenir…");
-            let added = souvenirs::extract(&model, m, embedder.as_mut(), c)?;
+            let added = souvenirs::extract_avec_modele(&model, m, embedder.as_mut(), c)?;
             if added.is_empty() {
                 eprintln!("Rien de nouveau à retenir.");
             } else {

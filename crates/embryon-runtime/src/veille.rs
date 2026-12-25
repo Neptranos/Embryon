@@ -4,12 +4,13 @@
 //! base de savoir. Le lendemain, la première réponse peut en dire un mot.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use anyhow::Result;
 use embryon_core::Config;
 use embryon_evolution::registre::aujourdhui;
 use embryon_evolution::veille::{self, DejaVus};
-use embryon_llm::{Embedder, Model, SessionOptions};
+use embryon_llm::{ChatSession, Embedder};
 use embryon_memory::Memory;
 
 use crate::outils::{ToolBox, ToolOutput};
@@ -27,11 +28,11 @@ const ETAPES_MAX: usize = 10;
 /// Lance la veille. Rend les sujets creusés (fiches rangées).
 pub fn veiller(
     cfg: &Config,
-    model: &Model<'_>,
+    session: &mut ChatSession<'_>,
     memory: &mut Memory,
     mut embedder: Option<&mut Embedder<'_>>,
     tools: &mut dyn ToolBox,
-    arret: &AtomicBool,
+    arret: &Arc<AtomicBool>,
     progres: &dyn Fn(&str),
 ) -> Result<Vec<String>> {
     let depuis: i64 = memory
@@ -54,24 +55,23 @@ pub fn veiller(
 
     // 1. Les sujets du jour.
     progres("Veille : je relis la journée…");
-    let opts = SessionOptions {
-        n_ctx: 12_288,
-        ..SessionOptions::default()
-    };
-    let sujets = {
-        let mut s = model.chat(&opts, veille::SYSTEME_SUJETS, 0.0)?;
-        let (r, _) = s.ask(
+    let stop = Some(Arc::clone(arret));
+    let place = (session.n_ctx() * 2).min(20_000);
+    let (r, stats) = session.a_part(veille::SYSTEME_SUJETS, &[], 0.0, stop.clone(), |s| {
+        s.ask(
             &format!(
                 "Échanges de la journée :\n\n{}",
-                veille::transcription(&echanges, 20_000)
+                veille::transcription(&echanges, place)
             ),
             700,
             |_| {},
-        )?;
-        veille::lire_sujets(&r)
-    };
+        )
+    })?;
+    if stats.interrompue {
+        return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
+    }
+    let sujets = veille::lire_sujets(&r);
     let sujets = deja.choisir(sujets, cfg.evolution.veille_sujets, &jour);
-    memory.set_meta(META_DERNIER, &dernier.to_string())?;
 
     // 2. Se renseigner sur chacun.
     let permis = outils_lecture(tools);
@@ -89,14 +89,17 @@ pub fn veiller(
                 .into_iter()
                 .map(|m| m.content)
                 .collect();
-        let trouve = chercher(
-            model,
-            &opts,
-            tools,
+        let consigne = veille::consigne(&s, &profil);
+        let trouve = session.a_part(
+            veille::SYSTEME_RECHERCHE,
             &permis,
-            &veille::consigne(&s, &profil),
-            arret,
+            0.3,
+            stop.clone(),
+            |session| chercher(session, tools, &consigne, arret),
         );
+        if arret.load(Ordering::SeqCst) {
+            break; // recherche inachevée : ni fiche, ni sujet marqué comme vu
+        }
         if let Ok(t) = &trouve {
             ranger_sources(memory, embedder.as_deref_mut(), &t.sources);
         }
@@ -121,6 +124,10 @@ pub fn veiller(
             Err(e) => tracing::warn!("veille sur {} : {e:#}", s.sujet),
         }
         deja.noter(&s.sujet, &jour);
+    }
+    if !arret.load(Ordering::SeqCst) {
+        // Interrompue : la journée sera relue, sans refaire les sujets déjà vus.
+        memory.set_meta(META_DERNIER, &dernier.to_string())?;
     }
     memory.set_meta(META_DEJA, &serde_json::to_string(&deja)?)?;
     if !faits.is_empty() {
@@ -196,23 +203,20 @@ pub fn ranger_sources(
 }
 
 /// Une recherche : le modèle appelle les outils de lecture, puis écrit sa réponse finale.
+/// La session est déjà prête (invite [`veille::SYSTEME_RECHERCHE`] et outils de lecture).
 pub fn chercher(
-    model: &Model<'_>,
-    opts: &SessionOptions,
+    session: &mut ChatSession<'_>,
     tools: &mut dyn ToolBox,
-    permis: &[embryon_llm::ToolSpec],
     consigne: &str,
     arret: &AtomicBool,
 ) -> Result<Trouvaille> {
-    let mut session = model.chat(opts, veille::SYSTEME_RECHERCHE, 0.3)?;
-    session.set_tools(permis)?;
     let (mut texte, _) = session.ask(consigne, 1200, |_| {})?;
     let mut sources = Vec::new();
     let mut etapes = 0;
     while let Some(call) = session.take_tool_call() {
         etapes += 1;
         let out = if arret.load(Ordering::SeqCst) {
-            ToolOutput::erreur("Jérémie est revenu : écris ta fiche maintenant avec ce que tu as.")
+            break; // Jérémie est revenu
         } else if etapes > ETAPES_MAX {
             ToolOutput::erreur("assez de recherches : écris ta fiche maintenant")
         } else if !veille::OUTILS_LECTURE.contains(&call.name.as_str()) {
@@ -244,7 +248,16 @@ pub fn chercher(
                 }
             }
         }
-        let (suite, _) = session.tool_response(&call.name, &out.response, None, 1200, |_| {})?;
+        // Garder de quoi écrire la fiche.
+        let place = session
+            .n_ctx()
+            .saturating_sub(session.ctx_used() + 1500);
+        let reponse = if place < 200 {
+            serde_json::json!({"erreur": "plus de place : écris ta fiche maintenant"})
+        } else {
+            crate::contexte::borner(&out.response, place, &|t| session.compter(t))
+        };
+        let (suite, _) = session.tool_response(&call.name, &reponse, None, 1200, |_| {})?;
         texte = suite;
         if etapes > ETAPES_MAX + 2 {
             break;

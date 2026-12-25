@@ -1,0 +1,510 @@
+//! La mémoire de travail d'Embryon : ce qui tient dans son contexte.
+//!
+//! Le contexte est petit (8 000 à 32 000 tokens) et tout s'y partage : charte, outils,
+//! conversation, réflexion, réponse. Ce module décide ce qui y entre :
+//! - les outils sont rangés par groupes, chargés quand la demande en a besoin ;
+//! - le début d'une longue conversation est remplacé par un résumé, la suite reste
+//!   mot pour mot : la discussion ne s'arrête jamais sur « contexte plein ».
+
+use std::collections::BTreeSet;
+
+use embryon_llm::{ParamType, Role, ToolParam, ToolSpec, Turn};
+
+/// Outil qui charge un groupe d'outils.
+pub const OUTIL_ACTIVER: &str = "activer_outils";
+
+/// Un groupe d'outils, chargé au besoin.
+pub struct Groupe {
+    /// Identifiant donné au modèle.
+    pub nom: &'static str,
+    /// Ce qu'il permet, en quelques mots.
+    pub quoi: &'static str,
+    /// Outils du groupe.
+    outils: &'static [&'static str],
+    /// Débuts de mots (sans accents) qui le chargent d'office.
+    mots: &'static [&'static str],
+}
+
+/// Les groupes. Un outil absent de cette liste est toujours chargé.
+pub const GROUPES: &[Groupe] = &[
+    Groupe {
+        nom: "navigation",
+        quoi: "cliquer, écrire et défiler dans une page web",
+        outils: &[
+            "cliquer",
+            "ecrire",
+            "page_precedente",
+            "defiler",
+            "voir_page",
+        ],
+        mots: &[
+            "clique",
+            "formulaire",
+            "connecte-toi",
+            "inscri",
+            "reserv",
+            "achet",
+            "command",
+            "remplis",
+            "site",
+        ],
+    },
+    Groupe {
+        nom: "images",
+        quoi: "créer ou retoucher des images et des vidéos",
+        outils: &[
+            "creer_image",
+            "retoucher_image",
+            "creer_video",
+            "retoucher_video",
+        ],
+        mots: &[
+            "image",
+            "photo",
+            "dessin",
+            "dessine",
+            "illustr",
+            "logo",
+            "affiche",
+            "video",
+            "retouch",
+            "anime",
+            "fond d'ecran",
+        ],
+    },
+    Groupe {
+        nom: "code",
+        quoi: "écrire et tester une application, apprendre un langage",
+        outils: &[
+            "ecrire_projet",
+            "tester_projet",
+            "executer_code",
+            "apprendre_langage",
+        ],
+        mots: &[
+            "code",
+            "coder",
+            "programm",
+            "appli",
+            "logiciel",
+            "script",
+            "projet",
+            "python",
+            "rust",
+            "javascript",
+            "typescript",
+            "langage",
+            "compil",
+            "bug",
+            "fonction",
+            "jeu",
+        ],
+    },
+    Groupe {
+        nom: "appareils",
+        quoi: "découvrir et piloter les appareils, ranger une clé USB",
+        outils: &[
+            "decouvrir_appareils",
+            "lister_accessoires",
+            "appareil_http",
+            "appareil_serie",
+            "cles_usb",
+            "cle_lister",
+            "cle_lire",
+            "cle_ranger",
+            "cle_annuler",
+        ],
+        mots: &[
+            "appareil",
+            "cle usb",
+            "usb",
+            "bluetooth",
+            "domotique",
+            "clavier",
+            "souris",
+            "imprimante",
+            "enceinte",
+            "arduino",
+            "esp32",
+            "branch",
+            "accessoire",
+            "lampe",
+        ],
+    },
+    Groupe {
+        nom: "medias",
+        quoi: "photo par la webcam, sons ambiants, vidéo ou audio joint",
+        outils: &["regarder_camera", "ecouter_sons", "comprendre_media"],
+        mots: &[
+            "camera", "webcam", "video", "audio", "son ", "sons", "bruit", "musique", "ecoute",
+            "entends", "regarde-moi",
+        ],
+    },
+    Groupe {
+        nom: "taches",
+        quoi: "tâches de fond et veilles confiées par Jérémie",
+        outils: &["confier_tache", "lister_taches", "annuler_tache"],
+        mots: &[
+            "tache",
+            "surveill",
+            "previens",
+            "rappel",
+            "chaque jour",
+            "chaque semaine",
+            "tous les jours",
+            "veille",
+        ],
+    },
+    Groupe {
+        nom: "charte",
+        quoi: "appliquer ou annuler un changement de ta charte",
+        outils: &["modifier_charte", "revenir_charte"],
+        mots: &["charte"],
+    },
+];
+
+/// Texte en minuscules et sans accents, pour chercher des mots.
+fn simplifier(t: &str) -> String {
+    t.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            '’' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
+/// Le texte contient-il un mot qui commence par l'un de ces débuts ?
+fn a_un_mot(simple: &str, debuts: &[&str]) -> bool {
+    debuts.iter().any(|d| {
+        simple.match_indices(d).any(|(i, _)| {
+            !simple[..i]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        })
+    })
+}
+
+/// Groupes d'outils dont ce message a sans doute besoin.
+pub fn groupes_pour(message: &str) -> BTreeSet<&'static str> {
+    let s = simplifier(message);
+    GROUPES
+        .iter()
+        .filter(|g| a_un_mot(&s, g.mots))
+        .map(|g| g.nom)
+        .collect()
+}
+
+/// Nom exact d'un groupe demandé par le modèle.
+pub fn groupe(nom: &str) -> Option<&'static Groupe> {
+    let n = simplifier(nom.trim());
+    GROUPES.iter().find(|g| g.nom == n)
+}
+
+/// Groupe auquel appartient un outil.
+pub fn groupe_de(outil: &str) -> Option<&'static Groupe> {
+    GROUPES.iter().find(|g| g.outils.contains(&outil))
+}
+
+/// Outils à déclarer : ceux de base, ceux des groupes chargés, et de quoi charger les autres.
+pub fn outils_declares(tous: &[ToolSpec], charges: &BTreeSet<&'static str>) -> Vec<ToolSpec> {
+    let mut v: Vec<ToolSpec> = tous
+        .iter()
+        .filter(|t| groupe_de(&t.name).is_none_or(|g| charges.contains(g.nom)))
+        .cloned()
+        .collect();
+    let autres: Vec<&Groupe> = GROUPES
+        .iter()
+        .filter(|g| !charges.contains(g.nom))
+        .filter(|g| tous.iter().any(|t| g.outils.contains(&t.name.as_str())))
+        .collect();
+    if !autres.is_empty() {
+        let liste: Vec<String> = autres
+            .iter()
+            .map(|g| format!("{} ({})", g.nom, g.quoi))
+            .collect();
+        v.push(ToolSpec::new(
+            OUTIL_ACTIVER,
+            &format!("Charge d'autres outils : {}.", liste.join(" ; ")),
+            vec![ToolParam {
+                choices: autres.iter().map(|g| g.nom.to_owned()).collect(),
+                ..ToolParam::required("groupe", ParamType::String, "Le groupe à charger")
+            }],
+        ));
+    }
+    v
+}
+
+/// Contexte à partir duquel tous les outils sont chargés d'office : leur place y compte
+/// peu, et en changer en route oblige à relire la conversation (mesuré sur la 6900 XT :
+/// une dizaine de secondes).
+pub const GRAND_CONTEXTE: usize = 24_576;
+
+/// Groupes chargés au début d'une discussion.
+pub fn groupes_de_depart(n_ctx: usize) -> BTreeSet<&'static str> {
+    if n_ctx >= GRAND_CONTEXTE {
+        GROUPES.iter().map(|g| g.nom).collect()
+    } else {
+        BTreeSet::new()
+    }
+}
+
+/// Le message mérite-t-il qu'Embryon réfléchisse avant de répondre ? Les échanges
+/// courts et simples ont une réponse immédiate.
+pub fn merite_reflexion(message: &str) -> bool {
+    let s = simplifier(message);
+    message.chars().count() > 400
+        || message.contains("```")
+        || a_un_mot(
+            &s,
+            &[
+                "code",
+                "programm",
+                "appli",
+                "script",
+                "fonction",
+                "bug",
+                "erreur",
+                "debug",
+                "algorithm",
+                "calcul",
+                "demontr",
+                "prouve",
+                "resou",
+                "equation",
+                "probleme",
+                "analys",
+                "compar",
+                "planifi",
+                "strateg",
+                "optimis",
+                "pourquoi",
+                "reflechi",
+                "explique",
+                "architect",
+                "conception",
+            ],
+        )
+}
+
+/// Coupe un texte trop long en gardant son début et sa fin.
+pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> String {
+    let n = compter(texte);
+    if n <= max {
+        return texte.to_owned();
+    }
+    let total = texte.chars().count();
+    let mut garde = total * max / n.max(1);
+    loop {
+        let debut: String = texte.chars().take(garde * 2 / 3).collect();
+        let fin: String = texte.chars().skip(total - garde / 3).collect();
+        let t = format!("{debut}\n[… coupé …]\n{fin}");
+        if garde < 8 || compter(&t) <= max {
+            return t;
+        }
+        garde = garde * 4 / 5;
+    }
+}
+
+/// Invite du résumé.
+pub const SYSTEME_RESUME: &str = "Tu es Embryon. Résume le début de ta conversation avec Jérémie \
+pour pouvoir la continuer sans la relire : ce qu'il veut, les faits et chiffres donnés, les \
+décisions prises, ce qui est fait, ce qui reste à faire. Garde les noms, chemins et valeurs \
+exacts. Phrases courtes, 250 mots au plus, sans introduction.";
+
+/// Le fil de la discussion en cours, en clair (sans les notes ajoutées aux messages).
+#[derive(Debug, Default, Clone)]
+pub struct Fil {
+    /// Résumé des échanges les plus anciens.
+    pub resume: String,
+    /// Échanges gardés mot pour mot : (Jérémie, Embryon).
+    pub tours: Vec<(String, String)>,
+}
+
+impl Fil {
+    /// Rien n'a encore été dit.
+    pub fn vide(&self) -> bool {
+        self.resume.is_empty() && self.tours.is_empty()
+    }
+
+    /// Nombre d'échanges, en partant du plus ancien, à résumer pour que le reste
+    /// tienne dans `budget` tokens. Le dernier échange est toujours gardé.
+    pub fn a_resumer(&self, budget: usize, compter: &dyn Fn(&str) -> usize) -> usize {
+        let mut reste = budget;
+        for (i, (q, r)) in self.tours.iter().enumerate().rev() {
+            // Un échange énorme est coupé dans l'amorce : il ne compte que pour sa part.
+            let n = (compter(q) + compter(r)).min(budget / 2) + 10;
+            if n > reste && i + 1 < self.tours.len() {
+                return i + 1;
+            }
+            reste = reste.saturating_sub(n);
+        }
+        0
+    }
+
+    /// Texte à résumer : le résumé précédent et les `n` plus anciens échanges.
+    pub fn a_lire(&self, n: usize, budget: usize, compter: &dyn Fn(&str) -> usize) -> String {
+        let part = (budget / (n + 1).max(1)).max(40);
+        let mut t = String::new();
+        if !self.resume.is_empty() {
+            t.push_str(&format!("Déjà résumé :\n{}\n\n", self.resume));
+        }
+        for (q, r) in &self.tours[..n] {
+            t.push_str(&format!(
+                "Jérémie : {}\nEmbryon : {}\n",
+                couper(q, part / 2, compter),
+                couper(r, part / 2, compter)
+            ));
+        }
+        t
+    }
+
+    /// Remplace les `n` plus anciens échanges par ce résumé. Résumé vide (interrompu,
+    /// échec) : on garde le début de chaque message.
+    pub fn resumer(&mut self, n: usize, resume: &str, max: usize, compter: &dyn Fn(&str) -> usize) {
+        let anciens: Vec<(String, String)> = self.tours.drain(..n).collect();
+        let texte = if resume.trim().is_empty() {
+            let debut = |t: &str| t.chars().take(160).collect::<String>();
+            let mut t = self.resume.clone();
+            for (q, r) in &anciens {
+                t.push_str(&format!(
+                    "\n- Jérémie : {} / Embryon : {}",
+                    debut(q),
+                    debut(r)
+                ));
+            }
+            t
+        } else {
+            resume.to_owned()
+        };
+        self.resume = couper(texte.trim(), max, compter);
+    }
+
+    /// Échanges à rejouer dans un contexte neuf.
+    pub fn amorce(&self, budget: usize, compter: &dyn Fn(&str) -> usize) -> Vec<Turn> {
+        let tour = |role, content: String| Turn { role, content };
+        let mut v = Vec::new();
+        if !self.resume.is_empty() {
+            v.push(tour(
+                Role::User,
+                format!("[Résumé du début de notre conversation]\n{}", self.resume),
+            ));
+            v.push(tour(Role::Assistant, "C'est noté, je continue.".into()));
+        }
+        for (q, r) in &self.tours {
+            v.push(tour(Role::User, couper(q, budget / 4, compter)));
+            v.push(tour(Role::Assistant, couper(r, budget / 4, compter)));
+        }
+        v
+    }
+}
+
+/// Raccourcit les textes d'une réponse d'outil trop longue pour le contexte.
+pub fn borner(
+    v: &serde_json::Value,
+    max: usize,
+    compter: &dyn Fn(&str) -> usize,
+) -> serde_json::Value {
+    use serde_json::Value;
+    if compter(&v.to_string()) <= max {
+        return v.clone();
+    }
+    match v {
+        Value::String(s) => Value::String(couper(s, max, compter)),
+        Value::Object(o) => {
+            // Les petits champs (adresse, titre, statut) restent entiers.
+            let petit = (max / 8).max(16);
+            let gros = o
+                .values()
+                .filter(|x| compter(&x.to_string()) > petit)
+                .count()
+                .max(1);
+            Value::Object(
+                o.iter()
+                    .map(|(k, x)| (k.clone(), borner(x, (max * 3 / 4 / gros).max(petit), compter)))
+                    .collect(),
+            )
+        }
+        Value::Array(_) => Value::String(couper(&v.to_string(), max, compter)),
+        x => x.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mots(t: &str) -> usize {
+        t.split_whitespace().count()
+    }
+
+    #[test]
+    fn groupes_selon_le_message() {
+        assert!(groupes_pour("Bonjour, ça va ?").is_empty());
+        assert!(groupes_pour("Crée-moi une application météo").contains("code"));
+        assert!(groupes_pour("Dessine un phare").contains("images"));
+        assert!(groupes_pour("Range ma clé USB").contains("appareils"));
+        // « encodeur » ne commence pas par « code ».
+        assert!(!groupes_pour("un encodeur").contains("code"));
+    }
+
+    #[test]
+    fn outils_de_base_et_activation() {
+        let tous: Vec<ToolSpec> = ["chercher_web", "creer_image", "tester_projet"]
+            .iter()
+            .map(|n| ToolSpec::new(*n, "x", vec![]))
+            .collect();
+        let noms = |c: &BTreeSet<&'static str>| -> Vec<String> {
+            outils_declares(&tous, c)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(noms(&BTreeSet::new()), ["chercher_web", OUTIL_ACTIVER]);
+        assert_eq!(
+            noms(&BTreeSet::from(["images"])),
+            ["chercher_web", "creer_image", OUTIL_ACTIVER]
+        );
+        assert_eq!(noms(&BTreeSet::from(["images", "code"])).len(), 3);
+    }
+
+    #[test]
+    fn resume_les_plus_anciens_et_garde_le_dernier() {
+        let mut f = Fil::default();
+        for i in 0..6 {
+            f.tours
+                .push((format!("question {i}"), "mot ".repeat(50).trim().into()));
+        }
+        assert_eq!(f.a_resumer(10_000, &mots), 0);
+        let n = f.a_resumer(140, &mots);
+        assert_eq!(n, 4);
+        assert!(f.a_lire(n, 400, &mots).contains("question 3"));
+        f.resumer(n, "Il a posé des questions.", 100, &mots);
+        assert_eq!(f.tours.len(), 2);
+        let a = f.amorce(1000, &mots);
+        assert_eq!(a.len(), 6);
+        assert!(a[0].content.contains("Il a posé des questions."));
+        // Même minuscule, le budget laisse le dernier échange.
+        assert_eq!(f.a_resumer(1, &mots), 1);
+        // Résumé raté : le début des messages est gardé.
+        f.resumer(1, "", 100, &mots);
+        assert!(f.resume.contains("question 4"));
+    }
+
+    #[test]
+    fn coupe_et_borne() {
+        let long = "mot ".repeat(1000);
+        assert!(mots(&couper(&long, 100, &mots)) <= 100);
+        let v = serde_json::json!({"titre": "Une page", "texte": long});
+        let b = borner(&v, 200, &mots);
+        assert_eq!(b["titre"], "Une page");
+        assert!(mots(&b.to_string()) <= 200);
+    }
+}

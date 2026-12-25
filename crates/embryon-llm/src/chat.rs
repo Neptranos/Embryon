@@ -127,6 +127,7 @@ pub struct EtatSession {
     data: Vec<u8>,
     n_past: i32,
     close_pending: bool,
+    entre_tours: bool,
 }
 
 impl EtatSession {
@@ -161,6 +162,8 @@ pub struct ChatSession<'m> {
     reflexion: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
+    /// Le contexte s'arrête entre deux tours (invite lue d'avance) : rien à refermer.
+    entre_tours: bool,
 }
 
 impl<'e> Model<'e> {
@@ -196,6 +199,7 @@ impl<'e> Model<'e> {
             amorce: Vec::new(),
             reflexion: 0,
             direct: false,
+            entre_tours: false,
             pensee_vide: self
                 .model
                 .meta_val_str("tokenizer.chat_template")
@@ -339,6 +343,7 @@ impl<'m> ChatSession<'m> {
             data,
             n_past: self.n_past,
             close_pending: self.close_pending,
+            entre_tours: self.entre_tours,
         }
     }
 
@@ -354,6 +359,7 @@ impl<'m> ChatSession<'m> {
         }
         self.n_past = etat.n_past;
         self.close_pending = etat.close_pending;
+        self.entre_tours = etat.entre_tours;
         self.pending_call = None;
         Ok(())
     }
@@ -450,6 +456,7 @@ impl<'m> ChatSession<'m> {
         self.ctx.clear_kv_cache();
         self.n_past = 0;
         self.close_pending = false;
+        self.entre_tours = false;
         self.pending_call = None;
         self.sampler.reset();
     }
@@ -467,6 +474,9 @@ impl<'m> ChatSession<'m> {
     /// Un nouveau message arrive alors qu'un appel d'outil attendait sa réponse :
     /// on referme le tour du modèle.
     fn abandon_tool_call(&mut self) {
+        if std::mem::take(&mut self.entre_tours) {
+            return;
+        }
         if self.pending_call.take().is_some() || (self.n_past > 0 && !self.close_pending) {
             self.close_pending = true;
         }
@@ -516,28 +526,69 @@ impl<'m> ChatSession<'m> {
             text.push_str(TURN_CLOSE);
             text.push('\n');
         }
-        let mut turns = Vec::new();
-        if self.n_past == 0 {
-            let pense = if self.reflexion > 0 {
-                format!("{THINK}\n")
-            } else {
-                String::new()
-            };
-            let systeme = format!("{pense}{}{}", self.system.trim(), self.tool_decls);
-            if !systeme.is_empty() {
-                turns.push(Turn {
-                    role: Role::System,
-                    content: systeme,
-                });
-            }
-            turns.extend(self.amorce.iter().cloned());
-        }
+        let mut turns = if self.n_past == 0 {
+            self.tours_de_tete()
+        } else {
+            Vec::new()
+        };
         turns.push(Turn {
             role: Role::User,
             content: user.to_owned(),
         });
         text.push_str(&self.rendre(&turns));
         text
+    }
+
+    /// Ce qui ouvre un contexte neuf : invite système, outils, échanges à rejouer.
+    fn tours_de_tete(&self) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        let pense = if self.reflexion > 0 {
+            format!("{THINK}\n")
+        } else {
+            String::new()
+        };
+        let systeme = format!("{pense}{}{}", self.system.trim(), self.tool_decls);
+        if !systeme.is_empty() {
+            turns.push(Turn {
+                role: Role::System,
+                content: systeme,
+            });
+        }
+        turns.extend(self.amorce.iter().cloned());
+        turns
+    }
+
+    /// Lit d'avance l'invite, les outils et les échanges à rejouer, pour que la première
+    /// réponse n'attende pas. Sans effet si le contexte est déjà commencé.
+    pub fn prechauffer(&mut self) -> Result<()> {
+        if self.n_past > 0 {
+            return Ok(());
+        }
+        let turns = self.tours_de_tete();
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let text = render_gemma4(&turns, false);
+        let tokens = self.model.vocab().tokenize(text.as_bytes(), true, true);
+        self.check_room(tokens.len())?;
+        self.lire(&tokens)?;
+        self.entre_tours = true;
+        Ok(())
+    }
+
+    /// Fait entrer des tokens dans le contexte. Rend l'index du dernier dans son lot.
+    fn lire(&mut self, tokens: &[llama_cpp_2::token::LlamaToken]) -> Result<i32> {
+        let mut batch = LlamaBatch::new(self.n_batch, 1);
+        for chunk in tokens.chunks(self.n_batch) {
+            batch.clear();
+            let last = chunk.len() - 1;
+            for (i, &tok) in chunk.iter().enumerate() {
+                batch.add(tok, self.n_past, &[0], i == last)?;
+                self.n_past += 1;
+            }
+            self.ctx.decode(&mut batch).context("lecture du message")?;
+        }
+        Ok(batch.n_tokens() - 1)
     }
 
     fn check_room(&self, incoming: usize) -> Result<()> {
@@ -582,21 +633,12 @@ impl<'m> ChatSession<'m> {
 
         // Lecture du message.
         let t0 = Instant::now();
-        let mut batch = LlamaBatch::new(self.n_batch, 1);
-        for chunk in tokens.chunks(self.n_batch) {
-            batch.clear();
-            let last = chunk.len() - 1;
-            for (i, &tok) in chunk.iter().enumerate() {
-                batch.add(tok, self.n_past, &[0], i == last)?;
-                self.n_past += 1;
-            }
-            self.ctx.decode(&mut batch).context("lecture du message")?;
-        }
+        let dernier = self.lire(&tokens)?;
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(
             tokens.len(),
             prompt_s,
-            batch.n_tokens() - 1,
+            dernier,
             max_tokens,
             on_text,
         )
@@ -835,7 +877,18 @@ impl<'e> Model<'e> {
         let p = mmproj
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", mmproj.display()))?;
-        let ctx = MtmdContext::init_from_file(p, &self.model, &MtmdContextParams::default())
+        // Carte presque pleine : lire les images sur le processeur (plus lent). Déborder
+        // ferait mourir tout le programme dans le pilote (mesuré sur la RX 6900 XT, 25/12).
+        let besoin = std::fs::metadata(mmproj).map_or(0, |m| m.len() as usize) + (700 << 20);
+        let sur_carte = self.memoire_libre().is_none_or(|l| l >= besoin);
+        if !sur_carte {
+            tracing::warn!("lecteur d'images sur le processeur : carte graphique presque pleine");
+        }
+        let params = MtmdContextParams {
+            use_gpu: sur_carte,
+            ..MtmdContextParams::default()
+        };
+        let ctx = MtmdContext::init_from_file(p, &self.model, &params)
             .map_err(|e| anyhow::anyhow!("chargement de {} : {e}", mmproj.display()))?;
         if !ctx.support_vision() {
             bail!("{} ne gère pas les images", mmproj.display());

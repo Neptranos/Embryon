@@ -69,7 +69,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             }
         };
         let opts = SessionOptions {
-            n_ctx: args.ctx.unwrap_or(spec.n_ctx),
+            n_ctx: model.taille_contexte(args.ctx.unwrap_or(spec.n_ctx)),
             ..SessionOptions::default()
         };
         match model.bench(&opts, args.prompt, args.gen, before) {
