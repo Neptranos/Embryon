@@ -217,6 +217,47 @@ pub fn groupe(nom: &str) -> Option<&'static Groupe> {
     GROUPES.iter().find(|g| g.nom == n)
 }
 
+/// La réponse se termine-t-elle sur une action promise pour plus tard ? Embryon ne fait
+/// rien entre deux messages : une telle promesse ne serait jamais tenue.
+pub fn promesse(reponse: &str) -> bool {
+    let fin: String = {
+        let c: Vec<char> = reponse.trim().chars().collect();
+        c[c.len().saturating_sub(300)..].iter().collect()
+    };
+    // Une question ou une condition à la fin : elle attend Jérémie, à raison.
+    if fin.ends_with('?') || fin.contains("```") {
+        return false;
+    }
+    let s = simplifier(&fin);
+    const PROMESSES: &[&str] = &[
+        "je te dirai quand",
+        "je te dis quand",
+        "je te previens quand",
+        "je te previendrai",
+        "je reviens vers toi",
+        "je te l'envoie des que",
+        "je te le donne des que",
+        "je te tiens au courant",
+        "je m'en occupe",
+        "je m'y mets",
+        "je prepare",
+        "je lance",
+        "je commence tout de suite",
+        "laisse-moi un instant",
+        "laisse-moi quelques",
+        "je vais creer",
+        "je vais ecrire",
+        "je vais generer",
+        "je vais preparer",
+        "je vais chercher",
+        "je vais verifier",
+        "je vais lancer",
+        "je vais m'en occuper",
+    ];
+    const ATTENDENT: &[&str] = &["si tu", "quand tu", "des que tu", "dis-moi", "veux-tu"];
+    PROMESSES.iter().any(|p| s.contains(p)) && !ATTENDENT.iter().any(|p| s.contains(p))
+}
+
 /// Groupe auquel appartient un outil.
 pub fn groupe_de(outil: &str) -> Option<&'static Groupe> {
     GROUPES.iter().find(|g| g.outils.contains(&outil))
@@ -457,6 +498,25 @@ mod tests {
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn promesses_sans_suite() {
+        for p in [
+            "Bonne idée. Je prépare le code, je te dirai quand il sera prêt.",
+            "D’accord, je m’en occupe !",
+            "Je vais créer le fichier PDF.",
+        ] {
+            assert!(promesse(p), "{p}");
+        }
+        for p in [
+            "Paris est la capitale de la France.",
+            "Je vais créer le fichier. Quel nom veux-tu ?",
+            "Si tu es d'accord, je prépare le code.",
+            "Voilà le programme :\n```python\n# je lance\n```",
+        ] {
+            assert!(!promesse(p), "{p}");
+        }
     }
 
     #[test]

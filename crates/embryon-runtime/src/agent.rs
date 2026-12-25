@@ -566,6 +566,9 @@ impl Discussion {
         let mut answer = String::new();
         let mut etapes = 0;
         let mut reprises = 0;
+        let mut relancee = false;
+        // Un travail se poursuivra vraiment après la réponse (création, tâche de fond).
+        let mut suite_prevue = false;
         // Ce que les outils ont déjà donné, pour une reprise en contexte neuf.
         let mut acquis: Vec<String> = Vec::new();
         let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
@@ -586,7 +589,7 @@ impl Discussion {
                     on_token,
                 )
             };
-            let (texte, mut stats) = match r {
+            let (mut texte, mut stats) = match r {
                 Ok(r) => r,
                 Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
                     reprises += 1;
@@ -615,6 +618,18 @@ impl Discussion {
                     continue 'demande;
                 }
                 let Some(call) = session.take_tool_call() else {
+                    // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.
+                    if tools.is_some() && !relancee && !suite_prevue && contexte::promesse(&texte) {
+                        relancee = true;
+                        images.clear();
+                        message = "[Note du système, pas écrite par Jérémie : tu viens \
+                                   d'annoncer une action sans la faire, et tu ne pourras pas y \
+                                   revenir seule. Fais-la maintenant avec l'outil qui convient, \
+                                   ou dis franchement ce qui t'en empêche. Ne répète pas ce que \
+                                   tu as déjà dit.]"
+                            .into();
+                        continue 'demande;
+                    }
                     return Ok((answer, stats));
                 };
                 etapes += 1;
@@ -660,6 +675,18 @@ impl Discussion {
                 });
                 let mut response =
                     contexte::borner(&out.response, session.n_ctx() / 4, &|t| session.compter(t));
+                suite_prevue |= out.ok
+                    && (call.name == "confier_tache"
+                        || call.name.starts_with("creer_")
+                        || call.name.starts_with("retoucher_"));
+                if let (false, Some(o)) = (out.ok, response.as_object_mut()) {
+                    o.insert(
+                        "consigne".into(),
+                        "Dis à Jérémie cette raison exacte et le remède indiqué, sans en \
+                         supposer d'autre."
+                            .into(),
+                    );
+                }
                 let images_ok = !out.images.is_empty()
                     && match charger_vision(vision) {
                         Ok(()) => true,
@@ -691,6 +718,7 @@ impl Discussion {
                 match r {
                     Ok((suite, s2)) => {
                         ajouter(&mut answer, &suite);
+                        texte = suite;
                         stats = s2;
                         // Une trace courte suffit : le détail est encore dans le contexte.
                         acquis.push(trace(&out.resume.clone().into()));
@@ -1125,8 +1153,8 @@ fn run(
                                 cfg.memory.max_distance,
                             )?;
                             let mut prompt = format!(
-                                "[{}]\n{}",
-                                chrono::Local::now().format("%d/%m/%Y, %H:%M"),
+                                "(Pour toi, pas écrit par Jérémie : nous sommes le {}.)\n\n{}",
+                                chrono::Local::now().format("%d/%m/%Y, il est %H:%M"),
                                 souvenirs::with_context(&text, &found, &extracts)
                             );
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.

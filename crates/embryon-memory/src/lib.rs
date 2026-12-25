@@ -16,6 +16,6 @@ pub use sceau::{est_scelle, FichierOuvert, Sceau, EXTENSION_SCELLEE};
 
 pub use store::{
     AvisLigne, ChunkHit, ConversationInfo, DocumentInfo, JournalLine, Memory, MemoryItem,
-    MemoryKind, StoredMessage, DB_FILE,
+    MemoryKind, MessageTrouve, StoredMessage, DB_FILE,
 };
 pub use vault::{KdfParams, UnlockError, Vault, HEADER_FILE};

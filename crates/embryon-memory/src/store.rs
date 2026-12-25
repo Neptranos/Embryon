@@ -118,6 +118,78 @@ pub struct ConversationInfo {
     pub messages: i64,
 }
 
+/// Message retrouvé dans une ancienne conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageTrouve {
+    pub conversation: i64,
+    pub role: String,
+    /// Passage autour du premier mot trouvé.
+    pub extrait: String,
+    pub date: String,
+}
+
+/// Minuscules sans accents. Garde un caractère pour un caractère (sauf « œ » et « æ »).
+fn simplifier(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'á' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' => 'i',
+            'ô' | 'ö' | 'ó' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+/// Mots utiles d'une recherche : quatre lettres au moins (ou un chiffre, un sigle), sans
+/// la marque du pluriel.
+fn mots_cherches(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|m| {
+            m.chars().count() >= 4
+                || m.chars().any(|c| c.is_ascii_digit())
+                || (m.len() > 1 && m.chars().all(char::is_uppercase))
+        })
+        .map(|m| {
+            let m = simplifier(m);
+            match m.strip_suffix(['s', 'x']) {
+                Some(r) if r.chars().count() >= 4 => r.to_owned(),
+                _ => m,
+            }
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn extrait(contenu: &str, mots: &[String], max: usize) -> String {
+    let c: Vec<char> = contenu.chars().collect();
+    if c.len() <= max {
+        return contenu.trim().to_owned();
+    }
+    let simple = simplifier(contenu);
+    let premier = mots
+        .iter()
+        .filter_map(|m| simple.find(m.as_str()))
+        .min()
+        .map_or(0, |o| simple[..o].chars().count());
+    let debut = premier.saturating_sub(max / 4).min(c.len() - max);
+    let fin = (debut + max).min(c.len());
+    let texte: String = c[debut..fin].iter().collect();
+    format!(
+        "{}{}{}",
+        if debut > 0 { "…" } else { "" },
+        texte.trim(),
+        if fin < c.len() { "…" } else { "" }
+    )
+}
+
 /// La mémoire d'Embryon, ouverte.
 pub struct Memory {
     pub(crate) conn: Connection,
@@ -652,6 +724,56 @@ impl Memory {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Messages qui parlent de ces mots, dans toutes les conversations : ceux qui en
+    /// contiennent le plus d'abord, puis les plus récents. Sans accents ni casse, et un
+    /// début de mot suffit (« ampli » trouve « amplificateur »).
+    pub fn chercher_messages(&self, mots: &str, limite: usize) -> Result<Vec<MessageTrouve>> {
+        let voulus = mots_cherches(mots);
+        if voulus.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT conversation, role, contenu, date FROM messages ORDER BY id DESC")?;
+        let mut lignes = st.query([])?;
+        let mut v: Vec<(usize, MessageTrouve)> = Vec::new();
+        while let Some(l) = lignes.next()? {
+            let contenu: String = l.get(2)?;
+            let simple = simplifier(&contenu);
+            let n = voulus
+                .iter()
+                .filter(|m| {
+                    simple
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|x| x.starts_with(m.as_str()))
+                })
+                .count();
+            if n > 0 {
+                v.push((
+                    n,
+                    MessageTrouve {
+                        conversation: l.get(0)?,
+                        role: l.get(1)?,
+                        extrait: extrait(&contenu, &voulus, 400),
+                        date: l.get(3)?,
+                    },
+                ));
+            }
+        }
+        // Tri stable : à nombre de mots égal, le plus récent reste devant.
+        v.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let mut par_conversation = std::collections::HashMap::new();
+        Ok(v.into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| {
+                let n = par_conversation.entry(m.conversation).or_insert(0);
+                *n += 1;
+                *n <= 3
+            })
+            .take(limite)
+            .collect())
+    }
+
     /// Conversations sans souvenirs extraits (à relire pendant la nuit).
     pub fn conversations_to_review(&self) -> Result<Vec<i64>> {
         let mut stmt = self.conn.prepare(
@@ -1070,6 +1192,30 @@ fn f32_bytes(v: &[f32]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::vault::{KdfParams, Vault};
+
+    #[test]
+    fn retrouver_une_ancienne_discussion() {
+        let (_dir, vault) = setup();
+        let m = Memory::open(&vault).unwrap();
+        let a = m.new_conversation().unwrap();
+        m.add_message(a, "user", "Mon amplificateur à lampes ronfle.")
+            .unwrap();
+        let long = format!(
+            "{}Vérifie la masse de l'ampli.{}",
+            "é ".repeat(600),
+            " z".repeat(600)
+        );
+        m.add_message(a, "assistant", &long).unwrap();
+        let b = m.new_conversation().unwrap();
+        m.add_message(b, "user", "Il fait beau.").unwrap();
+        let v = m.chercher_messages("Amplis, lampes", 8).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].conversation, v[0].role.as_str()), (a, "user"));
+        assert!(v[1].extrait.contains("la masse de l'ampli"));
+        assert!(v[1].extrait.chars().count() <= 402);
+        assert!(m.chercher_messages("le de un", 8).unwrap().is_empty());
+        assert!(m.chercher_messages("tondeuse", 8).unwrap().is_empty());
+    }
 
     fn setup() -> (tempfile::TempDir, Vault) {
         let dir = tempfile::tempdir().unwrap();

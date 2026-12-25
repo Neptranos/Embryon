@@ -27,6 +27,25 @@ pub fn specs() -> Vec<ToolSpec> {
                 ),
             ],
         ),
+        ToolSpec::new(
+            "chercher_discussions",
+            "Cherche dans toutes tes anciennes discussions avec Jérémie, mot pour mot, avec la \
+             date et le numéro de chacune. Sers-t'en dès qu'il parle d'une chose déjà dite, ou \
+             que tu doutes d'un souvenir : en cas de contradiction, le plus récent l'emporte.",
+            vec![ToolParam::required(
+                "mots",
+                ParamType::String,
+                "Quelques mots importants, avec des synonymes",
+            )],
+        ),
+        ToolSpec::new(
+            "relire_discussion",
+            "Relit une ancienne discussion en entier, par parties.",
+            vec![
+                ToolParam::required("numero", ParamType::Integer, "Son numéro"),
+                ToolParam::optional("partie", ParamType::Integer, "1 par défaut"),
+            ],
+        ),
         ToolSpec::new("lister_taches", "Liste les tâches de fond en cours.", vec![]),
         ToolSpec::new(
             "annuler_tache",
@@ -46,6 +65,36 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
     ]
+}
+
+/// Longueur d'une partie de discussion relue (caractères).
+const PARTIE: usize = 6000;
+
+fn entier(call: &ToolCall, nom: &str) -> Option<i64> {
+    let v = call.args.get(nom)?;
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|x| x as i64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn qui(role: &str) -> &'static str {
+    if role == "user" {
+        "Jérémie"
+    } else {
+        "toi"
+    }
+}
+
+/// « 25/12/2026 à 19:55 », ou la date telle quelle si elle n'est pas lisible.
+fn jour(date: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(date).map_or_else(
+        |_| date.to_owned(),
+        |d| {
+            d.with_timezone(&chrono::Local)
+                .format("%d/%m/%Y à %H:%M")
+                .to_string()
+        },
+    )
 }
 
 fn taches(m: &Memory) -> Taches {
@@ -96,6 +145,50 @@ pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<
                     format!("tâche n° {id} enregistrée"),
                     json!({"statut": format!("tâche n° {id} enregistrée ({}) ; je m'en occupe quand tu ne me parles pas, fenêtre ouverte", f.decrire())}),
                 )
+            })
+        }
+        "chercher_discussions" => m
+            .chercher_messages(call.str("mots").unwrap_or_default(), 8)
+            .map(|v| {
+                let trouves: Vec<_> = v
+                    .iter()
+                    .map(|x| {
+                        json!({"discussion": x.conversation, "date": jour(&x.date), "qui": qui(&x.role), "texte": x.extrait})
+                    })
+                    .collect();
+                if trouves.is_empty() {
+                    ToolOutput::ok(
+                        "rien trouvé",
+                        json!({"trouves": [], "statut": "aucune discussion ne contient ces mots : essaie des synonymes, sinon dis que tu n'as rien trouvé"}),
+                    )
+                } else {
+                    ToolOutput::ok(
+                        format!("{} passage(s) retrouvé(s)", trouves.len()),
+                        json!({"trouves": trouves}),
+                    )
+                }
+            }),
+        "relire_discussion" => {
+            let n = entier(call, "numero").unwrap_or(0);
+            let partie = entier(call, "partie").unwrap_or(1).max(1) as usize;
+            m.messages(n).map(|v| {
+                if v.is_empty() {
+                    return ToolOutput::erreur(format!("pas de discussion n° {n}"));
+                }
+                let texte = v
+                    .iter()
+                    .map(|x| format!("[{}] {} : {}", jour(&x.created_at), qui(&x.role), x.content.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let c: Vec<char> = texte.chars().collect();
+                let parties = c.len().div_ceil(PARTIE);
+                match c.chunks(PARTIE).nth(partie - 1) {
+                    None => ToolOutput::erreur(format!("il n'y a que {parties} partie(s)")),
+                    Some(p) => ToolOutput::ok(
+                        format!("discussion n° {n} relue"),
+                        json!({"partie": partie, "parties": parties, "texte": p.iter().collect::<String>()}),
+                    ),
+                }
             })
         }
         "lister_taches" => Ok(ToolOutput::ok(
