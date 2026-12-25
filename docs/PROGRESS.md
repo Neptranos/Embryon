@@ -46,7 +46,7 @@ plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit 
 
 **Pause depuis le 17/12 à 14 h 45, reprise prévue mardi 22/12 à 10 h (demande de Jérémie).** Rien ne tourne sur le PC.
 À reprendre dans cet ordre :
-1. Contexte du cœur : pas encore choisi, le défaut reste 8K. Mesures avec la mémoire presque remplie (lus / écrits, t/s) :
+1. Contexte du cœur : **mesuré le 25/12, voir plus bas** ; le défaut reste 8K dans le code. Anciennes mesures avec la mémoire presque remplie (lus / écrits, t/s) :
    8K 440 / 38,5 ; 16K 319 / 24,8 puis 160 / 21,7 ; 32K 190 / 30,0. Avec 2 048 tokens lus, de 8K à 32K : 829-883 / 35
    partout. Avec 512 tokens en 8K : 4 294 / 43. Mesures bruitées : 0 à 0,5 Go de VRAM libre, et d'autres programmes
    en prenaient (dwm 2,4 Go, Brave 0,75 Go, ProtonVPN 0,37 Go). Piste non vérifiée : débordement de la VRAM.
@@ -55,6 +55,25 @@ plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit 
 3. Voix avec micro (`VOIX.cmd`, il faut Jérémie). Le test sans micro est réussi (17/12) : 0 % d'erreurs de mots,
    réveil, voix étrangère rejetée, écho et interruption (2,32 s). Échec de Qwen3-ASR sur `eveil.wav` : pas repris.
 4. Runner GPU (`RUNNER-GPU.cmd`, tâche planifiée).
+
+**Longueur de conversation du cœur : mesurée le 25/12** (6900 XT, Brave fermé, ProtonVPN ouvert, bureau ≈ 1,5-1,8 Go).
+`embryon bench --which core --ctx N --courbe 512,2048,…` ; la mesure de lecture d'avant était fausse (calcul Vulkan
+asynchrone non attendu : les 3 000-4 294 t/s sont à oublier).
+
+| Remplissage (tokens) | 512 | 2 048 | 4 096 | 8 000 | 12 000 | 16 000 | 24 000 | 32 000 |
+|---|---|---|---|---|---|---|---|---|
+| Lecture de la tranche (t/s) | 1 167 | 644 | 508 | 381 | 285 | 225 | 171 | 129 |
+| Écriture (t/s) | 74 | 66 | 66 | 60 | 58 | 55 | 50 | 45 |
+
+- Même vitesse en 8K, 16K et 32K à remplissage égal. 32K ne prend que ~370 Mo de plus que 8K (13 916 contre 13 548 Mo).
+- **Cœur + bge-m3 + lecteur d'images, tous sur la carte : plantage** (0xC0000409, exception C++ non rattrapable en Rust)
+  et pilote AMD tombé (25/12, 18 h 54). Ne pas relancer.
+- **Réglage qui tient, recommandé** : cœur entier sur la carte en 32K, lots de 256, bge-m3 (`n_gpu_layers = 0`) et lecteur
+  d'images (`use_gpu = false`) sur le processeur. Essai avec 28 324 tokens dans le contexte : 13 566 Mo pour Embryon,
+  15 165 Mo pour la carte ; image lue en ~7 s (120 tokens), recherche d'un souvenir 0,5 à 1 s, écriture 27 t/s.
+- Experts en RAM pour libérer la carte (32K) : 4 couches → −1,3 Go mais ~35 t/s ; 8 couches → −2,7 Go mais ~25 t/s. RAM libre
+  presque nulle (6-49 Mo) : à éviter avec 16 Go.
+- Non mesuré : avec Brave ouvert (le 17/12, il prenait ~0,75 Go).
 
 **Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
 grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (premier NaN observé) et
