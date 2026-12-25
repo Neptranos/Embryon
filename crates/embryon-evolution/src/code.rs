@@ -513,6 +513,25 @@ impl Exercice {
         self.langage.systeme()
     }
 
+    /// Exemple « apprendre à se corriger » : le dialogue (consigne, code faux, erreur…)
+    /// suivi du code corrigé, qui a passé les tests.
+    pub fn exemple_correction(&self, dialogue: &[Message], corrige: &str, date: &str) -> Exemple {
+        let mut messages = vec![Message::system(self.systeme())];
+        messages.extend(dialogue.iter().cloned());
+        messages.push(Message::assistant(format!(
+            "```{}\n{}\n```",
+            self.langage.bloc(),
+            extract_trim(corrige)
+        )));
+        Exemple {
+            domaine: self.langage.domaine().into(),
+            messages,
+            verification: Verification::Tests,
+            origine: format!("{}#correction", self.id),
+            date: date.into(),
+        }
+    }
+
     /// Exemple d'entraînement tiré d'une réponse qui a passé les tests.
     pub fn exemple(&self, reponse: &str, date: &str) -> Exemple {
         let code = extraire_code(reponse);
@@ -532,6 +551,10 @@ impl Exercice {
             date: date.into(),
         }
     }
+}
+
+fn extract_trim(reponse: &str) -> String {
+    extraire_code(reponse).trim_end().to_owned()
 }
 
 /// Nom de la fonction à tester dans un entête HumanEval (le dernier `def` de premier niveau).
