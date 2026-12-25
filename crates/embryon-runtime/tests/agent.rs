@@ -1,0 +1,188 @@
+//! L'agent entier avec un modèle minuscule (voir scripts/dev/modele-minuscule.py) : ce
+//! qu'il écrit n'a aucun sens, mais tout le reste est vrai (llama.cpp, coffre, contexte).
+
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use embryon_core::Config;
+use embryon_runtime::agent::{self, AgentHandle, Event, Request};
+
+const MDP: &str = "mot de passe d'essai";
+
+/// llama.cpp ne s'initialise qu'une fois par processus : un agent à la fois.
+static UN_SEUL: Mutex<()> = Mutex::new(());
+
+struct Essai {
+    agent: AgentHandle,
+    rx: Receiver<Event>,
+}
+
+fn config(dossier: &std::path::Path, coeur: &str) -> Config {
+    let donnees = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/donnees");
+    let mut cfg = Config {
+        home: dossier.to_path_buf(),
+        models_dir: donnees,
+        ..Config::default()
+    };
+    cfg.core.file = coeur.into();
+    cfg.core.mmproj = None;
+    cfg.core.n_ctx = 8192;
+    cfg.core.n_gpu_layers = 0;
+    cfg.reflex.file = "bref.gguf".into();
+    cfg.reflex.mmproj = None;
+    cfg.reflex.n_ctx = 8192;
+    cfg.reflex.n_gpu_layers = 0;
+    cfg.evolution.active = false;
+    cfg
+}
+
+impl Essai {
+    fn ouvrir(cfg: Config, nouveau: bool) -> Self {
+        let (tx, rx) = channel();
+        let agent = agent::spawn(cfg, false, move |e| {
+            let _ = tx.send(e);
+        });
+        let password = MDP.to_owned();
+        agent.send(if nouveau {
+            Request::Create { password }
+        } else {
+            Request::Unlock { password }
+        });
+        let e = Self { agent, rx };
+        e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        e
+    }
+
+    fn suivant(&self) -> Event {
+        self.rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("l'agent ne répond plus")
+    }
+
+    fn jusqu_a(&self, voulu: impl Fn(&Event) -> bool) -> Vec<Event> {
+        let mut v = Vec::new();
+        loop {
+            let e = self.suivant();
+            assert!(!matches!(e, Event::Error { .. }), "{e:?}");
+            let fin = voulu(&e);
+            v.push(e);
+            if fin {
+                return v;
+            }
+        }
+    }
+
+    fn envoyer(&self, id: u64, text: &str) {
+        self.agent.send(Request::Send {
+            text: text.into(),
+            image: None,
+            id,
+            contexte: Some("[indice secret]".into()),
+        });
+    }
+
+    /// Attend la réponse au message `id` et rend (texte, contexte occupé, interrompue).
+    fn reponse(&self, voulu: u64) -> (String, usize, bool) {
+        let v = self.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(v
+            .iter()
+            .any(|e| matches!(e, Event::Debut { id } if *id == voulu)));
+        match v.into_iter().last() {
+            Some(Event::Answer {
+                text,
+                ctx_used,
+                id,
+                interrompue,
+                ..
+            }) => {
+                assert_eq!(id, voulu);
+                (text, ctx_used, interrompue)
+            }
+            e => panic!("pas de réponse : {e:?}"),
+        }
+    }
+
+    fn fermer(self) {
+        self.agent.send(Request::Quit);
+        self.jusqu_a(|e| matches!(e, Event::Closed { .. }));
+    }
+}
+
+fn dossier(nom: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("embryon-agent-{nom}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("longue");
+    let cfg = config(&d, "bref.gguf");
+    let e = Essai::ouvrir(cfg.clone(), true);
+    for i in 1..=40 {
+        // Un message sur dix est bien plus long que le contexte entier.
+        let texte = if i % 10 == 0 {
+            "un tres long message ".repeat(600)
+        } else {
+            format!("Question numero {i}, avec du texte. {}", "encore un peu ".repeat(20))
+        };
+        e.envoyer(i, &texte);
+        let (_, occupe, interrompue) = e.reponse(i);
+        assert!(occupe <= 8192 && !interrompue);
+    }
+    e.fermer();
+
+    // Les notes jointes (humeur…) ne sont gardées nulle part.
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    let messages = m.messages_depuis(0).unwrap();
+    assert_eq!(messages.len(), 80);
+    assert!(messages.iter().all(|m| !m.3.contains("indice secret")));
+    // Et la conversation a été relue à la fermeture.
+    assert!(m.conversations_to_review().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn stop_arrete_la_reponse_et_la_suivante_repart() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("stop");
+    let cfg = config(&d, "bavard.gguf");
+    let e = Essai::ouvrir(cfg, true);
+    e.envoyer(1, "Parle longtemps.");
+    e.envoyer(2, "Et encore.");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. }));
+    match v.last() {
+        Some(Event::Answer {
+            text, interrompue, ..
+        }) => assert!(*interrompue && text.chars().count() < 6000),
+        _ => unreachable!(),
+    }
+    // Le message déjà en file est annulé aussi, sans réponse.
+    let (texte, _, interrompue) = e.reponse(2);
+    assert!(interrompue && texte.is_empty());
+    // Le suivant est lu normalement, jusqu'à la limite de place.
+    e.envoyer(3, "Reprends.");
+    let (texte, occupe, interrompue) = e.reponse(3);
+    assert!(!interrompue && !texte.is_empty() && occupe < 8192);
+    e.agent.send(Request::Reset);
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn coeur_illisible_le_petit_modele_repond() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("secours");
+    let e = Essai::ouvrir(config(&d, "absent.gguf"), true);
+    e.envoyer(7, "Tu es la ?");
+    assert!(!e.reponse(7).0.is_empty());
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
