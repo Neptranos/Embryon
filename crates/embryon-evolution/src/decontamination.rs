@@ -7,8 +7,9 @@
 //! normalisé.
 //!
 //! Examen : les exercices de [`Partie::Examen`] chargés par Embryon (HumanEval, MBPP 11-510,
-//! leurs traductions MultiPL-E) et tout fichier `.jsonl` du dossier `exercices/examen/`,
-//! tenu par le fil des tests : chaque texte qu'il contient compte.
+//! leurs traductions MultiPL-E) et tout fichier du dossier `exercices/examen/` (copié
+//! depuis `data/examen/` par `examen.ps1`, tenu par le fil des tests) : `.jsonl`,
+//! `.jsonl.gz`, `.json` (chaque chaîne, à toute profondeur) et `.csv` (chaque ligne).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -100,8 +101,28 @@ pub fn appliquer(exercices: &mut [Exercice], dossier_examen: &Path) -> Result<us
     if dossier_examen.is_dir() {
         for f in std::fs::read_dir(dossier_examen)? {
             let f = f?.path();
-            if f.extension().is_some_and(|x| x == "jsonl") {
+            let nom = f
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if nom.ends_with(".jsonl") {
                 index.ajouter_jsonl(&std::fs::read_to_string(&f)?);
+            } else if nom.ends_with(".jsonl.gz") {
+                let mut t = String::new();
+                std::io::Read::read_to_string(
+                    &mut flate2::read::GzDecoder::new(std::fs::File::open(&f)?),
+                    &mut t,
+                )?;
+                index.ajouter_jsonl(&t);
+            } else if nom.ends_with(".json") {
+                if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&f)?) {
+                    index.ajouter_valeur(&v);
+                }
+            } else if nom.ends_with(".csv") {
+                // Chaque ligne (question, réponses) compte comme un texte.
+                for l in std::fs::read_to_string(&f)?.lines() {
+                    index.ajouter(l);
+                }
             }
         }
     }
@@ -141,6 +162,36 @@ mod tests {
         // 12 mots seulement : pas assez.
         assert!(!i.contamine("to find the shared elements from the given two lists returning them"));
         assert!(!i.contamine("Print the sum of two integers read from standard input."));
+    }
+
+    #[test]
+    fn dossier_d_examen() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("embryon-examen-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let phrase = "Implement a bank account class that supports deposits withdrawals and monthly interest computed daily";
+        let mut gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(d.join("classeval.jsonl.gz")).unwrap(),
+            flate2::Compression::default(),
+        );
+        writeln!(gz, "{}", serde_json::json!({ "enonce": phrase })).unwrap();
+        gz.finish().unwrap();
+        std::fs::write(d.join("gpqa_diamond.csv"), "Question,Answer\nWhat is the half life of a muon at rest measured in microseconds roughly speaking please,2.2\n").unwrap();
+        std::fs::write(d.join("neufs-1.json"), serde_json::json!([{ "question": "Sort these seventeen words alphabetically and return them joined by commas without spaces" }]).to_string()).unwrap();
+        let ex = |enonce: &str| {
+            let mut e = crate::code::charger_mbpp(r#"{"text": "x", "code": "", "task_id": 700, "test_setup_code": "", "test_list": ["assert True"], "challenge_test_list": []}"#).unwrap().remove(0);
+            e.enonce = enonce.into();
+            e
+        };
+        let mut v = vec![
+            ex(phrase),
+            ex("What is the half life of a muon at rest measured in microseconds roughly speaking please?"),
+            ex("Sort these seventeen words alphabetically and return them joined by commas without spaces."),
+            ex("Print the sum of two integers."),
+        ];
+        assert_eq!(appliquer(&mut v, &d).unwrap(), 3);
+        assert_eq!(v[3].partie, Partie::Entrainement);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
