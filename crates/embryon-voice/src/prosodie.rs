@@ -54,7 +54,7 @@ fn hauteur(trame: &[f32], frequence: f32) -> Option<f32> {
             meilleur = (d, c);
         }
     }
-    (meilleur.1 > 0.45 && meilleur.0 > 0).then(|| frequence / meilleur.0 as f32)
+    (meilleur.1 > 0.45 && meilleur.0 > 0).then_some(frequence / meilleur.0.max(1) as f32)
 }
 
 /// Mesure une phrase (mono, `frequence` Hz) et son texte transcrit.
