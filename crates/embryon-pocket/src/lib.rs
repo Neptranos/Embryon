@@ -77,7 +77,12 @@ fn load_typed<Q: model::CpuBackend>(
 impl Pocket {
     /// Charge le modèle. `int8` : poids compressés, environ deux fois plus rapide.
     /// `threads` : fils de calcul (4 est le plus rapide d'après Kyutai).
-    pub fn load(files: &PocketFiles, int8: bool, threads: usize, temperature: Option<f32>) -> Result<Self> {
+    pub fn load(
+        files: &PocketFiles,
+        int8: bool,
+        threads: usize,
+        temperature: Option<f32>,
+    ) -> Result<Self> {
         xn::set_num_threads(threads.max(1));
         let options = LoadOptions {
             temperature,
@@ -94,7 +99,10 @@ impl Pocket {
             Engine::F32(m, _) => m.sample_rate(),
             Engine::Int8(m, _) => m.sample_rate(),
         } as u32;
-        Ok(Self { engine, sample_rate })
+        Ok(Self {
+            engine,
+            sample_rate,
+        })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -111,7 +119,9 @@ impl Pocket {
     ) -> Result<()> {
         match &self.engine {
             Engine::F32(m, v) => m.generate_audio_stream(v, text, MAX_TOKENS, None, stop, on_chunk),
-            Engine::Int8(m, v) => m.generate_audio_stream(v, text, MAX_TOKENS, None, stop, on_chunk),
+            Engine::Int8(m, v) => {
+                m.generate_audio_stream(v, text, MAX_TOKENS, None, stop, on_chunk)
+            }
         }
     }
 

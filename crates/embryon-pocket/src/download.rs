@@ -10,7 +10,9 @@ pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
         || file_path.starts_with("http://")
         || file_path.starts_with("https://")
     {
-        bail!("fichier distant non téléchargé ({file_path}) : Embryon n'utilise que des fichiers locaux")
+        bail!(
+            "fichier distant non téléchargé ({file_path}) : Embryon n'utilise que des fichiers locaux"
+        )
     }
     Ok(PathBuf::from(file_path))
 }
