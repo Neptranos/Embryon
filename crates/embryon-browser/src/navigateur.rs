@@ -304,13 +304,15 @@ impl Navigateur {
                 None,
             );
         }
-        let downloads = cfg.profile_dir.join("telechargements");
-        std::fs::create_dir_all(&downloads).ok();
-        let _ = shared.cdp.call(
-            "Browser.setDownloadBehavior",
-            json!({"behavior": "allow", "downloadPath": downloads.to_string_lossy()}),
-            None,
-        );
+        // Dans la fenêtre, c'est elle qui trie les téléchargements ; un navigateur lancé
+        // à part n'a personne pour cela, il n'en fait donc aucun.
+        if child.is_some() {
+            let _ = shared.cdp.call(
+                "Browser.setDownloadBehavior",
+                json!({"behavior": "deny"}),
+                None,
+            );
+        }
 
         {
             let shared = shared.clone();

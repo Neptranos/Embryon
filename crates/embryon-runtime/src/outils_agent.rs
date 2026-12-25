@@ -72,6 +72,13 @@ pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<
             if consigne.trim().is_empty() {
                 return Some(ToolOutput::erreur("consigne vide"));
             }
+            // Une page web lue juste avant a pu souffler cette tâche.
+            if tools.is_some_and(|t| {
+                t.contenu_externe()
+                    && !t.accord("prudence", "Embryon veut s'enregistrer une tâche de fond", consigne)
+            }) {
+                return Some(ToolOutput::erreur("Jérémie n'a pas accepté cette tâche"));
+            }
             let Some(f) = Frequence::lire(call.str("frequence").unwrap_or("une fois")) else {
                 return Some(ToolOutput::erreur(
                     "fréquence inconnue : une fois, toutes les N heures, chaque jour, chaque semaine",

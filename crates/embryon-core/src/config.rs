@@ -238,6 +238,16 @@ impl Default for PerceptionConfig {
     }
 }
 
+/// Fenêtre de discussion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FenetreConfig {
+    /// Verrouiller après ce nombre de minutes sans Jérémie (0 : jamais).
+    pub verrou_min: u64,
+    /// Fermer la fenêtre la range près de l'horloge au lieu de quitter.
+    pub rester_active: bool,
+}
+
 /// Avatar (phase 6) : la lumière qui flotte sur le bureau.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -365,6 +375,8 @@ pub struct Config {
     pub perception: PerceptionConfig,
     /// Avatar (phase 6).
     pub avatar: AvatarConfig,
+    /// Fenêtre de discussion.
+    pub fenetre: FenetreConfig,
 }
 
 impl Default for Config {
@@ -399,6 +411,7 @@ impl Default for Config {
             },
             perception: PerceptionConfig::default(),
             avatar: AvatarConfig::default(),
+            fenetre: FenetreConfig::default(),
             home,
         }
     }

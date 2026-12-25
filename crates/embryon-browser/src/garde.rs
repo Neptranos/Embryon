@@ -116,9 +116,88 @@ const CONNEXION: &[&str] = &[
     "register",
 ];
 
+/// Actions qui publient, effacent ou engagent, même sans formulaire.
+const EFFETS: &[&str] = &[
+    "supprimer",
+    "effacer",
+    "publier",
+    "envoyer",
+    "poster",
+    "confirmer",
+    "transférer",
+    "virement",
+    "résilier",
+    "désactiver",
+    "réserver",
+    "signer",
+    "voter",
+    "répondre",
+    "autoriser",
+    "installer",
+    "delete",
+    "remove",
+    "publish",
+    "send",
+    "submit",
+    "post ",
+    "confirm",
+    "transfer",
+    "unsubscribe",
+    "deactivate",
+    "book now",
+    "authorize",
+    "allow access",
+    "install",
+];
+
+/// Fichiers qu'Embryon peut télécharger sans demander : ils ne lancent rien.
+const SANS_DANGER: &[&str] = &[
+    "txt", "md", "csv", "json", "xml", "pdf", "epub", "png", "jpg", "jpeg", "gif", "webp", "avif",
+    "bmp", "mp3", "ogg", "opus", "flac", "wav", "m4a", "mp4", "webm", "mkv", "srt", "vtt", "toml",
+    "yaml", "yml", "jsonl", "parquet", "gguf", "safetensors",
+];
+
+/// Un fichier à télécharger demande-t-il l'accord de Jérémie ? Tout ce qui n'est pas connu
+/// comme inoffensif : programmes, archives, images disque, raccourcis, macros, inconnus.
+pub fn telechargement_a_valider(nom: &str) -> bool {
+    let nom = nom.trim_end_matches(['.', ' ']).to_lowercase();
+    match nom.rsplit_once('.') {
+        Some((_, ext)) => !SANS_DANGER.contains(&ext),
+        None => true,
+    }
+}
+
+/// Le contenu d'un fichier annoncé comme inoffensif est-il en fait un programme, un
+/// raccourci, une archive ou une image disque ? Rend ce que c'est.
+pub fn deguise(nom: &str, debut: &[u8]) -> Option<&'static str> {
+    let ext = nom
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
+        .unwrap_or_default();
+    let vrai = if debut.starts_with(b"MZ") {
+        "un programme Windows"
+    } else if debut.starts_with(b"\x7fELF") {
+        "un programme Linux"
+    } else if debut.starts_with(&[0x4c, 0, 0, 0, 1, 0x14, 2, 0]) {
+        "un raccourci Windows"
+    } else if debut.starts_with(b"PK\x03\x04") && ext != "epub" {
+        "une archive"
+    } else if debut.starts_with(b"Rar!") || debut.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        "une archive"
+    } else if debut.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        "un installateur ou un ancien document Office"
+    } else if debut.starts_with(b"#!") {
+        "un script"
+    } else {
+        return None;
+    };
+    (!telechargement_a_valider(nom)).then_some(vrai)
+}
+
 const EXECUTABLES: &[&str] = &[
     ".exe", ".msi", ".msix", ".bat", ".cmd", ".ps1", ".scr", ".dll", ".jar", ".apk", ".vbs",
-    ".appx",
+    ".appx", ".lnk", ".url", ".hta",
+    ".jse", ".wsf", ".reg", ".cab", ".docm", ".xlsm",
 ];
 
 fn has_any(text: &str, words: &[&str]) -> bool {
@@ -227,6 +306,11 @@ impl Garde {
         }
         if e.form_password || has_any(&e.label, CONNEXION) {
             return Verdict::AValider("connexion", format!("cliquer sur « {} »", e.label));
+        }
+        // Un lien mène à une page : il ne publie ni n'efface rien par lui-même.
+        let lien = e.tag == "a" && e.href.starts_with("http");
+        if !lien && has_any(&e.label, EFFETS) && !e.form_search {
+            return Verdict::AValider("formulaire", format!("cliquer sur « {} »", e.label));
         }
         if e.submits() {
             return Verdict::AValider(
@@ -365,5 +449,40 @@ mod tests {
             g.requete("POST", "https://a.fr/login"),
             Verdict::AValider("formulaire", _)
         ));
+    }
+
+    #[test]
+    fn boutons_a_effet_et_telechargements() {
+        let g = Garde::default();
+        let bouton = |label: &str| Element {
+            tag: "div".into(),
+            role: "button".into(),
+            label: label.into(),
+            ..Default::default()
+        };
+        for l in ["Supprimer mon compte", "Publier", "Send message", "Confirmer"] {
+            assert!(matches!(g.clic(&bouton(l)), Verdict::AValider(..)), "{l}");
+        }
+        for l in ["Afficher plus", "Tout accepter", "Menu", "Next"] {
+            assert_eq!(g.clic(&bouton(l)), Verdict::Libre, "{l}");
+        }
+        let lien = Element {
+            tag: "a".into(),
+            href: "https://exemple.fr/aide".into(),
+            label: "Supprimer un fichier sous Linux".into(),
+            ..Default::default()
+        };
+        assert_eq!(g.clic(&lien), Verdict::Libre);
+
+        for f in ["a.zip", "a.iso", "a.pdf.lnk", "setup.EXE", "sansnom", "a.exe. ", "a.docm"] {
+            assert!(telechargement_a_valider(f), "{f}");
+        }
+        for f in ["notice.pdf", "Photo.JPG", "donnees.csv"] {
+            assert!(!telechargement_a_valider(f), "{f}");
+        }
+        assert_eq!(deguise("a.pdf", b"MZ\x90"), Some("un programme Windows"));
+        assert_eq!(deguise("a.pdf", b"%PDF-1.7"), None);
+        assert_eq!(deguise("a.epub", b"PK\x03\x04"), None);
+        assert_eq!(deguise("a.png", b"PK\x03\x04"), Some("une archive"));
     }
 }

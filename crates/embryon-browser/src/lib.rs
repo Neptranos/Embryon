@@ -16,7 +16,7 @@ pub mod garde;
 mod navigateur;
 pub mod shields;
 
-pub use garde::{Element, Garde, Verdict};
+pub use garde::{deguise, telechargement_a_valider, Element, Garde, Verdict};
 pub use navigateur::{
     normalize_url, url_encode, BrowserEvent, JournalEntry, Navigateur, PageLue, DELAI_VALIDATION,
 };

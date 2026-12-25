@@ -81,6 +81,25 @@ const REGLAGES: &[(&str, &str, &str, Forme)] = &[
         Forme::Entier { min: 0, max: 23 },
     ),
     (
+        "fenetre.verrou_min",
+        "Se verrouiller après une absence",
+        "Le mot de passe est redemandé. Le travail de la nuit continue.",
+        Forme::Choix {
+            choix: &[
+                (0, "jamais"),
+                (5, "5 minutes"),
+                (15, "15 minutes"),
+                (60, "1 heure"),
+            ],
+        },
+    ),
+    (
+        "fenetre.rester_active",
+        "Rester active quand je ferme la fenêtre",
+        "Elle se range près de l'horloge et garde sa place sur la carte graphique. « Quitter » est dans son menu.",
+        Forme::Oui,
+    ),
+    (
         "avatar.actif",
         "Montrer la lumière sur le bureau à l'ouverture",
         "",

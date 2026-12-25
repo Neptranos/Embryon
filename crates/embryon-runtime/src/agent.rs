@@ -557,6 +557,9 @@ impl Discussion {
                 text: piece.to_owned(),
             })
         };
+        if let Some(t) = tools.as_mut() {
+            t.debut_reponse();
+        }
         let mut answer = String::new();
         let mut etapes = 0;
         let mut reprises = 0;

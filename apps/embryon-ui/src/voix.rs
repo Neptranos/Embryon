@@ -13,7 +13,7 @@ use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
 use embryon_voice::{VoiceConfig, VoiceEvent, VoicePrint, VoiceSession};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::vision::VisionDirecte;
 
@@ -281,6 +281,16 @@ impl Voix {
                 return;
             }
             VoiceEvent::Request(texte) => {
+                // Verrouillée, elle n'écoute que la voix de Jérémie, si elle la connaît.
+                if let Some(v) = self.app.try_state::<Arc<crate::verrou::Verrou>>() {
+                    let connue = matches!(self.etat.lock().unwrap().empreinte, Some(Some(_)));
+                    if v.est_ferme() && !connue {
+                        return;
+                    }
+                    if connue {
+                        v.activite();
+                    }
+                }
                 let Some(agent) = self.agent() else { return };
                 let id = {
                     let mut e = self.etat.lock().unwrap();

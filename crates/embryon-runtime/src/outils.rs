@@ -60,6 +60,13 @@ pub trait ToolBox: Send {
     }
     /// Exécute un appel (peut attendre une validation de Jérémie).
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
+    /// Un nouveau message de Jérémie commence.
+    fn debut_reponse(&mut self) {}
+    /// Cette réponse a-t-elle lu un contenu venu de l'extérieur (page web…), où des
+    /// consignes piégées peuvent se cacher ?
+    fn contenu_externe(&self) -> bool {
+        false
+    }
     /// Travaux qui ont besoin de toute la carte graphique (création d'image, de
     /// vidéo), demandés pendant la réponse. L'agent les lance après sa réponse,
     /// modèle déchargé, puis recharge le modèle et reprend la conversation telle quelle.

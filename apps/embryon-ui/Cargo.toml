@@ -19,13 +19,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # « unstable » : onglet du navigateur dans la fenêtre (webview enfant).
-tauri = { version = "2", features = ["unstable"] }
+tauri = { version = "2", features = ["unstable", "tray-icon"] }
+# Relancer Embryon montre la fenêtre déjà ouverte au lieu d'en ouvrir une seconde.
+tauri-plugin-single-instance = "2.4"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
+embryon-memory.workspace = true
 embryon-runtime.workspace = true
 embryon-browser.workspace = true
 embryon-perception.workspace = true

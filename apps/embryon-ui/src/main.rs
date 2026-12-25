@@ -17,7 +17,9 @@ mod humeur;
 mod medias;
 mod outils;
 mod pannes;
+mod presence;
 mod sons;
+mod verrou;
 mod vision;
 mod voix;
 
@@ -30,6 +32,7 @@ use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use hello::Porte;
 use outils::{NavHolder, Outils, Place};
 use tauri::{Emitter, Listener, Manager, WindowEvent};
+use verrou::Verrou;
 use vision::VisionDirecte;
 use voix::Voix;
 
@@ -98,6 +101,14 @@ fn agent_stop(
     agent.send(Request::Stop);
     voix.se_taire();
     approbations.tout_refuser();
+}
+
+/// Commence la fermeture : la page l'annonce, l'agent relit d'abord la conversation.
+fn fermeture(app: &tauri::AppHandle) {
+    let _ = app.emit_to("main", "embryon-fermeture", ());
+    app.state::<Arc<Approbations>>().tout_refuser();
+    app.state::<Arc<Voix>>().arreter();
+    app.state::<AgentHandle>().send(Request::Quit);
 }
 
 /// Ferme l'application (appelé par la page une fois la conversation relue).
@@ -360,7 +371,39 @@ fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
 
 fn main() {
     let use_reflex = std::env::args().any(|a| a == "--reflex");
+    let commandes: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+        agent_send,
+        agent_stop,
+        reglages_lire,
+        reglages_changer,
+        quitter,
+        capteurs_etat,
+        capteur_basculer,
+        capturer,
+        accessoires,
+        validation_repondre,
+        vision_directe,
+        joindre_video,
+        navigateur_ouvrir,
+        navigateur_aller,
+        navigateur_retour,
+        navigateur_placer,
+        navigateur_fermer,
+        avatar::avatar_saisir,
+        avatar::avatar_lacher,
+        avatar::avatar_clic,
+        avatar::avatar_afficher,
+        avatar::avatar_visible,
+        verrou::verrou_activite,
+        verrou::verrou_fermer,
+        verrou::verrou_etat,
+        verrou::verrou_ouvrir,
+    ]);
     tauri::Builder::default()
+        // À garder en premier : une seconde Embryon s'arrête avant de toucher au coffre.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            presence::montrer(app)
+        }))
         .setup(move |app| {
             let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
             pannes::demarrer(&cfg.home);
@@ -414,6 +457,7 @@ fn main() {
                 let h = handle.clone();
                 approbations.set_notifier(move |d| {
                     let _ = h.emit("validation", d);
+                    presence::attirer(&h, true);
                 });
                 let h = handle.clone();
                 approbations.set_on_close(move |d| {
@@ -434,6 +478,7 @@ fn main() {
                 pieces: pieces.clone(),
                 travaux: Vec::new(),
                 voix_cfg: cfg_voix.clone(),
+                provenance: Default::default(),
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
@@ -452,11 +497,22 @@ fn main() {
                     porte.set_hwnd(h.0 as isize);
                 }
             }
+            let verrou = Verrou::new(
+                cfg.vault_dir(),
+                cfg.fenetre.verrou_min,
+                handle.clone(),
+            );
+            app.manage(verrou.clone());
             let emit_handle = handle.clone();
             let voix_agent = voix.clone();
             let humeur_agent = humeur.clone();
             let avatar_agent = avatar.clone();
             let livrer: hello::Livrer = Arc::new(move |event: Event| {
+                match &event {
+                    Event::Ready { .. } => verrou.coffre_ouvert(),
+                    Event::Answer { .. } => presence::attirer(&emit_handle, false),
+                    _ => {}
+                }
                 if avatar_agent.evenement_agent(&event)
                     && humeur_agent.evenement_agent(&event)
                     && voix_agent.evenement_agent(&event)
@@ -502,6 +558,9 @@ fn main() {
                 &cfg,
             )));
             app.manage(cfg);
+            if let Err(e) = presence::icone(&handle) {
+                tracing::warn!("icône près de l'horloge impossible : {e}");
+            }
             surveiller_accessoires(handle, capteurs);
             Ok(())
         })
@@ -514,36 +573,30 @@ fn main() {
                     window.state::<Arc<avatar::Avatar>>().afficher(false);
                     return;
                 }
-                let _ = window.emit("embryon-fermeture", ());
-                window.state::<Arc<Approbations>>().tout_refuser();
-                window.state::<Arc<Voix>>().arreter();
-                window.state::<AgentHandle>().send(Request::Quit);
+                let app = window.app_handle();
+                if app.state::<Config>().fenetre.rester_active
+                    && app.tray_by_id("embryon").is_some()
+                {
+                    let _ = window.hide();
+                    return;
+                }
+                fermeture(app);
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            agent_send,
-            agent_stop,
-            reglages_lire,
-            reglages_changer,
-            quitter,
-            capteurs_etat,
-            capteur_basculer,
-            capturer,
-            accessoires,
-            validation_repondre,
-            vision_directe,
-            joindre_video,
-            navigateur_ouvrir,
-            navigateur_aller,
-            navigateur_retour,
-            navigateur_placer,
-            navigateur_fermer,
-            avatar::avatar_saisir,
-            avatar::avatar_lacher,
-            avatar::avatar_clic,
-            avatar::avatar_afficher,
-            avatar::avatar_visible,
-        ])
+        .invoke_handler(move |invoke| {
+            let message = &invoke.message;
+            let commande = message.command().to_owned();
+            let permis = message
+                .webview()
+                .try_state::<Arc<Verrou>>()
+                .is_none_or(|v| v.permet(&commande));
+            if permis {
+                commandes(invoke)
+            } else {
+                invoke.resolver.reject("Embryon est verrouillée");
+                true
+            }
+        })
         .run(tauri::generate_context!())
         .expect("erreur au lancement de la fenêtre Embryon");
 }

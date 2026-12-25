@@ -18,7 +18,11 @@ let imageJointe = null;      // { octets: base64, url: string }
 let pret = false;
 let outilEnCours = null;     // ligne « outil » en cours dans le fil
 
+let verrouillee = false;     // absence : l'écran du mot de passe couvre tout
+let ecranDessous = null;     // écran à remettre au déverrouillage
+
 function montrer(id) {
+  if (verrouillee) { ecranDessous = id; return; }
   document.querySelectorAll(".ecran").forEach((e) => e.classList.toggle("actif", e.id === id));
 }
 
@@ -30,7 +34,11 @@ function preparerVerrou() {
   $("lien-secours").hidden = !coffreExiste;
   $("lien-secours").textContent = modeSecours ? "J'ai mon mot de passe" : "Mot de passe oublié ?";
   $("mdp").placeholder = modeSecours ? "Nouveau mot de passe" : "Mot de passe";
-  if (!coffreExiste) {
+  if (verrouillee) {
+    $("lien-secours").hidden = true;
+    $("verrou-texte").textContent = "Embryon s'est verrouillée. Elle continue son travail de fond.";
+    $("btn-verrou").textContent = "Rouvrir";
+  } else if (!coffreExiste) {
     $("verrou-texte").textContent = "Premier lancement : choisis le mot de passe qui protégera la mémoire d'Embryon (8 caractères minimum).";
     $("btn-verrou").textContent = "Créer le coffre";
   } else if (modeSecours) {
@@ -53,6 +61,7 @@ $("lien-secours").addEventListener("click", (e) => {
 $("form-verrou").addEventListener("submit", (e) => {
   e.preventDefault();
   const mdp = $("mdp").value;
+  if (verrouillee) return void rouvrir(mdp);
   $("verrou-erreur").textContent = "";
   if ((!coffreExiste || modeSecours) && mdp !== $("mdp2").value) {
     $("verrou-erreur").textContent = "Les deux mots de passe diffèrent.";
@@ -70,6 +79,51 @@ $("form-verrou").addEventListener("submit", (e) => {
 });
 
 $("btn-secours-ok").addEventListener("click", () => montrer("ecran-chargement"));
+
+// Verrou d'absence : la page se couvre, et l'agent refuse toute demande d'ici là.
+function verrouiller() {
+  if (verrouillee) return;
+  const dessous = document.querySelector(".ecran.actif")?.id;
+  $("btn-verrou").disabled = false;
+  $("verrou-erreur").textContent = "";
+  $("mdp").value = "";
+  montrer("ecran-verrou");
+  verrouillee = true;
+  ecranDessous = dessous;
+  preparerVerrou();
+  invoke("verrou_etat").then((e) => { if (e?.[1]) rouvrir(null); }).catch(() => {});
+}
+async function rouvrir(mdp) {
+  $("btn-verrou").disabled = true;
+  $("verrou-erreur").textContent = "";
+  try {
+    if (!await invoke("verrou_ouvrir", { mdp })) {
+      $("verrou-erreur").textContent = mdp === null ? "Empreinte non reconnue : entre ton mot de passe." : "Mot de passe incorrect.";
+    }
+  } catch (x) {
+    $("verrou-erreur").textContent = String(x);
+  }
+  $("btn-verrou").disabled = false;
+  $("mdp").value = "";
+  if (verrouillee) $("mdp").focus();
+}
+listen("verrou", ({ payload: ferme }) => {
+  if (ferme) return verrouiller();
+  if (!verrouillee) return;
+  verrouillee = false;
+  montrer(ecranDessous || "ecran-chat");
+  if (pret) $("message").focus();
+});
+$("btn-verrouiller").addEventListener("click", () => invoke("verrou_fermer"));
+// Signe de présence, au plus un toutes les 10 secondes.
+let derniereActivite = 0;
+for (const e of ["pointerdown", "pointermove", "keydown", "wheel"]) {
+  document.addEventListener(e, () => {
+    if (verrouillee || Date.now() - derniereActivite < 10000) return;
+    derniereActivite = Date.now();
+    invoke("verrou_activite").catch(() => {});
+  }, { passive: true, capture: true });
+}
 
 // ---------------------------------------------------------------- discussion
 function bulle(classe, texte) {
@@ -400,6 +454,8 @@ listen("embryon", ({ payload: ev }) => {
       preparerVerrou();
       break;
     case "unlocked":
+      coffreExiste = true;
+      modeSecours = false;
       if (ev.recovery_code) {
         $("code-affiche").textContent = ev.recovery_code;
         montrer("ecran-secours");
@@ -494,7 +550,7 @@ listen("embryon", ({ payload: ev }) => {
       bulle("info", ev.message);
       break;
     case "error":
-      if ($("ecran-verrou").classList.contains("actif")) {
+      if (!verrouillee && $("ecran-verrou").classList.contains("actif")) {
         $("verrou-erreur").textContent = ev.message;
         $("btn-verrou").disabled = false;
         preparerVerrou();

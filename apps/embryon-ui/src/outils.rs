@@ -160,9 +160,10 @@ impl NavHolder {
             WebviewUrl::External("about:blank".parse().expect("about:blank")),
         )
         .data_directory(data.clone())
-        // Les arguments par défaut de wry, plus le port DevTools (pilotage par Embryon).
+        // Les arguments par défaut de wry, plus le port DevTools (pilotage par Embryon),
+        // mais SmartScreen reste allumé : cet onglet visite n'importe quel site.
         .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+            "--disable-features=msWebOOUI,msPdfOOUI \
              --remote-debugging-port=0",
         )
         // Pas de nouvelle fenêtre : l'adresse s'ouvre dans l'onglet d'Embryon.
@@ -173,7 +174,8 @@ impl NavHolder {
                 }
             }
             tauri::webview::NewWindowResponse::Deny
-        });
+        })
+        .on_download(self.telechargements());
         let place = *self.place.lock().expect("place");
         let w = window.add_child(
             builder,
@@ -190,6 +192,84 @@ impl NavHolder {
                 anyhow::bail!("l'onglet du navigateur n'a pas ouvert son port DevTools en 30 s");
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Téléchargements de l'onglet : dans le dossier d'Embryon ; ce qui peut lancer
+    /// quelque chose attend l'accord de Jérémie ; un programme déguisé est effacé.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn telechargements(
+        &self,
+    ) -> impl Fn(tauri::Webview, tauri::webview::DownloadEvent<'_>) -> bool + Send + Sync + 'static
+    {
+        use tauri::webview::DownloadEvent;
+        let dossier = self.cfg.profile_dir.join("telechargements");
+        let approbations = self.approbations.clone();
+        let app = self.app.clone();
+        let garde = embryon_browser::Garde::new(&self.cfg.sites_bloques);
+        // Adresses acceptées, chacune pour un seul téléchargement.
+        let acceptes: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+        move |webview, ev| match ev {
+            DownloadEvent::Requested { url, destination } => {
+                let nom = nom_de_fichier(destination, &url);
+                // Une adresse de programme a déjà été soumise à Jérémie par la garde.
+                let deja_vu = matches!(
+                    garde.url(url.as_str()),
+                    embryon_browser::Verdict::AValider("telechargement", _)
+                );
+                if embryon_browser::telechargement_a_valider(&nom)
+                    && !deja_vu
+                    && !acceptes.lock().unwrap().remove(url.as_str())
+                {
+                    let (approbations, acceptes) = (approbations.clone(), acceptes.clone());
+                    // La question attend Jérémie : jamais sur le fil de la fenêtre.
+                    std::thread::spawn(move || {
+                        if approbations.demander(
+                            "telechargement",
+                            &format!("Télécharger « {nom} » ?"),
+                            &format!("Ce genre de fichier peut lancer un programme. Adresse : {url}"),
+                            embryon_browser::DELAI_VALIDATION,
+                        ) {
+                            acceptes.lock().unwrap().insert(url.to_string());
+                            let _ = webview.navigate(url);
+                        }
+                    });
+                    return false;
+                }
+                if let Err(e) = std::fs::create_dir_all(&dossier) {
+                    tracing::warn!("dossier des téléchargements : {e}");
+                    return false;
+                }
+                *destination = chemin_libre(&dossier, &nom);
+                true
+            }
+            DownloadEvent::Finished { path, success, .. } => {
+                let Some(p) = path.filter(|_| success) else {
+                    return true;
+                };
+                let nom = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut debut = Vec::new();
+                if let Ok(f) = std::fs::File::open(&p) {
+                    use std::io::Read;
+                    let _ = f.take(16).read_to_end(&mut debut);
+                }
+                let message = match embryon_browser::deguise(&nom, &debut) {
+                    Some(vrai) => match std::fs::remove_file(&p) {
+                        Ok(()) => format!("« {nom} » était en fait {vrai} : je l'ai effacé."),
+                        Err(_) => format!("Attention, « {nom} » est en fait {vrai} : ne l'ouvre pas."),
+                    },
+                    None => format!("Téléchargé : {}", p.display()),
+                };
+                let _ = app.emit(
+                    "navigateur",
+                    json!({"type": "avertissement", "message": message}),
+                );
+                true
+            }
+            _ => true,
         }
     }
 
@@ -217,6 +297,50 @@ impl NavHolder {
             let _ = w.close();
         }
     }
+}
+
+/// Nom proposé par le site, ou fin de l'adresse ; sans rien qui sorte du dossier.
+fn nom_de_fichier(destination: &std::path::Path, url: &tauri::Url) -> String {
+    let brut = destination
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .or_else(|| {
+            url.path_segments()
+                .and_then(|mut s| s.next_back())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let net: String = brut
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let net = net.trim_end_matches(['.', ' ']);
+    if net.is_empty() {
+        "telechargement".into()
+    } else {
+        net.into()
+    }
+}
+
+/// Chemin qui n'écrase aucun fichier déjà téléchargé.
+fn chemin_libre(dossier: &std::path::Path, nom: &str) -> std::path::PathBuf {
+    let (base, ext) = match nom.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() => (b, format!(".{e}")),
+        _ => (nom, String::new()),
+    };
+    (1..)
+        .map(|i| match i {
+            1 => dossier.join(nom),
+            i => dossier.join(format!("{base} ({i}){ext}")),
+        })
+        .find(|p| !p.exists())
+        .expect("un nom libre")
 }
 
 fn appliquer_place<R: tauri::Runtime>(w: &tauri::Webview<R>, p: Place) {
@@ -247,8 +371,85 @@ pub struct Outils {
     pub pieces: PiecesPartagees,
     /// Créations à lancer après la réponse, carte graphique libérée.
     pub travaux: Vec<TravailGpu>,
+    /// Provenance de ce que cette réponse a lu.
+    pub provenance: Provenance,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
     pub voix_cfg: embryon_voice::VoiceConfig,
+}
+
+/// Ce qu'une réponse a déjà lu. Une page web piégée peut donner des ordres au modèle ; on
+/// lui coupe donc les deux moitiés d'une fuite : lire du privé après une page, ou envoyer
+/// une adresse chargée de données après avoir lu du privé. Jérémie peut toujours accepter.
+#[derive(Debug, Default)]
+pub struct Provenance {
+    externe: bool,
+    prive: bool,
+    /// Liens de la dernière page lue : les suivre n'envoie rien de nouveau.
+    liens: Vec<String>,
+}
+
+/// Outils qui rapportent du texte ou des images de l'extérieur.
+const LISENT_LE_WEB: &[&str] = &[
+    "chercher_web",
+    "ouvrir_page",
+    "lire_page",
+    "cliquer",
+    "ecrire",
+    "page_precedente",
+    "voir_page",
+];
+/// Outils qui touchent à la vie privée ou au matériel de Jérémie.
+const SENSIBLES: &[&str] = &[
+    "regarder_ecran",
+    "regarder_camera",
+    "ecouter_sons",
+    "comprendre_media",
+    "cle_lister",
+    "cle_lire",
+    "cle_ranger",
+    "appareil_http",
+    "appareil_serie",
+];
+
+impl Provenance {
+    /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
+    fn risque(&self, nom: &str, args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        if self.externe && SENSIBLES.contains(&nom) {
+            return Some(
+                "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
+            );
+        }
+        if self.externe && self.prive {
+            let texte = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+            let parti = match nom {
+                "ouvrir_page" => {
+                    let a = texte("adresse");
+                    let donnees = a
+                        .split_once("://")
+                        .map_or(a, |(_, r)| r)
+                        .split_once('/')
+                        .map_or("", |(_, chemin)| chemin);
+                    let connu = self.liens.iter().any(|l| l == a);
+                    (!connu && donnees.chars().count() > 40).then(|| a.to_owned())
+                }
+                "chercher_web" => {
+                    let q = texte("requete");
+                    (q.chars().count() > 120).then(|| q.to_owned())
+                }
+                _ => None,
+            }?;
+            return Some(format!(
+                "Embryon a lu du contenu privé et une page web dans la même réponse. Elle veut \
+                 envoyer : {parti}"
+            ));
+        }
+        None
+    }
+
+    fn noter(&mut self, nom: &str) {
+        self.externe |= LISENT_LE_WEB.contains(&nom);
+        self.prive |= SENSIBLES.contains(&nom);
+    }
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -302,7 +503,13 @@ impl Outils {
         }
     }
 
-    fn page(&self, lue: PageLue, resume: String) -> ToolOutput {
+    fn page(&mut self, lue: PageLue, resume: String) -> ToolOutput {
+        self.provenance.liens = lue
+            .elements
+            .iter()
+            .filter(|e| !e.href.is_empty())
+            .map(|e| e.href.clone())
+            .collect();
         // Éléments visibles d'abord, 60 au plus.
         let mut elements: Vec<_> = lue.elements.iter().filter(|e| e.visible).collect();
         elements.extend(lue.elements.iter().filter(|e| !e.visible));
@@ -999,10 +1206,80 @@ impl ToolBox for Outils {
             .demander(categorie, titre, detail, DELAI_INSTALLATION)
     }
 
+    fn debut_reponse(&mut self) {
+        self.provenance = Provenance::default();
+    }
+
+    fn contenu_externe(&self) -> bool {
+        self.provenance.externe
+    }
+
     fn call(&mut self, call: &ToolCall) -> ToolOutput {
+        if let Some(raison) = self.provenance.risque(&call.name, &call.args) {
+            let quoi = match call.name.as_str() {
+                "regarder_ecran" => "regarder ton écran",
+                "regarder_camera" => "regarder par la caméra",
+                "ecouter_sons" => "écouter autour d'elle",
+                "ouvrir_page" | "chercher_web" => "envoyer cette demande sur Internet",
+                "cle_lister" | "cle_lire" | "cle_ranger" => "utiliser ta clé USB",
+                "appareil_http" | "appareil_serie" => "parler à un de tes appareils",
+                _ => "utiliser un fichier que tu as joint",
+            };
+            if !self.accord("prudence", &format!("Embryon veut {quoi}"), &raison) {
+                return ToolOutput::erreur("Jérémie n'a pas accepté : continue sans cet outil");
+            }
+        }
+        self.provenance.noter(&call.name);
         match self.run(call) {
             Ok(o) => o,
             Err(e) => ToolOutput::erreur(format!("{e:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn page_piegee_ne_lit_ni_n_envoie_du_prive() {
+        let mut p = Provenance::default();
+        let rien = args(json!({}));
+        assert!(p.risque("regarder_ecran", &rien).is_none());
+        p.noter("regarder_ecran");
+        // Chercher après avoir regardé l'écran : normal, tant qu'aucune page n'a été lue.
+        assert!(p
+            .risque("chercher_web", &args(json!({"requete": "x".repeat(200)})))
+            .is_none());
+        p.noter("ouvrir_page");
+        p.liens = vec!["https://a.fr/un/lien/tres/long/deja/present/sur/la/page/lue".into()];
+        assert!(p.risque("regarder_ecran", &rien).is_some());
+        let aller = |a: &str| args(json!({ "adresse": a }));
+        assert!(p.risque("ouvrir_page", &aller(&p.liens[0])).is_none());
+        assert!(p.risque("ouvrir_page", &aller("https://a.fr/page")).is_none());
+        let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
+        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
+        assert!(p.risque("lire_page", &rien).is_none());
+    }
+
+    #[test]
+    fn noms_de_fichiers_telecharges() {
+        let u: tauri::Url = "https://a.fr/doc/notice.pdf?x=1".parse().unwrap();
+        let vide = std::path::Path::new("");
+        assert_eq!(nom_de_fichier(vide, &u), "notice.pdf");
+        assert_eq!(
+            nom_de_fichier(std::path::Path::new("/tmp/a:b?.exe. "), &u),
+            "a_b_.exe"
+        );
+        let d = std::env::temp_dir().join(format!("embryon-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.pdf"), b"x").unwrap();
+        assert_eq!(chemin_libre(&d, "a.pdf"), d.join("a (2).pdf"));
+        assert_eq!(chemin_libre(&d, "b.pdf"), d.join("b.pdf"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
