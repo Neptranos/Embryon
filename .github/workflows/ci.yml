@@ -19,6 +19,7 @@
 #                  mémoire par le sens, agent complet, souvenirs d'une conversation à l'autre.
 #                  Lancé si le message de commit contient [essai], ou à la main.
 # - gpu-6900xt   : vrais tests sur la carte de Jérémie (runner auto-hébergé, RUNNER-GPU.cmd).
+#                  Lancés si le message de commit contient [gpu], ou à la main.
 
 name: CI
 
@@ -40,6 +41,9 @@ on:
         description: "Lancer aussi l'essai de bout en bout de l'agent (processeur)"
         type: boolean
         default: true
+      gpu:
+        description: "Lancer aussi les tests sur la 6900 XT (jusqu'à 4 h, carte occupée)"
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -454,6 +458,8 @@ jobs:
       - name: Essai de bout en bout (processeur)
         if: always()
         shell: pwsh
+        env:
+          RUST_LOG: embryon_runtime=debug,embryon_llm=info
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
       - name: Évolution (processeur) - s'exercer au code, mesure du jour, sans entraînement
         if: always()
@@ -478,7 +484,11 @@ jobs:
   gpu-6900xt:
     # Dépôt public : seuls les envois du propriétaire peuvent lancer du code sur son PC
     # (le workflow ne réagit qu'aux « push » et lancements manuels, jamais aux PR de forks).
-    if: vars.GPU_RUNNER == '1' && github.actor == github.repository_owner
+    # Et seulement à la demande : ces tests occupent sa carte pendant des heures.
+    if: >-
+      vars.GPU_RUNNER == '1' && github.actor == github.repository_owner &&
+      ((github.event_name == 'push' && contains(github.event.head_commit.message, '[gpu]')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.gpu))
     runs-on: [self-hosted, windows, gpu-6900xt]
     timeout-minutes: 240
     concurrency:
@@ -533,7 +543,7 @@ jobs:
         shell: powershell
         run: |
           ./target/release/embryon.exe bench --which all --prompt 512 --gen 128
-          ./target/release/embryon.exe bench --which core --prompt 2048 --gen 64 --ctx 32768
+          ./target/release/embryon.exe bench --which core --prompt 2048 --gen 64 --ctx 32768 --lot 256
       - name: Rapports
         if: always()
         shell: powershell

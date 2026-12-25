@@ -168,6 +168,10 @@ pub struct MemoryConfig {
     /// Couches du modèle d'embeddings sur la carte graphique. 0 = processeur : il est
     /// petit, et la carte est réservée au cœur et à son contexte.
     pub n_gpu_layers: u32,
+    /// Dossier existant (autre disque, Proton Drive…) où copier aussi les sauvegardes
+    /// chiffrées du coffre, dans un sous-dossier « Embryon ». Absent : pas de copie.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copie_sauvegardes: Option<PathBuf>,
 }
 
 impl Default for MemoryConfig {
@@ -177,6 +181,7 @@ impl Default for MemoryConfig {
             recall: 6,
             max_distance: 0.6,
             n_gpu_layers: 0,
+            copie_sauvegardes: None,
         }
     }
 }

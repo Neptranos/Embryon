@@ -445,9 +445,12 @@ struct Discussion {
     groupes: BTreeSet<&'static str>,
 }
 
-/// Copie du coffre, si la dernière date de plus de 20 h. Un échec n'empêche pas de discuter.
+/// Copie du coffre, si la dernière date de plus de 20 h, et deuxième copie sur un autre
+/// disque si elle est réglée. Un échec n'empêche pas de discuter.
 fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
-    if let Err(e) = memory.sauvegarder_si_due(&cfg.vault_dir()) {
+    if let Err(e) =
+        memory.sauvegarder_et_copier(&cfg.vault_dir(), cfg.memory.copie_sauvegardes.as_deref())
+    {
         tracing::warn!("sauvegarde du coffre : {e:#}");
         emit(Event::Info {
             message: format!("Je n'ai pas pu sauvegarder mon coffre : {e:#}"),

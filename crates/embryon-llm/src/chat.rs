@@ -724,6 +724,13 @@ impl<'m> ChatSession<'m> {
             .tokenize(THOUGHT_CLOSE.as_bytes(), false, true)
             .first()
             .copied();
+        // Sans réflexion demandée, les petits modèles (E2B, E4B) ouvrent parfois quand même
+        // leur canal : les couper trop tôt leur fait rater la réponse.
+        let budget = match self.reflexion {
+            0 if self.pensee_vide => 64,
+            0 => (max_tokens / 2).max(64),
+            r => r.max(64),
+        };
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -733,7 +740,7 @@ impl<'m> ChatSession<'m> {
                 break;
             }
             let tok = match fin_pensee {
-                Some(f) if dans_pensee && pensees >= self.reflexion.max(64) => f,
+                Some(f) if dans_pensee && pensees >= budget => f,
                 _ => self.sampler.sample(&self.ctx, last_idx),
             };
             self.sampler.accept(tok);
