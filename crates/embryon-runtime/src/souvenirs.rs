@@ -33,12 +33,13 @@ pub fn with_memories(message: &str, memories: &[MemoryItem]) -> String {
     with_context(message, memories, &[])
 }
 
-/// Message envoyé au modèle : souvenirs, extraits de documents, puis le message.
+/// Message envoyé au modèle, puis les souvenirs et les extraits de documents. Le message
+/// vient d'abord : son début peut être lu pendant que Jérémie parle encore.
 pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit]) -> String {
     if memories.is_empty() && chunks.is_empty() {
         return message.to_owned();
     }
-    let mut s = String::new();
+    let mut s = format!("{}\n\n[Fin du message]\n", message.trim());
     if !memories.is_empty() {
         s.push_str("[Souvenirs qui peuvent être utiles — ne les cite pas s'ils ne servent pas]\n");
         for m in memories {
@@ -53,17 +54,14 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
                 Err(_) => s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content)),
             }
         }
-        s.push('\n');
     }
     if !chunks.is_empty() {
         s.push_str("[Extraits de documents de l'utilisateur — cite le titre si tu t'en sers]\n");
         for c in chunks {
             s.push_str(&format!("« {} » : {}\n", c.title, c.text));
         }
-        s.push('\n');
     }
-    s.push_str("[Message]\n");
-    s.push_str(message);
+    s.truncate(s.trim_end().len());
     s
 }
 
@@ -429,7 +427,7 @@ mod tests {
             created_at: String::new(),
         };
         let s = with_memories("Salut", &[m]);
-        assert!(s.contains("- (fait) Il s'appelle Jérémie.") && s.ends_with("[Message]\nSalut"));
+        assert!(s.contains("- (fait) Il s'appelle Jérémie.") && s.starts_with("Salut\n"));
         assert_eq!(with_memories("Salut", &[]), "Salut");
     }
 }
