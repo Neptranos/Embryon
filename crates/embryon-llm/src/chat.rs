@@ -16,6 +16,8 @@
 //! La session garde le cache KV d'un tour à l'autre, donc seul le nouveau
 //! message est lu à chaque tour.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -35,7 +37,22 @@ use crate::utf8::Utf8Buffer;
 const TURN_OPEN: &str = "<|turn>";
 const TURN_CLOSE: &str = "<turn|>";
 const EMPTY_THOUGHT: &str = "<|channel>thought\n<channel|>";
+const THOUGHT_OPEN: &str = "<|channel>";
 const THOUGHT_CLOSE: &str = "<channel|>";
+/// Active la réflexion de Gemma 4 (en tête de l'invite système, pour toute la session).
+const THINK: &str = "<|think|>";
+/// Place minimale à garder pour la réponse, en tokens.
+const RESERVE_MIN: usize = 256;
+
+/// Le message n'entre plus dans le contexte : à l'appelant de résumer puis de reprendre.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("contexte plein ({voulu} tokens pour {n_ctx})")]
+pub struct ContextePlein {
+    /// Tokens qu'il aurait fallu.
+    pub voulu: usize,
+    /// Taille du contexte.
+    pub n_ctx: usize,
+}
 
 /// Rôle d'un message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +113,12 @@ pub struct GenStats {
     pub gen_tps: f64,
     /// Tokens occupés dans le contexte après la réponse.
     pub ctx_used: usize,
+    /// Réponse coupée par la limite de longueur (ou par la fin du contexte).
+    pub tronquee: bool,
+    /// La coupure est tombée au milieu d'un appel d'outil : il est perdu.
+    pub appel_coupe: bool,
+    /// Réponse arrêtée à la demande de l'utilisateur.
+    pub interrompue: bool,
 }
 
 /// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
@@ -130,6 +153,14 @@ pub struct ChatSession<'m> {
     pending_call: Option<ToolCall>,
     /// Ce modèle attend une pensée vide avant sa réponse (26B, 31B, pas E2B ni E4B).
     pensee_vide: bool,
+    /// Signal d'arrêt, regardé à chaque token écrit.
+    stop: Option<Arc<AtomicBool>>,
+    /// Échanges rejoués avant le premier message (reprise après un résumé).
+    amorce: Vec<Turn>,
+    /// Tokens de réflexion permis par réponse (0 = réflexion coupée).
+    reflexion: usize,
+    /// Répondre directement au prochain message, même si la réflexion est permise.
+    direct: bool,
 }
 
 impl<'e> Model<'e> {
@@ -149,17 +180,7 @@ impl<'e> Model<'e> {
         temperature: f32,
     ) -> Result<ChatSession<'_>> {
         let ctx = self.new_context(opts)?;
-        let sampler = if temperature <= 0.0 {
-            LlamaSampler::greedy()
-        } else {
-            // Réglages recommandés par Google pour Gemma 4 : temp 1.0, top_p 0.95, top_k 64.
-            LlamaSampler::chain_simple([
-                LlamaSampler::top_k(64),
-                LlamaSampler::top_p(0.95, 1),
-                LlamaSampler::temp(temperature),
-                LlamaSampler::dist(seed()),
-            ])
-        };
+        let sampler = echantillonneur(temperature);
         Ok(ChatSession {
             ctx,
             model: &self.model,
@@ -171,6 +192,10 @@ impl<'e> Model<'e> {
             close_pending: false,
             tool_decls: String::new(),
             pending_call: None,
+            stop: None,
+            amorce: Vec::new(),
+            reflexion: 0,
+            direct: false,
             pensee_vide: self
                 .model
                 .meta_val_str("tokenizer.chat_template")
@@ -185,6 +210,19 @@ fn attend_pensee_vide(jinja: &str) -> bool {
     jinja.contains(r"<|channel>thought\n<channel|>")
 }
 
+fn echantillonneur(temperature: f32) -> LlamaSampler {
+    if temperature <= 0.0 {
+        LlamaSampler::greedy()
+    } else {
+        LlamaSampler::chain_simple([
+            LlamaSampler::top_k(64),
+            LlamaSampler::top_p(0.95, 1),
+            LlamaSampler::temp(temperature),
+            LlamaSampler::dist(seed()),
+        ])
+    }
+}
+
 fn seed() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -193,6 +231,88 @@ fn seed() -> u32 {
 }
 
 impl<'m> ChatSession<'m> {
+    /// Signal d'arrêt : une fois levé, la réponse en cours s'arrête au token suivant.
+    pub fn set_stop(&mut self, stop: Option<Arc<AtomicBool>>) {
+        self.stop = stop;
+    }
+
+    /// Repart d'un contexte vide avec une nouvelle invite, ses outils et des échanges
+    /// déjà passés (relus avec le prochain message). `reflexion` : tokens de réflexion
+    /// permis par réponse, 0 pour répondre directement.
+    pub fn preparer(
+        &mut self,
+        systeme: &str,
+        outils: &[ToolSpec],
+        amorce: Vec<Turn>,
+        reflexion: usize,
+    ) {
+        self.reset();
+        self.system = systeme.to_owned();
+        self.tool_decls = tools::render_declarations(outils);
+        self.amorce = amorce;
+        self.reflexion = reflexion;
+    }
+
+    /// Réfléchir ou non avant de répondre au prochain message (sans effet si la session
+    /// a été préparée sans réflexion).
+    pub fn set_direct(&mut self, direct: bool) {
+        self.direct = direct;
+    }
+
+    /// Nombre de tokens d'un texte.
+    pub fn compter(&self, texte: &str) -> usize {
+        self.model
+            .vocab()
+            .tokenize(texte.as_bytes(), false, true)
+            .len()
+    }
+
+    /// Taille du contexte, en tokens.
+    pub fn n_ctx(&self) -> usize {
+        self.n_ctx
+    }
+
+    /// Travail à part dans le **même** contexte (coup d'œil, tâche de fond, relecture) :
+    /// la conversation est mise de côté en mémoire vive, puis remise en place. Un second
+    /// contexte ne tiendrait pas sur la carte à côté du premier.
+    ///
+    /// Si elle ne peut pas être remise en place, le contexte reste vide (`ctx_used() == 0`) :
+    /// l'appelant la reconstruit avec [`Self::preparer`].
+    pub fn a_part<T>(
+        &mut self,
+        systeme: &str,
+        outils: &[ToolSpec],
+        temperature: f32,
+        stop: Option<Arc<AtomicBool>>,
+        travail: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let etat = (self.n_past > 0).then(|| self.sauver());
+        let system = std::mem::take(&mut self.system);
+        let tool_decls = std::mem::take(&mut self.tool_decls);
+        let amorce = std::mem::take(&mut self.amorce);
+        let reflexion = self.reflexion;
+        let ancien_stop = std::mem::replace(&mut self.stop, stop);
+        let sampler = std::mem::replace(&mut self.sampler, echantillonneur(temperature));
+        self.preparer(systeme, outils, Vec::new(), 0);
+
+        let r = travail(self);
+
+        self.reset();
+        self.system = system;
+        self.tool_decls = tool_decls;
+        self.amorce = amorce;
+        self.reflexion = reflexion;
+        self.stop = ancien_stop;
+        self.sampler = sampler;
+        if let Some(e) = etat {
+            if let Err(err) = self.restaurer(&e) {
+                tracing::warn!("conversation à relire : {err:#}");
+                self.reset();
+            }
+        }
+        r
+    }
+
     /// Active un adaptateur LoRA avec l'intensité donnée (1.0 = normale).
     pub fn set_lora(&mut self, adapter: &mut LlamaLoraAdapter, scale: f32) -> Result<()> {
         self.ctx
@@ -262,7 +382,8 @@ impl<'m> ChatSession<'m> {
     /// Conversation suivie de l'ouverture de la réponse, au format attendu par ce modèle.
     fn rendre(&self, turns: &[Turn]) -> String {
         let mut text = render_gemma4(turns, true);
-        if !self.pensee_vide {
+        // Réflexion permise : le modèle ouvre lui-même son canal de réflexion.
+        if self.reflexion > 0 && !self.direct || self.reflexion == 0 && !self.pensee_vide {
             text.truncate(text.len() - EMPTY_THOUGHT.len());
         }
         text
@@ -396,11 +517,20 @@ impl<'m> ChatSession<'m> {
             text.push('\n');
         }
         let mut turns = Vec::new();
-        if self.n_past == 0 && !(self.system.trim().is_empty() && self.tool_decls.is_empty()) {
-            turns.push(Turn {
-                role: Role::System,
-                content: format!("{}{}", self.system.trim(), self.tool_decls),
-            });
+        if self.n_past == 0 {
+            let pense = if self.reflexion > 0 {
+                format!("{THINK}\n")
+            } else {
+                String::new()
+            };
+            let systeme = format!("{pense}{}{}", self.system.trim(), self.tool_decls);
+            if !systeme.is_empty() {
+                turns.push(Turn {
+                    role: Role::System,
+                    content: systeme,
+                });
+            }
+            turns.extend(self.amorce.iter().cloned());
         }
         turns.push(Turn {
             role: Role::User,
@@ -410,13 +540,14 @@ impl<'m> ChatSession<'m> {
         text
     }
 
-    fn check_room(&self, incoming: usize, max_tokens: usize) -> Result<()> {
-        if self.n_past as usize + incoming + max_tokens > self.n_ctx {
-            bail!(
-                "contexte plein ({} / {} tokens) : tape /reset pour recommencer, ou augmente n_ctx",
-                self.n_past as usize + incoming,
-                self.n_ctx
-            );
+    fn check_room(&self, incoming: usize) -> Result<()> {
+        let voulu = self.n_past as usize + incoming + RESERVE_MIN;
+        if voulu > self.n_ctx {
+            return Err(ContextePlein {
+                voulu,
+                n_ctx: self.n_ctx,
+            }
+            .into());
         }
         Ok(())
     }
@@ -447,7 +578,7 @@ impl<'m> ChatSession<'m> {
             .model
             .vocab()
             .tokenize(text.as_bytes(), self.n_past == 0, true);
-        self.check_room(tokens.len(), max_tokens)?;
+        self.check_room(tokens.len())?;
 
         // Lecture du message.
         let t0 = Instant::now();
@@ -515,7 +646,7 @@ impl<'m> ChatSession<'m> {
             )
             .map_err(|e| anyhow::anyhow!("préparation de l'image : {e}"))?;
         let n_in = chunks.total_tokens();
-        self.check_room(n_in, max_tokens)?;
+        self.check_room(n_in)?;
 
         let t0 = Instant::now();
         self.n_past = chunks
@@ -549,9 +680,30 @@ impl<'m> ChatSession<'m> {
         // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
         let mut call: Option<(Utf8Buffer, String)> = None;
         let mut called = false;
+        let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.n_past as usize));
+        let mut dans_pensee = false;
+        let mut pensees = 0usize;
+        // Jeton de fin de réflexion, imposé quand le budget est épuisé.
+        let fin_pensee = vocab
+            .tokenize(THOUGHT_CLOSE.as_bytes(), false, true)
+            .first()
+            .copied();
+        let mut finie = false;
+        let mut interrompue = false;
         let t1 = Instant::now();
         while gen < max_tokens {
-            let tok = self.sampler.sample(&self.ctx, last_idx);
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::SeqCst))
+            {
+                interrompue = true;
+                break;
+            }
+            let tok = match fin_pensee {
+                Some(f) if dans_pensee && pensees >= self.reflexion.max(64) => f,
+                _ => self.sampler.sample(&self.ctx, last_idx),
+            };
             self.sampler.accept(tok);
             gen += 1;
 
@@ -575,6 +727,7 @@ impl<'m> ChatSession<'m> {
                     break;
                 }
                 if vocab.is_eog(tok) {
+                    finie = true;
                     break;
                 }
                 let piece = buf.push(&special);
@@ -583,14 +736,23 @@ impl<'m> ChatSession<'m> {
                 call = Some((Utf8Buffer::default(), String::new()));
             } else if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
                 // Fin du tour : le jeton de fermeture sera ajouté au prochain message.
+                finie = true;
                 break;
+            } else if special == THOUGHT_OPEN.as_bytes() {
+                dans_pensee = true;
             } else if special == THOUGHT_CLOSE.as_bytes() {
                 // Le modèle a réfléchi « à voix haute » malgré le canal de réflexion vide :
                 // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
                 // (`on_text("")` demande à l'affichage d'effacer ce qui a été montré).
-                answer.clear();
+                dans_pensee = false;
                 let _ = utf8.flush();
-                on_text("");
+                if !answer.is_empty() {
+                    answer.clear();
+                    on_text("");
+                }
+            } else if dans_pensee {
+                // Réflexion : comptée, jamais montrée.
+                pensees += 1;
             } else if !vocab.is_control(tok) {
                 let piece = utf8.push(&vocab.token_to_piece(tok, false, None));
                 if !piece.is_empty() {
@@ -612,6 +774,7 @@ impl<'m> ChatSession<'m> {
         }
         // Après un appel d'outil, le tour du modèle reste ouvert.
         self.close_pending = !called;
+        let tronquee = !finie && !called && !interrompue;
         let gen_s = t1.elapsed().as_secs_f64();
 
         Ok((
@@ -622,6 +785,9 @@ impl<'m> ChatSession<'m> {
                 prompt_tps: prompt_tokens as f64 / prompt_s.max(1e-9),
                 gen_tps: gen as f64 / gen_s.max(1e-9),
                 ctx_used: self.n_past as usize,
+                tronquee,
+                appel_coupe: tronquee && call.is_some(),
+                interrompue,
             },
         ))
     }
