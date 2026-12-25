@@ -40,8 +40,8 @@ pub struct Args {
 
 #[derive(clap::Subcommand)]
 enum Action {
-    /// Pièges, journée complète, puis examen : tout ce qui vérifie Embryon.
-    Tout(ArgsExamen),
+    /// Pièges, journée complète, endurance (si demandée), puis examen.
+    Tout(ArgsTout),
     /// Mesure l'intelligence sur des bancs ouverts, jamais appris. Relancer la même
     /// commande reprend où elle s'était arrêtée.
     Examen(ArgsExamen),
@@ -88,6 +88,15 @@ struct Choix {
 }
 
 #[derive(clap::Args)]
+struct ArgsTout {
+    /// Durée de l'endurance, en heures (0 : sautée).
+    #[arg(long, default_value_t = 0.0)]
+    endurance: f64,
+    #[command(flatten)]
+    examen: ArgsExamen,
+}
+
+#[derive(clap::Args)]
 struct ArgsExamen {
     #[command(flatten)]
     choix: Choix,
@@ -97,6 +106,10 @@ struct ArgsExamen {
     /// Passer par llama-server plutôt que par le moteur d'Embryon.
     #[arg(long)]
     serveur: bool,
+    /// Avec --serveur : couches dont les experts restent en mémoire vive (sinon, llama.cpp
+    /// répartit seul).
+    #[arg(long, requires = "serveur")]
+    experts_ram: Option<u32>,
     /// Ne pas activer les experts créés la nuit.
     #[arg(long)]
     sans_experts: bool,
@@ -121,19 +134,24 @@ pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) 
         Action::Tout(a) => {
             // Chaque partie est rapportée, même si une précédente a trouvé des défauts.
             let mut ko = Vec::new();
-            for (nom, r) in [
-                ("pièges", lancer_pieges(cfg)),
-                (
-                    "journée complète",
-                    journee::run(cfg, config_path, journee::Args::default()),
-                ),
-                ("examen", lancer_examen(cfg, &a, verbose).map(drop)),
-            ] {
+            let mut suivre = |nom: &'static str, r: Result<()>| {
                 if let Err(e) = r {
                     eprintln!("\n{nom} : {e:#}");
                     ko.push(nom);
                 }
+            };
+            suivre("pièges", lancer_pieges(cfg));
+            suivre(
+                "journée complète",
+                journee::run(cfg, config_path, journee::Args::default()),
+            );
+            if a.endurance > 0.0 {
+                suivre(
+                    "endurance",
+                    journee::endurance(cfg, journee::ArgsEndurance::pendant(a.endurance)),
+                );
             }
+            suivre("examen", lancer_examen(cfg, &a.examen, verbose).map(drop));
             if !ko.is_empty() {
                 bail!("défauts trouvés : {}", ko.join(", "));
             }
@@ -349,7 +367,13 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
     };
     let reflexion = a.choix.reflexion.unwrap_or(spec.reflexion as usize);
     if a.serveur {
-        let mut s = servir(cfg, &spec.file, Placement::Auto, reflexion)?;
+        let mut s = servir(
+            cfg,
+            &spec.file,
+            a.experts_ram
+                .map_or(Placement::Auto, Placement::ExpertsEnRam),
+            reflexion,
+        )?;
         return salle.passer(cfg, &mut s, a.choix.limite(1.0));
     }
     let engine = Engine::new(verbose)?;
@@ -453,7 +477,7 @@ impl Modele for Local<'_> {
 }
 
 /// Mémoire vive toujours laissée à Windows.
-const RAM_MIN: u64 = 1536 << 20;
+pub(crate) const RAM_MIN: u64 = 1536 << 20;
 
 fn servir(cfg: &Config, modele: &Path, placement: Placement, reflexion: usize) -> Result<Serveur> {
     let programme = cfg

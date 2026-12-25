@@ -18,7 +18,7 @@ use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use embryon_runtime::outils::{ToolBox, ToolOutput};
 use serde_json::json;
 
-use crate::epreuves::{enregistrer, Temporaire};
+use crate::epreuves::{enregistrer, Temporaire, RAM_MIN};
 
 const MOT_DE_PASSE: &str = "essai-embryon-2026";
 const IMAGE: &[u8] = include_bytes!("../../../data/essai/cercle-rouge-42.png");
@@ -52,6 +52,16 @@ pub struct ArgsEndurance {
     /// Durée, en heures.
     #[arg(long, default_value_t = 6.0)]
     heures: f64,
+}
+
+impl ArgsEndurance {
+    /// L'agent tel qu'il est réglé, pendant ce nombre d'heures.
+    pub fn pendant(heures: f64) -> Self {
+        Self {
+            modele: Modele::default(),
+            heures,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -209,7 +219,11 @@ struct Discussion {
     resumes: usize,
     erreurs: Vec<String>,
     code_secours: Option<String>,
+    systeme: sysinfo::System,
 }
+
+/// Rythme de surveillance de la mémoire vive.
+const SURVEILLANCE: Duration = Duration::from_millis(500);
 
 impl Discussion {
     fn ouvrir(cfg: &Config, reflex: bool, outils: Option<Box<dyn ToolBox>>) -> Result<Self> {
@@ -227,6 +241,7 @@ impl Discussion {
             resumes: 0,
             erreurs: Vec::new(),
             code_secours: None,
+            systeme: sysinfo::System::new()?,
         };
         let existe = d.attendre(|e| match e {
             Event::Status { vault_exists } => Some(*vault_exists),
@@ -246,16 +261,40 @@ impl Discussion {
         Ok(d)
     }
 
-    fn suivant(&mut self) -> Result<Event> {
-        let e = match self.avance.pop_front() {
-            Some(e) => e,
-            None => self.rx.recv_timeout(self.delai).map_err(|e| match e {
-                RecvTimeoutError::Timeout => anyhow::anyhow!(
+    /// Prochain événement ; abandonne si l'agent se tait, ou avant que la mémoire vive ne
+    /// soit épuisée (le PC se figerait).
+    fn recevoir(&mut self) -> Result<Event> {
+        let debut = Instant::now();
+        loop {
+            match self.rx.recv_timeout(SURVEILLANCE) {
+                Ok(e) => return Ok(e),
+                Err(RecvTimeoutError::Disconnected) => bail!("l'agent s'est arrêté"),
+                Err(RecvTimeoutError::Timeout) if debut.elapsed() > self.delai => bail!(
                     "Embryon ne répond plus depuis {} min",
                     self.delai.as_secs() / 60
                 ),
-                RecvTimeoutError::Disconnected => anyhow::anyhow!("l'agent s'est arrêté"),
-            })?,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.verifier_ram()?;
+        }
+    }
+
+    fn verifier_ram(&mut self) -> Result<()> {
+        self.systeme.refresh_memory();
+        let libre = self.systeme.available_memory();
+        if libre < RAM_MIN {
+            bail!(
+                "essai arrêté : il ne restait que {:.1} Go de mémoire vive libre",
+                libre as f64 / f64::from(1 << 30)
+            );
+        }
+        Ok(())
+    }
+
+    fn suivant(&mut self) -> Result<Event> {
+        let e = match self.avance.pop_front() {
+            Some(e) => e,
+            None => self.recevoir()?,
         };
         match &e {
             Event::Error { message } => self.erreurs.push(message.clone()),
@@ -344,6 +383,8 @@ impl Discussion {
     }
 
     fn demander(&mut self, texte: &str, image: Option<&[u8]>) -> Result<Tour> {
+        // Pendant une réponse, les mots arrivent sans pause : vérifier aussi entre les messages.
+        self.verifier_ram()?;
         let debut = Instant::now();
         let id = self.envoyer(texte, image);
         let (t, _) = self.reponse(id, debut, None)?;
