@@ -106,18 +106,28 @@
 
       ctx.globalCompositeOperation = "lighter";
 
-      // 2. Rayons très fins, lents : une étoile discrète, plus longue vers le regard.
-      const vitesseRot = e.expression === "reflechit" ? 0.3 : e.expression === "curieuse" ? 0.15 : 0.04;
+      // 2. Rayons : une douzaine de fuseaux doux et lents (ceux que Jérémie a aimés),
+      // plus longs vers ce qu'elle regarde, teintés de la couleur de la couronne.
+      const vitesseRot = e.expression === "reflechit" ? 0.35 : e.expression === "curieuse" ? 0.2 : 0.06;
       rotation += dt * vitesseRot;
       const regardA = Math.atan2(e.regard.y, e.regard.x);
       const regardL = Math.min(1, Math.hypot(e.regard.x, e.regard.y));
-      for (let i = 0; i < 8; i++) {
-        const a = rotation + (i * Math.PI) / 4;
-        const principal = i % 2 === 0;
+      const nb = 12;
+      for (let i = 0; i < nb; i++) {
+        const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
         const vers = Math.max(0, Math.cos(a - regardA)) * regardL;
-        const scintille = 0.85 + 0.15 * Math.sin(t * 1.3 + i * 2.1);
-        const long = Math.min(bord, r * (principal ? 1.75 : 1.15) * scintille * (1 + 0.35 * vers));
-        rai(ctx, px, py, a, long, r * (principal ? 0.05 : 0.035), CREME, (principal ? 0.34 : 0.22) * eclat, c);
+        const long = Math.min(bord, r * (1.6 + 0.5 * Math.sin(t * 0.7 + i * 1.7) + 0.7 * vers));
+        const large = 0.09 + 0.03 * Math.sin(t + i);
+        const g = ctx.createRadialGradient(px, py, r * 0.25, px, py, long);
+        g.addColorStop(0, rgba(CREME, 0.2 * ec));
+        g.addColorStop(0.45, rgba(c, 0.08 * ec));
+        g.addColorStop(1, rgba(c, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.arc(px, py, long, a - large, a + large);
+        ctx.closePath();
+        ctx.fill();
       }
 
       // 3. Faisceau quand elle montre quelque chose.
