@@ -96,10 +96,11 @@
       const voix = Math.max(0, Math.min(1, reg("voix", 0)));
       const force = Math.max(0, Math.min(1, reg("force", 0)));
       const ampleur = 0.35 + 0.65 * force;
-      souffle += 0.035 * voix * ampleur;
+      // Forte : la boule bat franchement ; discrète : un frémissement.
+      souffle += (force > 0.5 ? 0.045 : 0.012) * voix * ampleur;
       // Une onde seulement sur les syllabes appuyées, espacées, et à peine quand elle est discrète.
       ecartOnde += dt;
-      if (voix > 0.75 && voixAvant <= 0.75 && ecartOnde > 0.45 && force > 0.3) {
+      if (voix > 0.75 && voixAvant <= 0.75 && ecartOnde > 0.35 && force > 0.5) {
         ondes.push({ age: 0, force: ampleur });
         ecartOnde = 0;
       }
@@ -121,8 +122,10 @@
 
       // 1. Couronne : serrée, décroissance rapide, colorée (lisible sur fond clair).
       // Même endormie, elle reste discernable sur un fond clair.
-      const ec = 0.3 + 0.7 * eclat;
-      const couronne = Math.min(bord, r * 1.55 * reg("couronne", 1));
+      const ec = (0.3 + 0.7 * eclat) * (parle ? 0.75 + 0.45 * force : 1);
+      // Voix forte : la couronne s'ouvre sur chaque syllabe ; discrète : elle se resserre.
+      const ouvre = parle ? (force > 0.5 ? 1 + 0.3 * voix * force : 0.85 + 0.05 * voix) : 1;
+      const couronne = Math.min(bord, r * 1.55 * reg("couronne", 1) * ouvre);
       halo(ctx, cx, cy, couronne, [
         [0, c, 0.5 * ec],
         [0.22, c, 0.36 * ec],
@@ -145,7 +148,9 @@
       for (let i = 0; i < nb; i++) {
         const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
         const vers = Math.max(0, Math.cos(a - regardA)) * regardL;
-        const long = Math.min(bord, r * longueur * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7) + 0.7 * vers));
+        // Voix forte : les rayons jaillissent à chaque syllabe (pas tous ensemble).
+        const jet = parle ? 1 + 1.2 * voix * force * (0.6 + 0.4 * Math.sin(i * 2.3 + t * 3)) : 1;
+        const long = Math.min(bord, r * longueur * jet * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7) + 0.7 * vers));
         if (long < r * 0.3) continue;
         const large = (0.09 + 0.03 * Math.sin(t + i)) / finesse;
         const g = ctx.createRadialGradient(px, py, r * 0.25, px, py, long);
@@ -158,6 +163,28 @@
         ctx.arc(px, py, long, a - large, a + large);
         ctx.closePath();
         ctx.fill();
+      }
+
+      // 2 bis. Voix forte : les rayons se voient aussi sur fond clair (teinte posée).
+      if (parle && force > 0.3 && voix > 0.05) {
+        ctx.globalCompositeOperation = "source-over";
+        const a0 = 0.22 * voix * force;
+        for (let i = 0; i < nb; i++) {
+          const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
+          const jet = 1 + 1.2 * voix * force * (0.6 + 0.4 * Math.sin(i * 2.3 + t * 3));
+          const long = Math.min(bord, r * longueur * jet * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7)));
+          const large = (0.07 + 0.02 * Math.sin(t + i)) / finesse;
+          const g = ctx.createRadialGradient(px, py, r * 0.4, px, py, long);
+          g.addColorStop(0, rgba(c, a0));
+          g.addColorStop(1, rgba(c, 0));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.arc(px, py, long, a - large, a + large);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = "lighter";
       }
 
       // 3. Faisceau quand elle montre quelque chose.
@@ -174,7 +201,7 @@
         [1, c, 0],
       ]);
       // 5. Cœur : minuscule, saturé de blanc (on n'y voit pas de source).
-      halo(ctx, px, py, r * 0.26 * (1 + 0.55 * voix * ampleur), [
+      halo(ctx, px, py, r * 0.26 * (1 + (force > 0.5 ? 0.55 : 0.3) * voix * (0.5 + 0.5 * ampleur)), [
         [0, BLANC, 1],
         [0.35, BLANC, 0.6 * eclat + 0.3],
         [1, CREME, 0],
@@ -200,24 +227,41 @@
           ondes.splice(i, 1);
           continue;
         }
-        ctx.strokeStyle = rgba(c, 0.28 * o.force * (1 - o.age) ** 2 * (0.4 + 0.6 * eclat));
-        ctx.lineWidth = (0.8 + 0.8 * o.force) * dpr;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.strokeStyle = rgba(c, 0.5 * o.force * (1 - o.age) ** 2);
+        ctx.lineWidth = (1 + 1.2 * o.force) * dpr;
         ctx.beginPath();
         ctx.arc(px, py, Math.min(bord, r * (0.6 + 0.9 * o.age)), 0, Math.PI * 2);
         ctx.stroke();
+        ctx.globalCompositeOperation = "lighter";
       }
 
-      // 6 ter. Réflexion : deux points vifs tournent autour d'elle, rapprochés.
+      // 6 ter. Réflexion : deux points colorés tournent autour d'elle en laissant une
+      // traînée. Dessinés en couleur posée (pas en lumière ajoutée) : visibles même
+      // sur fond blanc, sans voile sombre.
       if (e.expression === "reflechit") {
+        ctx.globalCompositeOperation = "source-over";
+        const w = 2.4 * Math.max(0.5, vivacite * 0.6);
+        const d = Math.min(bord * 0.9, r * 1.0);
         for (let i = 0; i < 2; i++) {
-          const a = t * 2.4 * Math.max(0.5, vivacite * 0.6) + i * Math.PI;
-          const d = Math.min(bord * 0.9, r * (0.95 + 0.08 * Math.sin(t * 3 + i)));
-          halo(ctx, px + Math.cos(a) * d, py + Math.sin(a) * d * 0.55, r * 0.09, [
-            [0, BLANC, 0.9],
-            [0.4, c, 0.45],
+          const a = t * w + i * Math.PI;
+          ctx.lineCap = "round";
+          for (let k = 0; k < 8; k++) {
+            const a1 = a - k * 0.12, a2 = a - (k + 1) * 0.12;
+            ctx.strokeStyle = rgba(c, 0.55 * (1 - k / 8));
+            ctx.lineWidth = r * 0.07 * (1 - k / 10);
+            ctx.beginPath();
+            ctx.arc(px, py, d, a2, a1);
+            ctx.stroke();
+          }
+          const x = px + Math.cos(a) * d, y = py + Math.sin(a) * d;
+          halo(ctx, x, y, r * 0.13, [
+            [0, BLANC, 1],
+            [0.35, c, 0.9],
             [1, c, 0],
           ]);
         }
+        ctx.globalCompositeOperation = "lighter";
       }
 
       // 7. Étincelles proches, plus nombreuses quand elle est curieuse ou parle.

@@ -705,12 +705,27 @@ impl Cerveau {
             rgb[1],
             rgb[2],
         ];
-        // Elle réfléchit : rayons ramassés qui tournent vite, étincelles en orbite.
+        // Elle réfléchit : couleur franche (lisible même sur fond blanc), rayons
+        // ramassés qui tournent vite, étincelles rapprochées.
         if expression == Expression::Reflechit {
             voulu[3] *= 0.7;
             voulu[4] = (voulu[4] * 1.6).max(1.8);
             voulu[8] = 0.85;
             voulu[9] = 0.5;
+            for (k, x) in REFLEXION.iter().enumerate() {
+                voulu[10 + k] = *x;
+            }
+        }
+        // Sa voix joue : forte, elle se réchauffe (or orangé), ses rayons portent loin et
+        // les étincelles fusent ; discrète, elle pâlit vers un lilas doux, rayons courts.
+        if expression == Expression::Parle && parle_voix {
+            let f = (self.voix_moy / 0.1).clamp(0.0, 1.0);
+            voulu[3] = 0.55 + 0.85 * f;
+            voulu[8] = 0.12 + 0.8 * f;
+            voulu[0] = (voulu[0] * (0.8 + 0.3 * f)).clamp(0.15, 1.0);
+            for k in 0..3 {
+                voulu[10 + k] = PARLE_BAS[k] + (PARLE_FORT[k] - PARLE_BAS[k]) * f;
+            }
         }
         // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce).
         if let Some((a, _)) = &self.choix {
@@ -773,6 +788,12 @@ impl Cerveau {
 }
 
 /// Couleur automatique de la couronne : froide (bleutée), neutre (or pâle), chaude (or).
+/// Couleur quand elle réfléchit : un indigo franc, visible sur tous les fonds.
+const REFLEXION: [f32; 3] = [118.0, 92.0, 255.0];
+/// Couleurs de sa voix : forte (or orangé) et discrète (lilas pâle).
+const PARLE_FORT: [f32; 3] = [255.0, 140.0, 40.0];
+const PARLE_BAS: [f32; 3] = [196.0, 188.0, 255.0];
+
 fn couleur_de_chaleur(chaleur: f32) -> [f32; 3] {
     const FROID: [f32; 3] = [150.0, 196.0, 255.0];
     const NEUTRE: [f32; 3] = [255.0, 214.0, 150.0];
