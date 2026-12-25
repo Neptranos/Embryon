@@ -6,6 +6,7 @@ pub mod contexte;
 pub mod docs;
 pub mod evolution;
 pub mod index;
+pub mod octets;
 pub mod outils;
 pub mod outils_agent;
 pub mod projets;

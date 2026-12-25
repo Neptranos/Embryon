@@ -4,7 +4,8 @@
 //! 1. le chemin passé avec `--config` ;
 //! 2. la variable d'environnement `EMBRYON_CONFIG` ;
 //! 3. `embryon.toml` dans le dossier courant ;
-//! 4. `%APPDATA%\Embryon\embryon.toml` (Windows).
+//! 4. `embryon.toml` dans le dossier des données (`EMBRYON_HOME`) ;
+//! 5. `%APPDATA%\Embryon\embryon.toml` (Windows).
 //!
 //! Si aucun fichier n'existe, les valeurs par défaut sont utilisées : elles
 //! correspondent aux modèles téléchargés par `scripts/windows/installer.ps1`.
@@ -428,6 +429,8 @@ impl Config {
             .into_iter()
             .chain(std::env::var_os("EMBRYON_CONFIG").map(PathBuf::from))
             .chain(std::iter::once(PathBuf::from("embryon.toml")))
+            // À côté des données (mode portable : tout reste dans le dossier d'Embryon).
+            .chain(std::iter::once(Self::default().home.join("embryon.toml")))
             .chain(user_config_file())
             .collect();
 

@@ -40,7 +40,7 @@ pub enum Request {
     /// Message de l'utilisateur, avec éventuellement une image (octets PNG/JPEG…).
     Send {
         text: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "crate::octets::lire_option")]
         image: Option<Vec<u8>>,
         /// Numéro choisi par l'appelant, repris par [`Event::Debut`] et [`Event::Answer`].
         #[serde(default)]
@@ -54,6 +54,23 @@ pub enum Request {
     Stop,
     /// Commencer une nouvelle discussion (les souvenirs restent).
     Reset,
+    /// Conversations passées, ou celles qui contiennent ce texte.
+    ListConversations {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    /// Rouvrir une conversation passée et la continuer.
+    OpenConversation { id: i64 },
+    /// Effacer une conversation passée (les souvenirs qui en viennent restent).
+    DeleteConversation { id: i64 },
+    /// Ce qu'Embryon a : documents, tâches de fond, experts, charte.
+    ListSavoir,
+    /// Retirer un document de la base de savoir.
+    DeleteDocument { id: i64 },
+    /// Arrêter une tâche de fond.
+    AnnulerTache { id: u32 },
+    /// Copier le coffre maintenant.
+    Sauvegarder,
     /// Lister (ou chercher) les souvenirs.
     ListMemories {
         #[serde(default)]
@@ -64,7 +81,11 @@ pub enum Request {
     /// Retenir un texte.
     Remember { text: String },
     /// Ajouter un document (texte, code, PDF) à la base de savoir.
-    AddDocument { name: String, bytes: Vec<u8> },
+    AddDocument {
+        name: String,
+        #[serde(deserialize_with = "crate::octets::lire")]
+        bytes: Vec<u8>,
+    },
     /// Noter une ligne dans le journal d'activité chiffré (navigation, capteurs…).
     Journal { genre: String, detail: String },
     /// Lire le journal d'activité.
@@ -96,6 +117,15 @@ pub enum Request {
     CoupDOeil { image: Vec<u8>, consigne: String },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
+}
+
+/// Un expert appris, pour l'affichage.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpertInfo {
+    pub id: String,
+    pub domaine: String,
+    pub versions: usize,
+    pub utilisations: u64,
 }
 
 /// Événements émis par l'agent.
@@ -146,6 +176,24 @@ pub enum Event {
     Echec { id: u64, message: String },
     /// Liste de souvenirs.
     Memories { items: Vec<MemoryItem> },
+    /// Conversations passées, la plus récente d'abord.
+    Conversations {
+        items: Vec<embryon_memory::ConversationInfo>,
+        /// Celle qui est ouverte.
+        courante: i64,
+    },
+    /// Une conversation rouverte, avec ses messages.
+    Conversation {
+        id: i64,
+        messages: Vec<embryon_memory::StoredMessage>,
+    },
+    /// Réponse à [`Request::ListSavoir`].
+    Savoir {
+        documents: Vec<embryon_memory::DocumentInfo>,
+        taches: Vec<embryon_evolution::taches::Tache>,
+        experts: Vec<ExpertInfo>,
+        charte: String,
+    },
     /// Embryon utilise un outil.
     ToolCall {
         name: String,
@@ -1237,6 +1285,62 @@ fn run(
                             });
                             prechauffer(&mut session);
                         }
+                        Request::ListConversations { query } => {
+                            emit(Event::Conversations {
+                                items: memory.conversations(query.as_deref().unwrap_or(""), 200)?,
+                                courante: conversation,
+                            });
+                        }
+                        Request::OpenConversation { id } => {
+                            let messages = memory.messages(id)?;
+                            if messages.is_empty() {
+                                anyhow::bail!("cette conversation n'existe plus");
+                            }
+                            if id != conversation {
+                                conversation = id;
+                                disc.fil = Fil {
+                                    resume: String::new(),
+                                    tours: tours(&messages),
+                                };
+                                disc.groupes = contexte::groupes_de_depart(session.n_ctx());
+                                deleguees.clear();
+                                dernier_echange = None;
+                            }
+                            emit(Event::Conversation { id, messages });
+                            disc.reconstruire(&mut session, tools.as_deref(), emit);
+                            prechauffer(&mut session);
+                        }
+                        Request::DeleteConversation { id } => {
+                            if id == conversation {
+                                anyhow::bail!(
+                                    "c'est la conversation ouverte : commence une nouvelle \
+                                     discussion d'abord"
+                                );
+                            }
+                            memory.delete_conversation(id)?;
+                            emit(Event::Conversations {
+                                items: memory.conversations("", 200)?,
+                                courante: conversation,
+                            });
+                        }
+                        Request::ListSavoir => emit(savoir(&memory, &disc.charte, &registre)?),
+                        Request::DeleteDocument { id } => {
+                            memory.delete_document(id)?;
+                            emit(savoir(&memory, &disc.charte, &registre)?);
+                        }
+                        Request::AnnulerTache { id } => {
+                            let mut t = crate::outils_agent::lire_taches(&memory);
+                            if t.annuler(id) {
+                                crate::outils_agent::sauver_taches(&memory, &t)?;
+                            }
+                            emit(savoir(&memory, &disc.charte, &registre)?);
+                        }
+                        Request::Sauvegarder => {
+                            let copie = memory.sauvegarder(&cfg.vault_dir())?;
+                            emit(Event::Info {
+                                message: format!("Coffre copié et vérifié : {}", copie.display()),
+                            });
+                        }
                         Request::ListMemories { query } => {
                             let items = match query.as_deref().map(str::trim) {
                                 Some(q) if !q.is_empty() => memory.search_text(q, 100)?,
@@ -1658,6 +1762,44 @@ fn initiative(cfg: &Config, memory: &Memory, text: &str) -> Option<String> {
          apprendre_langage : il lui montrera la recette et n'installera rien sans son accord.]",
         langages::nom_repere(&id)
     ))
+}
+
+/// Échanges (Jérémie, Embryon) d'une conversation enregistrée.
+fn tours(messages: &[embryon_memory::StoredMessage]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    for m in messages {
+        match m.role.as_str() {
+            "user" => v.push((m.content.clone(), String::new())),
+            "assistant" => match v.last_mut() {
+                Some((_, r)) if r.is_empty() => r.clone_from(&m.content),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    // Un message resté sans réponse (panne) casserait l'alternance.
+    v.retain(|(_, r)| !r.is_empty());
+    v
+}
+
+/// Ce qu'Embryon a appris et ce dont elle s'occupe.
+fn savoir(memory: &Memory, charte: &str, registre: &Registre) -> Result<Event> {
+    Ok(Event::Savoir {
+        documents: memory.list_documents()?,
+        taches: crate::outils_agent::lire_taches(memory).liste,
+        experts: registre
+            .experts
+            .iter()
+            .filter(|e| e.courante().is_some())
+            .map(|e| ExpertInfo {
+                id: e.id.clone(),
+                domaine: e.domaine.clone(),
+                versions: e.historique.len(),
+                utilisations: e.utilisations,
+            })
+            .collect(),
+        charte: charte.to_owned(),
+    })
 }
 
 /// Séances commencées au plus dans une même nuit.

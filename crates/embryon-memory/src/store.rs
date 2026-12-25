@@ -103,6 +103,21 @@ pub struct StoredMessage {
     pub created_at: String,
 }
 
+/// Une conversation passée, dans la liste de l'historique.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationInfo {
+    /// Identifiant.
+    pub id: i64,
+    /// Début (RFC 3339).
+    pub debut: String,
+    /// Date du dernier message.
+    pub fin: String,
+    /// Titre : le début du premier message de l'utilisateur.
+    pub titre: String,
+    /// Nombre de messages.
+    pub messages: i64,
+}
+
 /// La mémoire d'Embryon, ouverte.
 pub struct Memory {
     pub(crate) conn: Connection,
@@ -564,6 +579,53 @@ impl Memory {
         self.conn
             .execute("INSERT INTO conversations(debut) VALUES (?1)", [now()])?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Conversations, la plus récente d'abord ; `recherche` ne garde que celles où ce texte
+    /// a été écrit.
+    pub fn conversations(&self, recherche: &str, limite: i64) -> Result<Vec<ConversationInfo>> {
+        let motif = recherche
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let mut st = self.conn.prepare(
+            "SELECT c.id, c.debut, max(m.date), count(m.id),
+                    coalesce(c.titre, (SELECT u.contenu FROM messages u
+                        WHERE u.conversation = c.id AND u.role = 'user' ORDER BY u.id LIMIT 1), '')
+             FROM conversations c JOIN messages m ON m.conversation = c.id
+             WHERE ?1 = '' OR EXISTS (SELECT 1 FROM messages x
+                 WHERE x.conversation = c.id AND x.contenu LIKE '%' || ?1 || '%' ESCAPE '\\')
+             GROUP BY c.id ORDER BY max(m.id) DESC LIMIT ?2",
+        )?;
+        let v = st
+            .query_map(params![motif, limite], |r| {
+                let titre: String = r.get(4)?;
+                let ligne = titre.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut court: String = ligne.chars().take(80).collect();
+                if court.len() < ligne.len() {
+                    court.push('…');
+                }
+                Ok(ConversationInfo {
+                    id: r.get(0)?,
+                    debut: r.get(1)?,
+                    fin: r.get(2)?,
+                    messages: r.get(3)?,
+                    titre: court,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Efface une conversation et ses messages. Les souvenirs qui en viennent restent.
+    pub fn delete_conversation(&self, id: i64) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM meta WHERE cle = ?1", [format!("relue:{id}")])?;
+        Ok(self
+            .conn
+            .execute("DELETE FROM conversations WHERE id = ?1", [id])?
+            > 0)
     }
 
     /// Enregistre un message.
@@ -1131,6 +1193,18 @@ mod tests {
         m.add_message(c, "user", "Bonjour").unwrap();
         m.add_message(c, "assistant", "Salut !").unwrap();
         assert_eq!(m.messages(c).unwrap().len(), 2);
+        let c2 = m.new_conversation().unwrap();
+        m.add_message(c2, "user", &format!("100% bois {}", "x ".repeat(60)))
+            .unwrap();
+        m.new_conversation().unwrap(); // vide : pas dans la liste
+        let l = m.conversations("", 10).unwrap();
+        assert_eq!(l.iter().map(|x| x.id).collect::<Vec<_>>(), [c2, c]);
+        assert_eq!((l[1].titre.as_str(), l[1].messages), ("Bonjour", 2));
+        assert!(l[0].titre.ends_with('…'));
+        assert_eq!(m.conversations("0% b", 10).unwrap().len(), 1);
+        assert!(m.conversations("%x%", 10).unwrap().is_empty());
+        assert!(m.delete_conversation(c2).unwrap());
+        assert!(m.messages(c2).unwrap().is_empty());
         assert_eq!(m.conversations_to_review().unwrap(), vec![c]);
         let dernier = m.messages_depuis(0).unwrap().last().unwrap().0;
         m.mark_reviewed(c, dernier).unwrap();

@@ -33,6 +33,25 @@ use tauri::{Emitter, Listener, Manager, WindowEvent};
 use vision::VisionDirecte;
 use voix::Voix;
 
+/// Fichier où vivent les réglages de Jérémie.
+struct FichierReglages(std::path::PathBuf);
+
+#[tauri::command]
+fn reglages_lire(
+    f: tauri::State<'_, FichierReglages>,
+) -> Result<Vec<embryon_core::reglages::Reglage>, String> {
+    embryon_core::reglages::lister(&f.0).map_err(err)
+}
+
+#[tauri::command]
+fn reglages_changer(
+    f: tauri::State<'_, FichierReglages>,
+    cle: String,
+    valeur: serde_json::Value,
+) -> Result<(), String> {
+    embryon_core::reglages::changer(&f.0, &cle, &valeur).map_err(err)
+}
+
 /// Relaie une demande de la page vers l'agent.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -129,11 +148,16 @@ fn capteur_basculer(
 #[tauri::command]
 fn joindre_video(
     pieces: tauri::State<'_, creation::PiecesPartagees>,
-    octets: Vec<u8>,
+    octets: String,
     nom: String,
-) {
+) -> Result<(), String> {
+    use base64::Engine;
+    let octets = base64::engine::general_purpose::STANDARD
+        .decode(octets)
+        .map_err(|e| e.to_string())?;
     let ext = nom.rsplit('.').next().unwrap_or("mp4").to_string();
     pieces.lock().unwrap().video = Some((octets, ext));
+    Ok(())
 }
 
 /// Vision en direct allumée ou coupée par Jérémie (bouton 👁). Renvoie l'état final.
@@ -174,7 +198,8 @@ async fn capturer(
     capteurs: tauri::State<'_, Arc<Capteurs>>,
     cfg: tauri::State<'_, Config>,
     capteur: Capteur,
-) -> Result<Vec<u8>, String> {
+) -> Result<String, String> {
+    use base64::Engine;
     let capteurs = capteurs.inner().clone();
     let p = cfg.perception.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -190,6 +215,7 @@ async fn capturer(
             ),
             _ => Err(anyhow::anyhow!("ce capteur ne prend pas d'image")),
         }
+        .map(|o| base64::engine::general_purpose::STANDARD.encode(o))
         .map_err(|e| format!("{e:#}"))
     })
     .await
@@ -471,6 +497,10 @@ fn main() {
             app.manage(capteurs.clone());
             app.manage(approbations);
             app.manage(nav);
+            app.manage(FichierReglages(embryon_core::reglages::fichier(
+                chemin_cfg.as_deref(),
+                &cfg,
+            )));
             app.manage(cfg);
             surveiller_accessoires(handle, capteurs);
             Ok(())
@@ -493,6 +523,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             agent_send,
             agent_stop,
+            reglages_lire,
+            reglages_changer,
             quitter,
             capteurs_etat,
             capteur_basculer,

@@ -4,6 +4,7 @@
 
 pub mod approbation;
 pub mod config;
+pub mod reglages;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{

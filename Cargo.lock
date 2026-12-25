@@ -1837,7 +1837,9 @@ dependencies = [
  "anyhow",
  "directories",
  "serde",
+ "serde_json",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "tracing",
 ]
 
@@ -1937,6 +1939,7 @@ name = "embryon-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "embryon-core",
  "embryon-evolution",

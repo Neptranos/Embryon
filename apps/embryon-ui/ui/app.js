@@ -14,7 +14,7 @@ let modeSecours = false;
 let enCours = null;          // bulle de la réponse que l'agent écrit en ce moment
 const attendues = new Map(); // numéro du message → bulle de sa réponse
 let numero = 0;              // dernier numéro donné à un message tapé
-let imageJointe = null;      // { octets: number[], url: string }
+let imageJointe = null;      // { octets: base64, url: string }
 let pret = false;
 let outilEnCours = null;     // ligne « outil » en cours dans le fil
 
@@ -76,9 +76,40 @@ function bulle(classe, texte) {
   const b = document.createElement("div");
   b.className = "bulle " + classe;
   if (texte !== undefined) b.textContent = texte;
+  if (classe === "erreur") b.setAttribute("role", "alert");
+  const bas = enBas() || classe === "moi";
   $("fil").appendChild(b);
-  $("fil").scrollTop = $("fil").scrollHeight;
+  suivre(bas);
   return b;
+}
+// On ne ramène Jérémie en bas que s'il y était : il peut relire pendant qu'elle écrit.
+function enBas() {
+  const f = $("fil");
+  return f.scrollHeight - f.scrollTop - f.clientHeight < 80;
+}
+function suivre(bas) {
+  if (bas) $("fil").scrollTop = $("fil").scrollHeight;
+}
+// Bulle d'une réponse : le texte mis en forme, puis son pied.
+function bulleEmbryon() {
+  const b = bulle("embryon");
+  const t = document.createElement("div");
+  t.className = "texte";
+  b.append(t);
+  return b;
+}
+function piedDeReponse(question, reponse, stats) {
+  const p = document.createElement("div");
+  p.className = "pied";
+  p.append(Texte.boutonCopier(() => reponse, "Copier la réponse"));
+  if (question) p.append(boutonsAvis(question, reponse));
+  if (stats) {
+    const s = document.createElement("span");
+    s.className = "stats";
+    s.textContent = stats;
+    p.append(s);
+  }
+  return p;
 }
 
 // Avis sur une réponse : 👍 = juste (Embryon pourra l'apprendre), 👎 = fausse, avec la
@@ -116,29 +147,6 @@ function boutonsAvis(question, reponse) {
   return z;
 }
 
-// Mise en forme minimale et sûre : blocs de code et `code` en ligne.
-function formater(el, texte) {
-  el.textContent = "";
-  const morceaux = texte.split(/```/);
-  morceaux.forEach((m, i) => {
-    if (i % 2 === 1) {
-      const pre = document.createElement("pre");
-      pre.textContent = m.replace(/^[a-zA-Z0-9_+-]*\n/, "");
-      el.appendChild(pre);
-    } else {
-      m.split(/`([^`\n]+)`/).forEach((t, j) => {
-        if (j % 2 === 1) {
-          const c = document.createElement("code");
-          c.textContent = t;
-          el.appendChild(c);
-        } else {
-          el.appendChild(document.createTextNode(t));
-        }
-      });
-    }
-  });
-}
-
 // Le champ reste ouvert pendant une réponse : les messages suivants attendent leur tour.
 function actualiserSaisie() {
   $("btn-envoyer").disabled = !pret;
@@ -148,7 +156,8 @@ function actualiserSaisie() {
 
 // Bulle vide où viendra la réponse au message de ce numéro.
 function attendreReponse(id) {
-  const b = bulle("embryon curseur");
+  const b = bulleEmbryon();
+  b.classList.add("curseur");
   b.dataset.brut = "";
   attendues.set(id, b);
   actualiserSaisie();
@@ -165,7 +174,20 @@ function arreter() {
   if (attendues.size) invoke("agent_stop");
 }
 $("btn-stop").addEventListener("click", arreter);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") arreter(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !fermerPanneaux()) arreter();
+});
+// Un lien d'une réponse s'ouvre dans le navigateur d'Embryon, jamais à la place de la page.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest("a[href]");
+  if (!a || a.hasAttribute("download") || a.id === "lien-secours") return;
+  e.preventDefault();
+  const url = a.getAttribute("href");
+  if (!/^https?:\/\//i.test(url)) return;
+  $("panneau-nav").hidden = false;
+  placerOnglet();
+  invoke("navigateur_aller", { url }).catch((x) => bulle("erreur", String(x)));
+});
 
 // ---------------------------------------------------------------- frappe en direct
 // Voulu par Jérémie : Embryon voit comment il écrit (hésitations, pauses, passages
@@ -260,7 +282,8 @@ function ajusterHauteur() {
 $("message").addEventListener("input", ajusterHauteur);
 
 async function joindreImage(f) {
-  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  const octets = await enBase64(f);
+  retirerImage();
   imageJointe = { octets, url: URL.createObjectURL(f) };
   $("apercu").src = imageJointe.url;
   $("piece-jointe").hidden = false;
@@ -302,26 +325,27 @@ document.addEventListener("drop", async (e) => {
 });
 async function ajouterDocument(f) {
   bulle("info", `Lecture de « ${f.name} »…`);
-  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  const octets = await enBase64(f);
   envoyer({ type: "add_document", name: f.name, bytes: octets });
 }
 function retirerImage() {
+  if (imageJointe && imageJointe.url.startsWith("blob:") && !document.querySelector(`#fil img[src="${imageJointe.url}"]`)) URL.revokeObjectURL(imageJointe.url);
   imageJointe = null;
   $("piece-jointe").hidden = true;
 }
 $("btn-retirer-image").addEventListener("click", retirerImage);
 
 $("btn-reset").addEventListener("click", () => {
+  // Une réponse en cours s'arrête d'abord : elle n'a plus de bulle où venir.
+  if (attendues.size) invoke("agent_stop");
   $("fil").textContent = "";
   envoyer({ type: "reset" });
 });
 
 // ---------------------------------------------------------------- souvenirs
 $("btn-souvenirs").addEventListener("click", () => {
-  $("panneau-souvenirs").hidden = false;
-  envoyer({ type: "list_memories", query: null });
+  if (ouvrirPanneau("panneau-souvenirs", $("btn-souvenirs"))) envoyer({ type: "list_memories", query: null });
 });
-$("btn-fermer-souvenirs").addEventListener("click", () => ($("panneau-souvenirs").hidden = true));
 let minuterie = null;
 $("recherche-souvenirs").addEventListener("input", (e) => {
   clearTimeout(minuterie);
@@ -350,10 +374,7 @@ function afficherSouvenirs(items) {
     const c = document.createElement("span");
     c.className = "contenu";
     c.textContent = s.content;
-    const x = document.createElement("button");
-    x.title = "Oublier";
-    x.textContent = "✕";
-    x.addEventListener("click", () => envoyer({ type: "forget", id: s.id }));
+    const x = boutonEffacer("Oublier ce souvenir", () => envoyer({ type: "forget", id: s.id }));
     li.append(g, c, x);
     ul.appendChild(li);
   }
@@ -409,25 +430,23 @@ listen("embryon", ({ payload: ev }) => {
         enCours.classList.remove("reflechit");
         // Morceau vide : ce qui a été affiché n'était qu'une réflexion du modèle, on l'efface.
         enCours.dataset.brut = ev.text === "" ? "" : enCours.dataset.brut + ev.text;
-        formater(enCours, enCours.dataset.brut);
-        $("fil").scrollTop = $("fil").scrollHeight;
+        Texte.ecrire(enCours.firstChild, enCours.dataset.brut, enBas, suivre);
       }
       break;
     case "answer": {
       const b = finirReponse(ev.id);
       if (b && !b.isConnected) break; // discussion effacée entre-temps
       if (b) {
-        formater(b, ev.text);
-        const s = document.createElement("span");
-        s.className = "stats";
+        const bas = enBas();
+        Texte.finir(b.firstChild, ev.text);
         const rappel = [];
         if (ev.interrompue) rappel.push("arrêtée");
         if (ev.memories_used) rappel.push(ev.memories_used + " souvenir(s)");
         if (ev.extracts_used) rappel.push(ev.extracts_used + " extrait(s)");
         if (ev.expert) rappel.push("expert " + ev.expert);
-        s.textContent = ev.gen_tps.toFixed(1) + " tok/s · contexte " + ev.ctx_used + "/" + ev.ctx_max + (rappel.length ? " · " + rappel.join(", ") : "");
-        b.appendChild(s);
-        if (ev.question && !ev.interrompue) b.appendChild(boutonsAvis(ev.question, ev.text));
+        const stats = ev.gen_tps.toFixed(1) + " tok/s · contexte " + ev.ctx_used + "/" + ev.ctx_max + (rappel.length ? " · " + rappel.join(", ") : "");
+        b.append(piedDeReponse(ev.interrompue ? "" : ev.question, ev.text, stats));
+        suivre(bas);
       }
       break;
     }
@@ -437,6 +456,15 @@ listen("embryon", ({ payload: ev }) => {
       bulle("erreur", ev.message);
       break;
     }
+    case "conversations":
+      afficherConversations(ev);
+      break;
+    case "conversation":
+      afficherConversation(ev);
+      break;
+    case "savoir":
+      afficherSavoir(ev);
+      break;
     case "memories":
       afficherSouvenirs(ev.items);
       break;
@@ -512,6 +540,17 @@ const NOMS_OUTILS = {
   creer_video: (a) => "Je prépare une vidéo : " + (a.description || "").slice(0, 80),
   retoucher_video: (a) => "Je prépare la vidéo modifiée : " + (a.consigne || "").slice(0, 80),
   executer_python: () => "J'exécute un programme Python (bac à sable)",
+  executer_code: (a) => `J'exécute un programme ${a.langage || ""} (bac à sable)`,
+  ecrire_projet: (a) => `J'écris le projet « ${a.nom || ""} »`,
+  tester_projet: (a) => `Je teste le projet « ${a.nom || ""} »`,
+  apprendre_langage: () => "Je prépare l'apprentissage d'un langage",
+  confier_tache: (a) => `Je note la tâche : ${(a.consigne || "").slice(0, 80)}`,
+  lister_taches: () => "Je relis mes tâches de fond",
+  annuler_tache: (a) => `J'arrête la tâche n° ${a.numero}`,
+  modifier_charte: () => "Je modifie ma charte",
+  revenir_charte: () => "Je reviens à ma charte précédente",
+  montrer: () => "Je te montre sur l'écran",
+  activer_outils: () => "Je sors les outils qu'il me faut",
 };
 function decrireOutil(nom, args) {
   const f = NOMS_OUTILS[nom];
@@ -625,7 +664,7 @@ listen("creation", ({ payload: c }) => {
 
 // Vidéo jointe : gardée côté Embryon pour la modifier (pas envoyée au lecteur d'images).
 async function joindreVideo(f) {
-  const octets = Array.from(new Uint8Array(await f.arrayBuffer()));
+  const octets = await enBase64(f);
   await invoke("joindre_video", { octets, nom: f.name });
   const son = f.type.startsWith("audio/");
   bulle("info", (son ? "🎵 Son joint : « " : "🎞 Vidéo jointe : « ") + f.name +
@@ -640,8 +679,7 @@ listen("accessoires", ({ payload: c }) => {
 async function joindreCapture(capteur) {
   try {
     const octets = await invoke("capturer", { capteur });
-    const blob = new Blob([new Uint8Array(octets)], { type: "image/jpeg" });
-    imageJointe = { octets, url: URL.createObjectURL(blob) };
+    imageJointe = { octets, url: "data:image/jpeg;base64," + octets };
     $("apercu").src = imageJointe.url;
     $("piece-jointe").hidden = false;
     $("message").focus();
@@ -711,10 +749,8 @@ listen("validation_close", ({ payload: d }) => {
 
 // ---------------------------------------------------------------- journal
 $("btn-journal").addEventListener("click", () => {
-  $("panneau-journal").hidden = false;
-  envoyer({ type: "list_journal", genre: $("filtre-journal").value || null });
+  if (ouvrirPanneau("panneau-journal", $("btn-journal"))) envoyer({ type: "list_journal", genre: $("filtre-journal").value || null });
 });
-$("btn-fermer-journal").addEventListener("click", () => ($("panneau-journal").hidden = true));
 $("filtre-journal").addEventListener("change", (e) => envoyer({ type: "list_journal", genre: e.target.value || null }));
 function afficherJournal(items) {
   const ul = $("liste-journal");
@@ -748,7 +784,7 @@ function placerMaintenant() {
   const vue = $("nav-vue");
   const r = vue.getBoundingClientRect();
   const recouvert = $("validations").children.length > 0
-    || !$("panneau-souvenirs").hidden || !$("panneau-journal").hidden;
+    || PANNEAUX.some((p) => !$(p).hidden);
   const visible = !$("panneau-nav").hidden && $("ecran-chat").classList.contains("actif")
     && !recouvert && r.width > 1 && r.height > 1;
   invoke("navigateur_placer", { place: { x: r.left, y: r.top, largeur: r.width, hauteur: r.height, visible } }).catch(() => {});
