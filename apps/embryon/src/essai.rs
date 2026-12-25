@@ -204,6 +204,8 @@ struct Agent {
     handle: agent::AgentHandle,
     rx: Receiver<Event>,
     delai: Duration,
+    /// Le début de la conversation a été résumé au moins une fois.
+    resume: std::cell::Cell<bool>,
 }
 
 impl Agent {
@@ -221,7 +223,12 @@ impl Agent {
         let handle = agent::spawn_with_tools(cfg.clone(), reflex, tools, move |ev| {
             let _ = tx.send(ev);
         });
-        Self { handle, rx, delai }
+        Self {
+            handle,
+            rx,
+            delai,
+            resume: Default::default(),
+        }
     }
 
     /// Attend un événement choisi ; affiche la progression, échoue sur une erreur.
@@ -238,6 +245,9 @@ impl Agent {
                     bail!("erreur de l'agent : {message}")
                 }
                 Event::Progress { message } | Event::Info { message } => {
+                    if message.contains("Je résume le début") {
+                        self.resume.set(true);
+                    }
                     println!("  … {message}")
                 }
                 Event::ToolCall { name, args } => println!("\n  [outil] {name} {args}"),
@@ -426,6 +436,44 @@ fn essai_agent(
             contient(&r, &["rouge", "red"]) && r.contains("42"),
         ));
     }
+    a.fermer()?;
+
+    println!("\n== 5) Longue conversation : résumé, puis suite ==");
+    // Petit contexte : quelques longs messages suffisent à le remplir.
+    cfg.core.n_ctx = 4096;
+    cfg.reflex.n_ctx = 4096;
+    cfg.home = tmp.join("longue");
+    let a = Agent::start(&cfg, reflex, delai);
+    a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
+    a.handle.send(Request::Create {
+        password: MOT_DE_PASSE.into(),
+    });
+    a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;
+    a.demander(
+        "On prépare mon projet Tournesol : la réunion est le 14 mars à Lyon et le budget est de \
+         5821 euros. Réponds en une phrase.",
+        None,
+    )?;
+    let remplissage =
+        "Le jardin est calme ce matin, le vent passe dans les arbres et rien ne presse. ";
+    for i in 1..=5 {
+        a.demander(
+            &format!(
+                "Texte n° {i}, sans importance :\n{}\nRéponds seulement : lu.",
+                remplissage.repeat(35)
+            ),
+            None,
+        )?;
+    }
+    let r = a.demander(
+        "Rappelle-moi le budget et la ville de la réunion de mon projet Tournesol.",
+        None,
+    )?;
+    let chiffres: String = r.chars().filter(char::is_ascii_digit).collect();
+    verdicts.push((
+        "longue conversation : début résumé sans perdre l'essentiel",
+        a.resume.get() && chiffres.contains("5821") && contient(&r, &["lyon"]),
+    ));
     a.fermer()?;
     Ok(verdicts)
 }
