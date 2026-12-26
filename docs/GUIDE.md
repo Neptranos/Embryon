@@ -34,6 +34,12 @@ joindre un fichier, télécharger un programme, agir sur un appareil, allumer un
 
 Ta box et les appareils de la maison lui sont fermés dans le navigateur. Toi, tu peux les ouvrir depuis le panneau.
 
+**Son humeur et ses initiatives.** Aux moments calmes, elle choisit elle-même son état d'esprit, d'après
+l'heure, vos échanges et tes réactions. Elle peut alors te dire quelque chose d'elle-même, au plus une
+fois par heure au départ, après une recherche sur le web s'il le faut. Dis-lui « arrête » ou mets 👎 et
+elle espace ; demande-lui « pourquoi ? » et elle s'explique. Pour couper : `initiatives = false` sous
+`[esprit]` dans `embryon.toml`.
+
 ## Sa mémoire
 
 - **Souvenirs** : ce qu'elle a retenu ; tu peux chercher, ajouter, faire oublier.
