@@ -6,7 +6,8 @@
 //! - **aucun fichier** hors de deux dossiers : la bibliothèque de Python, en lecture
 //!   seule, et un dossier de travail vide, effacé après chaque exécution ;
 //! - **aucune variable d'environnement** de Windows ni accès aux autres programmes ;
-//! - une **limite de temps** (interruption par époque) et de **mémoire**.
+//! - une **limite de temps** (interruption par époque), de **mémoire** et de **disque**
+//!   (taille et nombre de fichiers du dossier de travail, surveillés pendant l'exécution).
 //!
 //! La sortie (stdout/stderr) est capturée en mémoire, tronquée au-delà d'une taille fixe.
 
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::p1::WasiP1Ctx;
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
+use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
 
 /// Limites d'une exécution.
@@ -41,6 +42,67 @@ impl Default for Limites {
     }
 }
 
+/// Ce qu'une exécution peut écrire dans son dossier de travail, en plus des fichiers fournis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disque {
+    /// Taille totale (octets).
+    pub octets: u64,
+    /// Nombre de fichiers et de dossiers.
+    pub fichiers: u64,
+}
+
+impl Default for Disque {
+    fn default() -> Self {
+        Self {
+            octets: 256 << 20,
+            fichiers: 10_000,
+        }
+    }
+}
+
+/// Le dossier de travail est mesuré à cet intervalle : c'est la durée pendant laquelle un
+/// programme peut dépasser la limite avant d'être arrêté.
+const SURVEILLANCE: Duration = Duration::from_millis(20);
+
+/// Taille et nombre d'éléments d'un dossier, sans suivre les liens. S'arrête dès que
+/// `plafond` est dépassé : le comptage reste court même face à des milliers de fichiers.
+fn mesurer(dossier: &Path, plafond: Disque) -> Disque {
+    let mut total = Disque {
+        octets: 0,
+        fichiers: 0,
+    };
+    let mut a_voir = vec![dossier.to_path_buf()];
+    while let Some(d) = a_voir.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            total.fichiers += 1;
+            // `metadata` sur le chemin, pas `DirEntry::metadata` : sous Windows, celle-ci
+            // peut rendre une taille périmée pour un fichier encore ouvert.
+            if let Ok(m) = std::fs::symlink_metadata(e.path()) {
+                if m.is_dir() {
+                    a_voir.push(e.path());
+                } else {
+                    total.octets = total.octets.saturating_add(m.len());
+                }
+            }
+            if depasse(total, plafond) {
+                return total;
+            }
+        }
+    }
+    total
+}
+
+fn depasse(total: Disque, plafond: Disque) -> bool {
+    total.octets > plafond.octets || total.fichiers > plafond.fichiers
+}
+
+/// Pourquoi la surveillance a arrêté un programme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arret {
+    Temps,
+    Disque,
+}
+
 /// Résultat d'une exécution.
 #[derive(Debug, Clone)]
 pub struct Resultat {
@@ -50,6 +112,8 @@ pub struct Resultat {
     pub code: Option<i32>,
     /// Arrêté pour avoir dépassé le temps permis.
     pub temps_depasse: bool,
+    /// Arrêté pour avoir trop écrit dans son dossier de travail (expliqué dans `erreurs`).
+    pub disque_depasse: bool,
     pub duree: Duration,
 }
 
@@ -66,6 +130,7 @@ pub struct Bac {
     racine: Option<PathBuf>,
     /// Où créer les dossiers de travail temporaires.
     travail: PathBuf,
+    disque: Disque,
 }
 
 fn moteur() -> Result<Engine> {
@@ -133,7 +198,14 @@ impl Bac {
             module,
             racine: racine.map(Path::to_path_buf),
             travail: travail.to_path_buf(),
+            disque: Disque::default(),
         })
+    }
+
+    /// Change ce qu'un programme peut écrire dans son dossier de travail.
+    pub fn avec_disque(mut self, disque: Disque) -> Self {
+        self.disque = disque;
+        self
     }
 
     /// Exécute le module avec ces arguments. `fichiers` sont écrits dans le dossier
@@ -144,6 +216,17 @@ impl Bac {
         fichiers: &[(&str, &[u8])],
         limites: &Limites,
     ) -> Result<Resultat> {
+        self.executer_avec_entree(args, fichiers, &[], limites)
+    }
+
+    /// Comme [`executer`](Self::executer), avec un contenu à lire sur l'entrée standard.
+    pub fn executer_avec_entree(
+        &self,
+        args: &[&str],
+        fichiers: &[(&str, &[u8])],
+        entree: &[u8],
+        limites: &Limites,
+    ) -> Result<Resultat> {
         let id = format!(
             "{}-{}",
             std::process::id(),
@@ -152,7 +235,7 @@ impl Bac {
         let dossier = self.travail.join(id);
         std::fs::create_dir_all(&dossier)
             .with_context(|| format!("création de {}", dossier.display()))?;
-        let r = self.executer_dans(&dossier, args, fichiers, limites);
+        let r = self.executer_dans(&dossier, args, fichiers, entree, limites);
         let _ = std::fs::remove_dir_all(&dossier);
         r
     }
@@ -162,6 +245,7 @@ impl Bac {
         dossier: &Path,
         args: &[&str],
         fichiers: &[(&str, &[u8])],
+        entree: &[u8],
         limites: &Limites,
     ) -> Result<Resultat> {
         for (nom, octets) in fichiers {
@@ -174,6 +258,7 @@ impl Bac {
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("PYTHONUNBUFFERED", "1")
             .env("HOME", "/travail")
+            .stdin(MemoryInputPipe::new(entree.to_vec()))
             .stdout(sortie.clone())
             .stderr(erreurs.clone());
         if let Some(r) = &self.racine {
@@ -196,16 +281,36 @@ impl Bac {
         let mut linker: Linker<Etat> = Linker::new(&self.engine);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |e: &mut Etat| &mut e.wasi)?;
 
-        // Minuterie : au-delà du temps permis, le programme est interrompu.
+        // Surveillance : au-delà du temps ou de la place permis, le programme est interrompu.
+        // Les fichiers fournis ne comptent pas dans la place permise.
+        let sans_limite = Disque {
+            octets: u64::MAX,
+            fichiers: u64::MAX,
+        };
+        let depart = mesurer(dossier, sans_limite);
+        let plafond = Disque {
+            octets: depart.octets.saturating_add(self.disque.octets),
+            fichiers: depart.fichiers.saturating_add(self.disque.fichiers),
+        };
         let (fin_tx, fin_rx) = std::sync::mpsc::channel::<()>();
         let engine = self.engine.clone();
         let temps = limites.temps;
-        let minuterie = std::thread::spawn(move || {
-            if fin_rx.recv_timeout(temps).is_err() {
+        let surveille = dossier.to_path_buf();
+        let surveillance = std::thread::spawn(move || {
+            let debut = Instant::now();
+            loop {
+                let reste = temps.saturating_sub(debut.elapsed());
+                let arret = if fin_rx.recv_timeout(reste.min(SURVEILLANCE)).is_ok() {
+                    return None;
+                } else if depasse(mesurer(&surveille, plafond), plafond) {
+                    Arret::Disque
+                } else if debut.elapsed() >= temps {
+                    Arret::Temps
+                } else {
+                    continue;
+                };
                 engine.increment_epoch();
-                true
-            } else {
-                false
+                return Some(arret);
             }
         });
 
@@ -216,34 +321,43 @@ impl Bac {
             .and_then(|f| f.call(&mut store, ()));
         let duree = debut.elapsed();
         let _ = fin_tx.send(());
-        let temps_depasse = minuterie.join().unwrap_or(false);
+        let arret = surveillance.join().unwrap_or(None);
         drop(store);
+        let temps_depasse = arret == Some(Arret::Temps);
+        // Un programme qui finit entre deux mesures est jugé sur ce qu'il laisse.
+        let disque_depasse =
+            arret == Some(Arret::Disque) || depasse(mesurer(dossier, plafond), plafond);
 
+        let sortie = String::from_utf8_lossy(&sortie.contents()).into_owned();
+        let mut erreurs = String::from_utf8_lossy(&erreurs.contents()).into_owned();
         let code = match issue {
-            Ok(()) => Some(0),
-            Err(e) => {
-                if let Some(x) = e.downcast_ref::<I32Exit>() {
-                    Some(x.0)
-                } else if temps_depasse {
-                    None
-                } else {
-                    // Piège (mémoire dépassée, instruction invalide…) : rapporté comme erreur.
-                    let texte = String::from_utf8_lossy(&erreurs.contents()).into_owned();
-                    return Ok(Resultat {
-                        sortie: String::from_utf8_lossy(&sortie.contents()).into_owned(),
-                        erreurs: format!("{texte}\n[programme arrêté : {e:#}]"),
-                        code: None,
-                        temps_depasse: false,
-                        duree,
-                    });
-                }
+            _ if disque_depasse => {
+                erreurs.push_str(&format!(
+                    "\n[programme arrêté : il a trop écrit dans son dossier de travail ; limite : \
+                     {} Mo et {} fichiers]",
+                    self.disque.octets >> 20,
+                    self.disque.fichiers
+                ));
+                None
             }
+            Ok(()) => Some(0),
+            Err(e) => match e.downcast_ref::<I32Exit>() {
+                Some(x) => Some(x.0),
+                None => {
+                    if !temps_depasse {
+                        // Piège (mémoire dépassée, instruction invalide…) : rapporté comme erreur.
+                        erreurs.push_str(&format!("\n[programme arrêté : {e:#}]"));
+                    }
+                    None
+                }
+            },
         };
         Ok(Resultat {
-            sortie: String::from_utf8_lossy(&sortie.contents()).into_owned(),
-            erreurs: String::from_utf8_lossy(&erreurs.contents()).into_owned(),
+            sortie,
+            erreurs,
             code,
             temps_depasse,
+            disque_depasse,
             duree,
         })
     }
@@ -306,6 +420,21 @@ impl Python {
         // Pas de -I : il retirerait le dossier du script des chemins d'import.
         self.bac
             .executer(&["python", "-E", "-s", &chemin], fichiers, limites)
+    }
+
+    /// Exécute un script Python qui lit `entree` sur son entrée standard.
+    pub fn executer_avec_entree(
+        &self,
+        code: &str,
+        entree: &[u8],
+        limites: &Limites,
+    ) -> Result<Resultat> {
+        self.bac.executer_avec_entree(
+            &["python", "-I", "/travail/script.py"],
+            &[("script.py", code.as_bytes())],
+            entree,
+            limites,
+        )
     }
 
     /// Exécute un script Python.
