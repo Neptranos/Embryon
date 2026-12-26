@@ -7,13 +7,15 @@ use anyhow::{anyhow, bail, Result};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow,
     GetWindowThreadProcessId, IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos,
-    ShowWindowAsync, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV, HWND_BOTTOM,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    ShowWindowAsync, WindowFromPoint, EVENT_OBJECT_STATECHANGE, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, OBJID_WINDOW, SET_WINDOW_POS_FLAGS,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE,
 };
 
 use super::fenetres::{classe, est_a_moi, pid};
@@ -107,6 +109,14 @@ pub enum Montree {
     Couverte(HWND, HWND),
 }
 
+/// Chromium ne remarque pas un simple changement d'empilement : cet événement lui fait revoir ce
+/// qui est couvert.
+fn signaler(w: HWND) {
+    pause(30);
+    // SAFETY: simple avis donné aux programmes à l'écoute.
+    unsafe { NotifyWinEvent(EVENT_OBJECT_STATECHANGE, w, OBJID_WINDOW.0, 0) };
+}
+
 const SANS_BOUGER: SET_WINDOW_POS_FLAGS =
     SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_ASYNCWINDOWPOS.0);
 
@@ -118,6 +128,7 @@ impl Montree {
             if !f.reduite {
                 let devant = GetWindow(w, GW_HWNDPREV).unwrap_or(HWND_TOP);
                 let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SANS_BOUGER);
+                signaler(w);
                 return Self::Couverte(w, devant);
             }
             let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
@@ -146,6 +157,7 @@ impl Drop for Montree {
                     let _ = SetWindowPos(w, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SANS_BOUGER);
                     if active != w {
                         let _ = SetWindowPos(w, Some(devant), 0, 0, 0, 0, SANS_BOUGER);
+                        signaler(w);
                     }
                 }
                 _ => {}
