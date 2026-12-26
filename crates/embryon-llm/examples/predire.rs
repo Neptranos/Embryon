@@ -20,14 +20,13 @@ fn main() -> Result<()> {
         ..LoadOptions::default()
     };
     let coeur = engine.load(a[1].as_ref(), &opts)?;
-    let assistant = engine.load(a[2].as_ref(), &opts)?;
     let so = SessionOptions::default();
     for temperature in [0.0, 1.0] {
         let mut textes: Vec<Vec<String>> = Vec::new();
         for avec in [false, true] {
             let mut s = coeur.chat(&so, "Tu réponds en français.", temperature)?;
             if avec {
-                s.accelerer(&assistant)?;
+                s.accelerer(engine.load(a[2].as_ref(), &opts)?)?;
             }
             println!(
                 "T={temperature} assistant={avec}, carte libre : {:?} Mo",

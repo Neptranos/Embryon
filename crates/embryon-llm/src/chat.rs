@@ -298,7 +298,7 @@ fn seed() -> u32 {
 
 impl<'m> ChatSession<'m> {
     /// Branche l'assistant du modèle, qui devine les tokens pour écrire plus vite.
-    pub fn accelerer(&mut self, assistant: &'m Model<'_>) -> Result<()> {
+    pub fn accelerer(&mut self, assistant: Model<'m>) -> Result<()> {
         // SAFETY: `predicteur` est déclaré avant `ctx`, donc détruit avant lui, et `ctx` ne
         // quitte jamais la session.
         self.predicteur = Some(unsafe {
@@ -307,7 +307,7 @@ impl<'m> ChatSession<'m> {
         Ok(())
     }
 
-    /// Débranche l'assistant (sa mémoire peut alors être rendue).
+    /// Débranche l'assistant et rend sa mémoire.
     pub fn ralentir(&mut self) {
         self.predicteur = None;
     }

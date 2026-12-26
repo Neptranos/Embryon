@@ -32,20 +32,23 @@ pub enum Coeur {
 impl Coeur {
     /// Fichiers de ce cœur (noms donnés par `scripts/windows/installer.ps1`).
     pub fn modele(self) -> ModelSpec {
-        let (file, mmproj) = match self {
+        let (file, mmproj, assistant) = match self {
             Self::Gemma4 => (
                 "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf",
                 "mmproj-gemma-4-26B-A4B-it-F16.gguf",
+                Some("mtp-gemma-4-26B-A4B-it.gguf"),
             ),
             // En deux morceaux : le second (table de n-grammes) est lu sur le disque.
             Self::Qwen4 => (
                 "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
                 "mmproj-Qwen4-35B-A3B-BF16.gguf",
+                None,
             ),
         };
         ModelSpec {
             file: file.into(),
             mmproj: Some(mmproj.into()),
+            assistant: assistant.map(Into::into),
             ..ModelSpec::default()
         }
     }
@@ -79,6 +82,9 @@ pub struct ModelSpec {
     pub moe_couches_ram: Option<u32>,
     /// Projecteur d'images (`mmproj`) : permet au modèle de lire des images.
     pub mmproj: Option<PathBuf>,
+    /// Petit modèle qui devine les tokens du cœur pour écrire plus vite (facultatif : chargé
+    /// seulement s'il est là et si la carte garde assez de place).
+    pub assistant: Option<PathBuf>,
 }
 
 impl Default for ModelSpec {
@@ -91,6 +97,7 @@ impl Default for ModelSpec {
             moe_on_cpu: false,
             moe_couches_ram: None,
             mmproj: None,
+            assistant: None,
         }
     }
 }

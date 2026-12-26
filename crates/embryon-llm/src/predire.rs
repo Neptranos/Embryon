@@ -22,7 +22,9 @@ const ESSAI: u32 = 48;
 
 /// Le devineur branché sur une conversation.
 pub(crate) struct Predicteur<'m> {
+    // Détruit avant `_assistant`, vers lequel il pointe.
     mtp: MtpAssistant<'m>,
+    _assistant: Box<Model<'m>>,
     /// L'état du dernier token lu par le cœur lui est connu.
     pret: bool,
     /// Token deviné, déjà dans le contexte juste après la conversation.
@@ -39,7 +41,7 @@ impl<'m> Predicteur<'m> {
     /// Le résultat pointe vers `ctx` : il doit être détruit avant lui.
     pub(crate) unsafe fn brancher(
         coeur: &llama_cpp_2::model::LlamaModel,
-        assistant: &'m Model<'_>,
+        assistant: Model<'m>,
         ctx: &mut LlamaContext<'m>,
         opts: &SessionOptions,
     ) -> Result<Self> {
@@ -48,9 +50,12 @@ impl<'m> Predicteur<'m> {
             bail!("cet assistant ({arch}) n'est pas fait pour ce modèle");
         }
         let params = opts.to_params().with_context_type(LlamaContextType::Mtp);
-        let brouillon = assistant
+        let assistant = Box::new(assistant);
+        // SAFETY: la boîte ne bouge plus et vit autant que `mtp`, seul à s'en servir.
+        let fixe: &'m Model<'m> = unsafe { &*std::ptr::from_ref(&*assistant) };
+        let brouillon = fixe
             .model
-            .new_context_with_ctx_other(assistant.backend(), params, ctx)
+            .new_context_with_ctx_other(fixe.backend(), params, ctx)
             .context("contexte de l'assistant")?;
         let mtp = unsafe {
             MtpAssistant::new(
@@ -66,6 +71,7 @@ impl<'m> Predicteur<'m> {
         .context("branchement de l'assistant")?;
         Ok(Self {
             mtp,
+            _assistant: assistant,
             pret: false,
             devine: None,
             proposes: 0,

@@ -466,6 +466,43 @@ fn charger_modele<'e>(
     }
 }
 
+/// Place libre qu'il faut sur la carte pour brancher l'assistant : ~200 Mo pour lui, et de quoi
+/// absorber les pointes de Windows et des autres programmes (400 Mo relevés le 26/12).
+const PLACE_ASSISTANT: usize = 900 << 20;
+/// En dessous, la carte est trop pleine : rendre l'assistant, puis raccourcir le contexte.
+const PLACE_JUSTE: usize = 400 << 20;
+/// En dessous, il faut aussi déplacer des experts en RAM.
+const PLACE_CRITIQUE: usize = 200 << 20;
+
+/// Branche le petit modèle qui fait écrire plus vite, s'il est là et si la carte a la place.
+fn brancher_assistant<'m>(
+    engine: &'m Engine,
+    cfg: &Config,
+    spec: &ModelSpec,
+    session: &mut ChatSession<'m>,
+) {
+    let Some(chemin) = spec.assistant.as_ref().map(|a| cfg.model_path(a)) else {
+        return;
+    };
+    let place = engine
+        .gpu_free_memory()
+        .is_none_or(|l| l >= PLACE_ASSISTANT);
+    if session.acceleree() || !place || !chemin.is_file() {
+        return;
+    }
+    let options = LoadOptions {
+        n_gpu_layers: spec.n_gpu_layers,
+        ..LoadOptions::default()
+    };
+    match engine
+        .load(&chemin, &options)
+        .and_then(|a| session.accelerer(a))
+    {
+        Ok(()) => tracing::info!("assistant branché : écriture plus rapide"),
+        Err(e) => tracing::warn!("assistant non branché : {e:#}"),
+    }
+}
+
 /// Reste-t-il assez de mémoire vive pour le second niveau, sans gêner le reste du PC ?
 fn place_pour_second(chemin: &Path) -> bool {
     let besoin = Poids::lire(chemin).map_or(0, |p| p.ram_sur_processeur()) + (1 << 30);
@@ -1258,6 +1295,7 @@ fn run(
             let mut carte_vide = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
+            brancher_assistant(&engine, cfg, spec, &mut session);
             if disc.fil.vide() {
                 disc.groupes = contexte::groupes_de_depart(ctx_max as usize);
             }
@@ -1426,8 +1464,18 @@ fn run(
                         // la place plutôt que de ralentir tous les deux. Deux minutes de suite,
                         // pour ne pas réagir à un pic.
                         let libre = engine.gpu_free_memory();
-                        let serree = spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < 200 << 20);
+                        let moins_de = |place: usize| {
+                            spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
+                        };
+                        let serree = moins_de(PLACE_JUSTE);
                         carte_pleine = if serree { carte_pleine + 1 } else { 0 };
+                        if serree && session.acceleree() {
+                            tracing::info!("carte presque pleine : assistant débranché");
+                            session.ralentir();
+                            carte_pleine = 0;
+                            continue;
+                        }
+                        brancher_assistant(&engine, cfg, spec, &mut session);
                         let auto = spec.moe_couches_ram.is_none()
                             && !spec.moe_on_cpu
                             && spec.file != cfg.reflex.file;
@@ -1439,7 +1487,11 @@ fn run(
                                 l > poids.experts_des_couches(couches_ram) + (700 << 20)
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
-                        if (auto && carte_pleine >= 2 && couches_ram + 3 < COUCHES_MAX)
+                        if (auto
+                            && carte_pleine >= 2
+                            && moins_de(PLACE_CRITIQUE)
+                            && (spec.n_ctx > 0 || ctx_max <= 16_384)
+                            && couches_ram + 3 < COUCHES_MAX)
                             || carte_vide >= 10
                         {
                             if !large {
