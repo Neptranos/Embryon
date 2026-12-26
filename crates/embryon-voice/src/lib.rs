@@ -14,6 +14,7 @@
 
 pub mod coupure;
 pub mod dialogue;
+pub mod graphie;
 pub mod prononcer;
 pub mod resample;
 pub mod text;
