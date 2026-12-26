@@ -119,6 +119,10 @@ pub struct GenStats {
     pub appel_coupe: bool,
     /// Réponse arrêtée à la demande de l'utilisateur.
     pub interrompue: bool,
+    /// Tokens de réflexion, jamais montrés.
+    pub pensees: usize,
+    /// Texte écrit puis effacé, parce que le modèle l'a refermé comme une réflexion (octets).
+    pub efface: usize,
 }
 
 /// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
@@ -167,6 +171,9 @@ pub struct ChatSession<'m> {
     reflexion: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
+    /// La génération en cours continue un texte déjà commencé : ses premières lignes vides
+    /// comptent.
+    suite: bool,
     /// Le contexte s'arrête entre deux tours (invite lue d'avance) : rien à refermer.
     entre_tours: bool,
     /// Début d'un message pas encore envoyé, déjà lu dans le cache après `n_past`.
@@ -218,6 +225,7 @@ impl<'e> Model<'e> {
             amorce: Vec::new(),
             reflexion: 0,
             direct: false,
+            suite: false,
             entre_tours: false,
             famille,
             avance: Vec::new(),
@@ -831,6 +839,42 @@ impl<'m> ChatSession<'m> {
         self.eval_text(text, max_tokens, on_text)
     }
 
+    /// Reprend une réponse coupée faute de place : `user` est reposé dans un contexte neuf,
+    /// et le modèle continue `debut` au mot près, sans réfléchir de nouveau. Ne rend que la
+    /// suite.
+    pub fn continuer(
+        &mut self,
+        user: &str,
+        debut: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        self.abandon_tool_call();
+        let direct = std::mem::replace(&mut self.direct, true);
+        let text = self.turn_text(user) + debut;
+        self.direct = direct;
+        self.suite = true;
+        let r = self.eval_text(text, max_tokens, on_text);
+        self.suite = false;
+        r
+    }
+
+    /// Continue la dernière réponse, coupée par sa limite de longueur alors qu'il reste de la
+    /// place dans le contexte. `None` s'il n'en reste pas assez.
+    pub fn poursuivre(
+        &mut self,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<Option<(String, GenStats)>> {
+        if !self.close_pending || self.occupe + RESERVE_MIN > self.n_ctx {
+            return Ok(None);
+        }
+        self.suite = true;
+        let r = self.generate(0, 0.0, -1, max_tokens, on_text);
+        self.suite = false;
+        r.map(Some)
+    }
+
     /// Lit un texte brut (au format du modèle) puis génère la suite.
     fn eval_text(
         &mut self,
@@ -939,8 +983,9 @@ impl<'m> ChatSession<'m> {
         let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.occupe));
         let (pensee_ouvre, pensee_ferme) = self.famille.pensee();
         let (appel_ouvre, appel_ferme) = self.famille.appel();
-        let mut dans_pensee = self.famille.commence_en_pensee(self.volonte());
+        let mut dans_pensee = !self.suite && self.famille.commence_en_pensee(self.volonte());
         let mut pensees = 0usize;
+        let mut efface = 0usize;
         // Jeton de fin de réflexion, imposé quand le budget est épuisé.
         let fin_pensee = vocab
             .tokenize(pensee_ferme.as_bytes(), false, true)
@@ -1003,6 +1048,7 @@ impl<'m> ChatSession<'m> {
                 dans_pensee = false;
                 let _ = utf8.flush();
                 if !answer.is_empty() {
+                    efface += answer.len();
                     answer.clear();
                     on_text("");
                 }
@@ -1011,7 +1057,7 @@ impl<'m> ChatSession<'m> {
                 pensees += 1;
             } else if !vocab.is_control(tok) {
                 let mut piece = utf8.push(&vocab.token_to_piece(tok, false, None));
-                if answer.is_empty() {
+                if answer.is_empty() && !self.suite {
                     // Lignes vides entre la réflexion et la réponse.
                     piece = piece.trim_start_matches('\n').to_owned();
                 }
@@ -1049,6 +1095,8 @@ impl<'m> ChatSession<'m> {
                 tronquee,
                 appel_coupe: tronquee && call.is_some(),
                 interrompue,
+                pensees,
+                efface,
             },
         ))
     }

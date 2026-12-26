@@ -484,6 +484,8 @@ struct Discussion {
     groupes: BTreeSet<&'static str>,
     /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
     poses: Vec<serde_json::Value>,
+    /// Elle parle d'elle-même (création finie) : n'avoir rien à ajouter est permis.
+    silence_permis: bool,
 }
 
 /// Copie du coffre, si la dernière date de plus de 20 h, et deuxième copie sur un autre
@@ -509,6 +511,8 @@ fn prechauffer(session: &mut ChatSession<'_>) {
 
 /// Limite d'une réponse, en tokens (la place restante limite aussi).
 const REPONSE_MAX: usize = 8192;
+/// Nombre de fois où elle continue seule une réponse coupée.
+const SUITES_MAX: usize = 2;
 
 impl Discussion {
     fn systeme(&self, tools: Option<&dyn ToolBox>) -> String {
@@ -582,6 +586,37 @@ impl Discussion {
         );
     }
 
+    /// Suite d'une réponse coupée en plein texte : dans le même contexte s'il reste de la
+    /// place, sinon dans un contexte résumé où ce début est repris au mot près.
+    fn suite_de(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        prompt: &str,
+        acquis: &[String],
+        texte: &str,
+        tools: &Option<Box<dyn ToolBox>>,
+        emit: &dyn Fn(Event),
+    ) -> Result<(String, embryon_llm::GenStats)> {
+        let on_token = |piece: &str| {
+            emit(Event::Token {
+                text: piece.to_owned(),
+            })
+        };
+        if let Some(r) = session.poursuivre(REPONSE_MAX, on_token)? {
+            return Ok(r);
+        }
+        self.reconstruire(session, tools.as_deref(), emit);
+        let demande = if acquis.is_empty() {
+            prompt.to_owned()
+        } else {
+            reprise(prompt, acquis)
+        };
+        let max = session.n_ctx() / 4;
+        let demande = contexte::couper(&demande, max, &|t| session.compter(t));
+        let debut = fin_de(texte, max, &|t| session.compter(t));
+        session.continuer(&demande, debut, REPONSE_MAX, on_token)
+    }
+
     /// Répond à un message : appels d'outils compris, et sans jamais buter sur un
     /// contexte plein (il est alors résumé, et la demande reprise où elle en était).
     #[allow(clippy::too_many_arguments)]
@@ -608,6 +643,8 @@ impl Discussion {
         let mut etapes = 0;
         let mut reprises = 0;
         let mut relancee = false;
+        let mut vide = false;
+        let mut suites = 0;
         // Un travail se poursuivra vraiment après la réponse (création, tâche de fond).
         let mut suite_prevue = false;
         // Ce que les outils ont déjà donné, pour une reprise en contexte neuf.
@@ -658,7 +695,53 @@ impl Discussion {
                         .into();
                     continue 'demande;
                 }
+                // Coupée en plein texte : elle continue seule, au mot près.
+                if stats.tronquee
+                    && !stats.appel_coupe
+                    && !texte.is_empty()
+                    && suites < SUITES_MAX
+                    && !radote(&texte)
+                {
+                    suites += 1;
+                    let suite = match self.suite_de(session, prompt, &acquis, &texte, &tools, emit)
+                    {
+                        Ok(r) => r,
+                        // Ce qui est écrit reste écrit.
+                        Err(e) => {
+                            tracing::warn!("suite de la réponse : {e:#}");
+                            return Ok((answer, stats));
+                        }
+                    };
+                    answer.push_str(&suite.0);
+                    texte.push_str(&suite.0);
+                    stats = suite.1;
+                    continue;
+                }
                 let Some(call) = session.take_tool_call() else {
+                    // Jérémie ne doit jamais recevoir une réponse vide.
+                    if answer.trim().is_empty() && !self.silence_permis {
+                        tracing::warn!(
+                            "réponse vide : {} tokens écrits, dont {} de réflexion ; {} octets \
+                             effacés ; coupée : {}",
+                            stats.gen_tokens,
+                            stats.pensees,
+                            stats.efface,
+                            stats.tronquee
+                        );
+                        if !vide {
+                            vide = true;
+                            images.clear();
+                            session.set_direct(true);
+                            message = "[Note du système, pas écrite par Jérémie : ta réponse \
+                                       était vide, il n'a rien reçu. Réponds-lui maintenant, \
+                                       directement, avec ce que tu sais déjà.]"
+                                .into();
+                            continue 'demande;
+                        }
+                        answer = reponse_de_secours(&acquis);
+                        on_token(&answer);
+                        return Ok((answer, stats));
+                    }
                     // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.
                     if tools.is_some() && !relancee && !suite_prevue && contexte::promesse(&texte) {
                         relancee = true;
@@ -786,6 +869,46 @@ impl Discussion {
     }
 }
 
+/// Ce que Jérémie lit si le modèle n'a rien écrit, même relancé.
+fn reponse_de_secours(acquis: &[String]) -> String {
+    let fait = match acquis.last() {
+        Some(a) => format!(
+            " Ce que j'avais fait juste avant : {}.",
+            a.chars().take(200).collect::<String>()
+        ),
+        None => String::new(),
+    };
+    format!(
+        "Je n'ai pas réussi à écrire ma réponse, même en recommençant.{fait} Redemande-le-moi, \
+         si possible avec d'autres mots."
+    )
+}
+
+/// Le modèle tourne en rond : la fin de son texte y est déjà plusieurs fois.
+fn radote(texte: &str) -> bool {
+    let debut = texte
+        .char_indices()
+        .rev()
+        .nth(79)
+        .map_or(texte.len(), |(i, _)| i);
+    let fin = &texte[debut..];
+    !fin.trim().is_empty() && texte.matches(fin).count() >= 4
+}
+
+/// Fin d'un texte, `max` tokens au plus.
+fn fin_de<'a>(texte: &'a str, max: usize, compter: &dyn Fn(&str) -> usize) -> &'a str {
+    let mut fin = texte;
+    while compter(fin) > max {
+        let n = fin.chars().count() / 4;
+        let coupe = fin
+            .char_indices()
+            .nth(n.max(1))
+            .map_or(fin.len(), |(i, _)| i);
+        fin = &fin[coupe..];
+    }
+    fin
+}
+
 /// Demande reprise dans un contexte neuf, avec ce que les outils ont déjà donné.
 fn reprise(prompt: &str, acquis: &[String]) -> String {
     format!(
@@ -857,6 +980,7 @@ fn run(
         fil: Fil::default(),
         groupes: BTreeSet::new(),
         poses: Vec::new(),
+        silence_permis: false,
     };
     recuperer_echange_coupe(&memory)?;
     let mut conversation = memory.new_conversation()?;
@@ -1022,6 +1146,7 @@ fn run(
                         disc.reconstruire(&mut session, tools.as_deref(), emit);
                         deleguees.clear();
                     }
+                    disc.silence_permis = true;
                     let r = disc.repondre(
                         &mut session,
                         &mut vision,
@@ -1036,6 +1161,7 @@ fn run(
                         s.image.as_deref(),
                         emit,
                     );
+                    disc.silence_permis = false;
                     match r {
                         Ok((texte, stats)) => {
                             contexte::ranger_poses(

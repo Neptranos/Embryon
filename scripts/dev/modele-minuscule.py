@@ -4,6 +4,7 @@ Un vrai GGUF que llama.cpp charge, mais qui écrit des lettres au hasard : il pe
 tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte graphique.
 - `bavard.gguf` ne finit presque jamais sa réponse ;
 - `bref.gguf` la finit au bout de quelques dizaines de lettres ;
+- `muet.gguf` la finit aussitôt, sans rien écrire ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -134,4 +135,5 @@ if __name__ == "__main__":
     dossier = Path(sys.argv[1])
     fabriquer(dossier / "bavard.gguf", 1_000_000)
     fabriquer(dossier / "bref.gguf", 60)
+    fabriquer(dossier / "muet.gguf", 1e-6)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

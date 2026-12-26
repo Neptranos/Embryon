@@ -202,8 +202,24 @@ fn stop_arrete_la_reponse_et_la_suivante_repart() {
     // Le suivant est lu normalement, jusqu'à la limite de place.
     e.envoyer(3, "Reprends.");
     let (texte, occupe, interrompue) = e.reponse(3);
-    assert!(!interrompue && !texte.is_empty() && occupe < 8192);
+    assert!(!interrompue && occupe < 8192);
+    // Coupée faute de place, elle a continué seule dans un contexte résumé.
+    assert!(texte.chars().count() > 8192, "{}", texte.chars().count());
     e.agent.send(Request::Reset);
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn jamais_de_reponse_vide() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("muet");
+    let e = Essai::ouvrir(config(&d, "muet.gguf"), true);
+    for i in 1..=2 {
+        e.envoyer(i, "Regarde mon écran.");
+        let (texte, _, interrompue) = e.reponse(i);
+        assert!(!interrompue && texte.contains("pas réussi"), "« {texte} »");
+    }
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }

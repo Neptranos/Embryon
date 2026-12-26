@@ -110,7 +110,8 @@ impl Famille {
             // canal : les couper trop tôt leur fait rater la réponse.
             (0, Self::Gemma4 { pensee_vide: false }) => (max_tokens / 2).max(64),
             (0, _) => 64,
-            (b, _) => b.max(64),
+            // Toujours garder autant de place pour la réponse que pour la réflexion.
+            (b, _) => b.min(max_tokens / 2).max(64),
         }
     }
 
