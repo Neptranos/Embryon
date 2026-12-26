@@ -161,8 +161,9 @@ struct Intervention {
 }
 
 impl Intervention {
-    /// `cede` : il s'arrête une seconde après l'avoir entendue commencer.
-    fn jouer(l: &mut Listener, voix: &[f32], mot: &[f32], cede: bool) -> Self {
+    /// Il dit `voix`, puis `suite` dès qu'elle prend la parole, que ce soit tôt ou tard : la
+    /// voix de synthèse place ses pauses au hasard. `cede` : il s'arrête une seconde après.
+    fn jouer(l: &mut Listener, voix: &[f32], suite: &[f32], mot: &[f32], cede: bool) -> Self {
         let pas = SAMPLE_RATE as usize / 50;
         let secondes = |n: usize| n as f32 / SAMPLE_RATE as f32;
         let mut r = Self::default();
@@ -170,7 +171,8 @@ impl Intervention {
         let mut debut = None;
         let mut suspendue = 0;
         let mut muette = false;
-        for t in (0..voix.len() + 12 * SAMPLE_RATE as usize).step_by(pas) {
+        let fin = voix.len() + suite.len() + mot.len() + 3 * SAMPLE_RATE as usize;
+        for t in (0..fin).step_by(pas) {
             let dite = debut.map_or(0, |d| t.saturating_sub(d + suspendue));
             let joue = dite > 0 && dite < mot.len() && r.coupee_s.is_none();
             if joue && muette {
@@ -178,7 +180,11 @@ impl Intervention {
             }
             let parle = !cede || dite < SAMPLE_RATE as usize;
             let son: Vec<f32> = (t..t + pas)
-                .map(|i| voix.get(i).copied().filter(|_| parle).unwrap_or(0.0))
+                .map(|i| match debut {
+                    Some(d) if t >= d => suite.get(i - d),
+                    _ => voix.get(i),
+                })
+                .map(|x| x.copied().filter(|_| parle).unwrap_or(0.0))
                 .collect();
             for h in l.feed(&son, joue) {
                 match h {
@@ -203,6 +209,22 @@ impl Intervention {
 
 fn silence(s: f32) -> Vec<f32> {
     vec![0.0; (s * SAMPLE_RATE as f32) as usize]
+}
+
+/// La même voix, dite d'une traite : la synthèse place au hasard des pauses de plus d'une
+/// demi-seconde, qui finiraient la phrase avant qu'Embryon ait pu intervenir.
+fn d_une_traite(voix: &[f32]) -> Vec<f32> {
+    let trame = SAMPLE_RATE as usize / 50;
+    let mut calmes = 0;
+    voix.chunks(trame)
+        .filter(|t| {
+            let calme = t.iter().map(|x| x * x).sum::<f32>() / (t.len() as f32) < 3e-5;
+            calmes = if calme { calmes + 1 } else { 0 };
+            calmes <= 12
+        })
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// Taux d'erreur de mots approximatif (sur texte normalisé).
@@ -565,24 +587,25 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
 
     // 7. Elle intervient avant la fin d'une longue phrase (casque) : s'il s'arrête, elle va
     //    au bout et sa phrase n'est pas perdue ; s'il continue, elle lui laisse la parole.
-    //    Elle parle assez longtemps pour qu'il reprenne avant sa fin, même après une pause.
     let (mot, _) = synth(
         EMBRYON,
         "Attends, ce port est quatre fois plus lent que le premier. Ta carte y perdrait une bonne \
          partie de sa vitesse, et tu le verrais tout de suite dans les jeux.",
     )?;
-    let debut =
-        "Je voudrais installer la nouvelle carte dans le second port de la machine, parce que le \
-                 premier est déjà pris par la carte son que j'utilise tous les jours";
-    let (longue, _) = synth(
+    let (voix, _) = synth(
         a.utilisateur,
-        &format!(
-            "{debut}, et puis il faudrait aussi vérifier que le boîtier se referme bien, que les \
-             câbles passent derrière, et que le ventilateur du bas tourne encore."
-        ),
+        "Je voudrais installer la nouvelle carte dans le second port de la machine, parce que le \
+         premier est déjà pris par la carte son que j'utilise tous les jours, et que je ne veux \
+         surtout pas la débrancher pour le moment.",
     )?;
+    let (suite, _) = synth(
+        a.utilisateur,
+        "Et puis il faudrait aussi vérifier que le boîtier se referme bien, que les câbles \
+         passent derrière, et que le ventilateur du bas tourne encore.",
+    )?;
+    let (voix, suite) = (d_une_traite(&voix), d_une_traite(&suite));
     for (nom, cede) in [("il s'arrête", true), ("il continue", false)] {
-        let i = Intervention::jouer(&mut listener, &longue, &mot, cede);
+        let i = Intervention::jouer(&mut listener, &voix, &suite, &mot, cede);
         rep.check(
             i.lue_s.is_some(),
             &format!(
@@ -630,7 +653,15 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::wer;
+    use super::{d_une_traite, wer};
+
+    #[test]
+    fn pauses_raccourcies() {
+        let mut v = vec![0.2; 16_000];
+        v.extend(vec![0.0; 16_000]);
+        v.extend(vec![0.2; 16_000]);
+        assert_eq!(d_une_traite(&v).len(), 32_000 + 12 * 320);
+    }
 
     #[test]
     fn taux_d_erreur() {

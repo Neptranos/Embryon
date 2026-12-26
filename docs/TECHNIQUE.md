@@ -23,6 +23,12 @@
 - Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
   garde le cache KV valide d'un tour à l'autre.
 
+- Le cœur est au choix (Gemma 4, Qwen4) : tout ce qui dépend de la famille passe par `embryon-llm/src/format.rs` et
+  `placement.rs`. Qwen4 ne revient pas en arrière dans son contexte : garder un repère (`SeqState`) avant toute
+  lecture d'avance. Ses cadres d'image sont en x, y ; toujours écrire l'ordre et l'échelle 0-1000 dans la consigne.
+- Le moteur est copié dans `vendor/` : lire `vendor/llama-cpp-sys-2/README.md` avant d'en changer la version.
+- Le kit Vulkan fournit aussi Shaderc ; llama.cpp demande glslang 16.6.0 au moins, juste ce qu'a le kit 1.4.363.1.
+
 ## Points de vigilance CI
 
 - Dépôt **public** depuis le 2026-12-15 (minutes Actions illimitées). Le runner GPU est verrouillé

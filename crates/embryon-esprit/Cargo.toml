@@ -17,4 +17,5 @@ embryon-core.workspace = true
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "component"] }
 
 [dev-dependencies]
+embryon-avatar.workspace = true
 tempfile = "3"

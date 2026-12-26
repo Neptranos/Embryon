@@ -18,6 +18,48 @@ use serde::{Deserialize, Serialize};
 /// Témoin du cœur retenu par la comparaison « sans censure » (dans le dossier des modèles).
 pub const COEUR_CHOISI: &str = "coeur-choisi.txt";
 
+/// Modèle de base du cœur, au choix : Embryon marche avec l'un comme avec l'autre.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Coeur {
+    /// Gemma 4 26B-A4B (Google).
+    #[default]
+    Gemma4,
+    /// Qwen4-35B-A3B (Alibaba).
+    Qwen4,
+}
+
+impl Coeur {
+    /// Fichiers de ce cœur (noms donnés par `scripts/windows/installer.ps1`).
+    pub fn modele(self) -> ModelSpec {
+        let (file, mmproj) = match self {
+            Self::Gemma4 => (
+                "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf",
+                "mmproj-gemma-4-26B-A4B-it-F16.gguf",
+            ),
+            // En deux morceaux : le second (table de n-grammes) est lu sur le disque.
+            Self::Qwen4 => (
+                "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+                "mmproj-Qwen4-35B-A3B-BF16.gguf",
+            ),
+        };
+        ModelSpec {
+            file: file.into(),
+            mmproj: Some(mmproj.into()),
+            ..ModelSpec::default()
+        }
+    }
+
+    /// Lit « gemma4 » ou « qwen4 ».
+    pub fn lire(s: &str) -> Result<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "gemma4" => Ok(Self::Gemma4),
+            "qwen4" => Ok(Self::Qwen4),
+            autre => anyhow::bail!("cœur inconnu : « {autre} » (choix : gemma4, qwen4)"),
+        }
+    }
+}
+
 /// Un modèle GGUF et ses réglages de chargement.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -30,8 +72,7 @@ pub struct ModelSpec {
     pub n_ctx: u32,
     /// Réflexion avant de répondre aux demandes difficiles : tokens au plus (0 = jamais).
     pub reflexion: u32,
-    /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
-    /// (utile si le modèle ne tient pas entièrement sur la carte).
+    /// Garder tous les poids des experts MoE en RAM plutôt qu'en VRAM.
     pub moe_on_cpu: bool,
     /// Nombre de couches dont les experts restent en RAM ; absent : choisi selon la place
     /// libre sur la carte (un navigateur ouvert, par exemple).
@@ -300,8 +341,13 @@ pub struct AvatarConfig {
     /// Coups d'œil réfléchis au plus par heure.
     pub coups_d_oeil_par_heure: u32,
     /// Fenêtres qu'elle ne regarde jamais (mots cherchés dans le titre ou le programme, sans
-    /// tenir compte des majuscules).
+    /// tenir compte des majuscules). Dans toute capture de l'écran, elles sont noircies.
     pub fenetres_privees: Vec<String>,
+    /// Ville dont la météo joue sur son humeur (vide = pas de météo, aucune requête).
+    /// Lue par le moteur web de la fenêtre de l'avatar sur Open-Meteo, environ une fois
+    /// par heure : seul ce nom (puis ses coordonnées) quitte le PC. Sur le téléphone,
+    /// la position du moment pourra la remplacer.
+    pub ville: String,
 }
 
 impl Default for AvatarConfig {
@@ -329,11 +375,16 @@ impl Default for AvatarConfig {
                 "bank",
                 "inprivate",
                 "navigation privée",
+                "(privée)",
+                "(private)",
+                "private browsing",
+                "proton pass",
                 "incognito",
             ]
             .iter()
             .map(|s| s.to_string())
             .collect(),
+            ville: String::new(),
         }
     }
 }
@@ -382,7 +433,9 @@ pub struct Config {
     pub home: PathBuf,
     /// Dossier des modèles GGUF.
     pub models_dir: PathBuf,
-    /// Cœur MoE (Gemma 4 26B-A4B).
+    /// Modèle de base du cœur (« gemma4 » ou « qwen4 »). `EMBRYON_COEUR` l'emporte.
+    pub coeur: Coeur,
+    /// Réglages du cœur MoE (par défaut, ceux de `coeur`).
     pub core: ModelSpec,
     /// Modèle réflexe (Gemma 4 E4B).
     pub reflex: ModelSpec,
@@ -400,10 +453,10 @@ pub struct Config {
     pub perception: PerceptionConfig,
     /// Avatar (phase 6).
     pub avatar: AvatarConfig,
-    /// État d'esprit, initiatives et curiosité.
-    pub esprit: EspritConfig,
     /// Fenêtre de discussion.
     pub fenetre: FenetreConfig,
+    /// État d'esprit, initiatives et curiosité.
+    pub esprit: EspritConfig,
 }
 
 impl Default for Config {
@@ -413,11 +466,8 @@ impl Default for Config {
             models_dir: std::env::var_os("EMBRYON_MODELES")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join("modeles")),
-            core: ModelSpec {
-                file: PathBuf::from("gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"),
-                mmproj: Some(PathBuf::from("mmproj-gemma-4-26B-A4B-it-F16.gguf")),
-                ..ModelSpec::default()
-            },
+            coeur: Coeur::default(),
+            core: Coeur::default().modele(),
             reflex: ModelSpec {
                 file: PathBuf::from("gemma-4-E4B-it-Q8_0.gguf"),
                 mmproj: Some(PathBuf::from("mmproj-gemma-4-E4B-it-F16.gguf")),
@@ -437,8 +487,8 @@ impl Default for Config {
             },
             perception: PerceptionConfig::default(),
             avatar: AvatarConfig::default(),
-            esprit: EspritConfig::default(),
             fenetre: FenetreConfig::default(),
+            esprit: EspritConfig::default(),
             home,
         }
     }
@@ -487,7 +537,7 @@ impl Config {
                 return Ok((cfg, Some(path)));
             }
         }
-        let mut cfg = Self::default();
+        let mut cfg = Self::from_toml("")?;
         cfg.appliquer_coeur_choisi();
         Ok((cfg, None))
     }
@@ -503,8 +553,19 @@ impl Config {
     /// valeurs par défaut, table par table : `[core] n_ctx = 4096` garde le
     /// fichier de modèle par défaut du cœur.
     pub fn from_toml(text: &str) -> Result<Self> {
-        let user: toml::Table = toml::from_str(text)?;
-        let mut merged = toml::Table::try_from(Self::default())?;
+        let mut user: toml::Table = toml::from_str(text)?;
+        if let Some(c) = std::env::var_os("EMBRYON_COEUR") {
+            user.insert("coeur".into(), c.to_string_lossy().into_owned().into());
+        }
+        let coeur = match user.get("coeur") {
+            Some(v) => Coeur::lire(v.as_str().context("« coeur » attend un texte")?)?,
+            None => Coeur::default(),
+        };
+        let mut merged = toml::Table::try_from(Self {
+            coeur,
+            core: coeur.modele(),
+            ..Self::default()
+        })?;
         merge(&mut merged, user);
         Ok(merged.try_into()?)
     }
@@ -527,7 +588,7 @@ impl Config {
     /// (`modeles/coeur-choisi.txt`), elle remplace le cœur par défaut. Un cœur choisi à
     /// la main dans embryon.toml reste prioritaire.
     pub fn appliquer_coeur_choisi(&mut self) {
-        if !self.evolution.sans_censure || self.core.file != Config::default().core.file {
+        if !self.evolution.sans_censure || self.core.file != Coeur::Gemma4.modele().file {
             return;
         }
         let Ok(nom) = std::fs::read_to_string(self.models_dir.join(COEUR_CHOISI)) else {
@@ -549,7 +610,7 @@ impl Config {
             return self.model_path(&self.evolution.base);
         }
         let coeur = self.model_path(&self.core.file);
-        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+        if coeur.is_file() && self.coeur_entrainable() {
             return coeur;
         }
         let reflexe = self.model_path(&self.reflex.file);
@@ -570,7 +631,7 @@ impl Config {
         }
         let mut v = Vec::new();
         let coeur = self.model_path(&self.core.file);
-        if coeur.is_file() && self.temoin_lora_coeur().is_file() {
+        if coeur.is_file() && self.coeur_entrainable() {
             v.push(coeur);
         }
         let reflexe = self.model_path(&self.reflex.file);
@@ -593,11 +654,29 @@ impl Config {
     pub fn dossier_experts(&self, base: &Path) -> PathBuf {
         if base == self.second_niveau() {
             self.training.adapters_dir.join("second-niveau")
+        } else if self.coeur == Coeur::Qwen4 {
+            // Un expert ne marche que sur son modèle : ceux de Gemma 4 restent intacts.
+            self.training.adapters_dir.join("qwen4")
         } else {
             self.training.adapters_dir.clone()
         }
     }
 
+    /// Un essai d'entraînement a réussi sur le cœur **actuel** : la réussite de Gemma 4 ne
+    /// dit rien de Qwen4. Les témoins d'avant ce choix, sans nom de modèle, valent pour Gemma 4.
+    pub fn coeur_entrainable(&self) -> bool {
+        let Ok(t) = std::fs::read_to_string(self.temoin_lora_coeur()) else {
+            return false;
+        };
+        let nom = self.core.file.to_string_lossy();
+        if t.contains("modèle : ") {
+            t.lines().any(|l| l == format!("modèle : {nom}"))
+        } else {
+            self.core.file == Coeur::Gemma4.modele().file
+        }
+    }
+
+    /// Fichier témoin d'un essai d'entraînement réussi sur le cœur.
     pub fn temoin_lora_coeur(&self) -> PathBuf {
         self.training.adapters_dir.join("coeur-entrainable.txt")
     }
@@ -646,6 +725,24 @@ mod tests {
     }
 
     #[test]
+    fn choix_du_coeur() {
+        assert_eq!(
+            Config::from_toml("").unwrap().core,
+            Coeur::Gemma4.modele(),
+            "Gemma 4 par défaut"
+        );
+        let cfg = Config::from_toml("coeur = \"qwen4\"\n[core]\nn_ctx = 16384").unwrap();
+        assert_eq!(cfg.coeur, Coeur::Qwen4);
+        assert_eq!(cfg.core.file, Coeur::Qwen4.modele().file);
+        assert_eq!(cfg.core.n_ctx, 16384);
+        assert_eq!(
+            cfg.dossier_experts(Path::new("x")),
+            cfg.training.adapters_dir.join("qwen4")
+        );
+        assert!(Config::from_toml("coeur = \"autre\"").is_err());
+    }
+
+    #[test]
     fn relative_model_path_is_under_models_dir() {
         let cfg = Config {
             models_dir: PathBuf::from("m"),
@@ -683,6 +780,9 @@ mod tests {
         // Cœur entraînable : les deux niveaux, le second toujours présent.
         assert_eq!(cfg.evolution_bases(), vec![coeur.clone(), e4b.clone()]);
         assert_eq!(cfg.dossier_experts(&coeur), d.join("experts"));
+        // La réussite d'un autre modèle ne compte pas.
+        std::fs::write(cfg.temoin_lora_coeur(), "modèle : autre.gguf\n").unwrap();
+        assert_eq!(cfg.evolution_bases(), vec![e4b.clone()]);
         assert_eq!(
             cfg.dossier_experts(&e4b),
             d.join("experts").join("second-niveau")

@@ -151,7 +151,9 @@ impl Listener {
         let vad = creer(&vc)?;
         let mut vr = vc.clone();
         vr.silero_vad.min_silence_duration = 0.15;
-        vr.silero_vad.min_speech_duration = 0.1;
+        // « Attends ! » ne dure qu'un quart de seconde. Une fausse alerte ne coûte qu'une pause.
+        vr.silero_vad.min_speech_duration = 0.06;
+        vr.silero_vad.threshold = cfg.vad_threshold * 0.7;
         let rapide = creer(&vr)?;
         Ok(Self {
             vad,
@@ -478,9 +480,17 @@ impl Listener {
 
     /// Les deux dernières secondes contiennent-elles un ordre de se taire ?
     fn ordre_bref(&self) -> bool {
-        let debut = self.history.len().saturating_sub(SAMPLE_RATE as usize * 2);
-        let recent: Vec<f32> = self.history.iter().skip(debut).copied().collect();
-        is_stop_request(&self.stt.transcribe(&recent))
+        // Un mot isolé est souvent mal transcrit : cadré autrement, il passe.
+        let sr = SAMPLE_RATE as usize;
+        [(sr * 2, 0), (sr * 3 / 2, sr / 2), (sr * 8 / 5, sr * 3 / 2)]
+            .into_iter()
+            .any(|(garde, marge)| {
+                let debut = self.history.len().saturating_sub(garde);
+                let mut son = vec![0.0; marge];
+                son.extend(self.history.iter().skip(debut));
+                son.resize(son.len() + marge, 0.0);
+                is_stop_request(&self.stt.transcribe(&son))
+            })
     }
 
     fn avancer_coupure(&mut self, ajout: usize, joue: bool) -> Geste {

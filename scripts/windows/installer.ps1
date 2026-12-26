@@ -38,6 +38,8 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest est 10x plus lent
 # Les virgules passées depuis cmd.exe arrivent parfois en une seule chaîne.
 $Etapes = @($Etapes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 $Modeles = @($Modeles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
+# Raccourci : tout ce qu'il faut pour le cœur Qwen4 (puis coeur = "qwen4" dans embryon.toml).
+if ($Modeles -contains 'qwen4') { $Modeles = @($Modeles | Where-Object { $_ -ne 'qwen4' }) + @('coeur-qwen4', 'coeur-qwen4-table', 'vision-coeur-qwen4') }
 if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe') }
 
 Write-Titre "Installation d'Embryon"
@@ -293,12 +295,12 @@ function Install-Fabric {
 # 3. Modèles
 # ---------------------------------------------------------------------------
 function Install-Modeles {
-    Write-Titre '3/5 Modèles Gemma 4'
+    Write-Titre '3/5 Modèles'
     New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
     foreach ($nom in $Modeles) {
-        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : $($ModelesConnus.Keys -join ', '), tous)" }
+        if (-not $ModelesConnus.ContainsKey($nom)) { throw "Modèle inconnu : $nom (choix : $($ModelesConnus.Keys -join ', '), qwen4, tous)" }
         $m = $ModelesConnus[$nom]
-        Get-ModeleHf -Depot $m.Depot -Fichier $m.Fichier -Nom $m.Nom -Destination $ModelsDir | Out-Null
+        Get-ModeleHf -Depot $m.Depot -Fichier $m.Fichier -Nom $m.Nom -Destination $ModelsDir -Dossier $m.Dossier | Out-Null
     }
 }
 

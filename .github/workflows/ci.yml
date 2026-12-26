@@ -145,11 +145,55 @@ jobs:
       - name: Ninja (compilation de llama.cpp sans MSBuild)
         shell: pwsh
         run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+      - name: Retirer Python (absent du PC de Jérémie, la compilation doit s'en passer)
+        shell: pwsh
+        run: |
+          # CMake cherche Python partout (PATH, registre) : on renomme ce qu'il trouve jusqu'à ce
+          # qu'il ne trouve plus rien.
+          $p = "$env:RUNNER_TEMP\sans-python"
+          New-Item -ItemType Directory -Force -Path $p | Out-Null
+          Set-Content "$p\CMakeLists.txt" @'
+          cmake_minimum_required(VERSION 3.22)
+          project(sans_python NONE)
+          find_package(Python COMPONENTS Interpreter)
+          find_package(Python3 COMPONENTS Interpreter)
+          foreach(e IN ITEMS "${Python_EXECUTABLE}" "${Python3_EXECUTABLE}")
+            if (EXISTS "${e}")
+              message(STATUS "TROUVE=${e}")
+            endif()
+          endforeach()
+          '@
+          foreach ($essai in 1..20) {
+            Remove-Item -Recurse -Force "$p\b" -ErrorAction SilentlyContinue
+            $sortie = cmake -G Ninja -S $p -B "$p\b" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw $sortie }
+            $exes = [regex]::Matches($sortie, 'TROUVE=(.+)') | ForEach-Object { $_.Groups[1].Value.Trim() } | Select-Object -Unique
+            if (-not $exes) { Write-Host 'Python introuvable, comme sur le PC.'; exit 0 }
+            foreach ($e in $exes) {
+              Write-Host "Retiré : $e"
+              Rename-Item -Force $e "$(Split-Path -Leaf $e).retire"
+              Add-Content "$p\retires.txt" $e
+            }
+          }
+          throw 'Python est encore visible.'
+      - name: Lavapipe seulement, accepter une adresse mémoire mal alignée
+        # Le pilote logiciel de Windows rend parfois une adresse alignée à moins de 32 octets, et
+        # llama.cpp s'arrête. Sans effet sur une vraie carte : la branche ajoutée n'y sert jamais.
+        shell: pwsh
+        run: |
+          git -C vendor/llama-cpp-sys-2/llama.cpp apply --ignore-whitespace "$PWD\scripts\correctifs\llama-lavapipe-alignement.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'Correctif Lavapipe non appliqué.' }
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes embryon
+      - name: Remettre Python (des tests d'apprentissage s'en servent)
+        shell: pwsh
+        run: |
+          $l = "$env:RUNNER_TEMP\sans-python\retires.txt"
+          if (Test-Path $l) { Get-Content $l | ForEach-Object { Rename-Item "$_.retire" (Split-Path -Leaf $_) } }
+          python --version
       - name: Tests (build Vulkan ; mémoire chiffrée SQLCipher + sqlite-vec compilée avec MSVC)
         shell: pwsh
         run: |
@@ -160,12 +204,21 @@ jobs:
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           # DLL de sherpa-onnx (voix) copiées dans target\release, pas dans deps\ où sont les tests.
           $env:Path = "$PWD\target\release;$env:Path"
-          cargo test --workspace --release
+          cargo test --workspace --release --no-fail-fast
       - name: embryon info (doit voir un périphérique Vulkan)
         shell: pwsh
         run: |
           ./target/release/embryon.exe info | Tee-Object -FilePath info.txt
           if (-not (Select-String -Path info.txt -Pattern '\[Vulkan\]' -Quiet)) { throw 'Aucun périphérique Vulkan vu par Embryon.' }
+      - name: Les deux familles de cœur calculent en Vulkan (shaders compilés par le Shaderc du kit)
+        # Les tests ci-dessus calculent sur le processeur : seule cette étape compile des shaders.
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          foreach ($m in 'glissant', 'qwen4') {
+            ./target/release/embryon.exe bench --model "$PWD\crates\embryon-runtime\tests\donnees\$m.gguf" --ctx 2048 --prompt 256 --gen 16 2>&1 | Tee-Object -FilePath banc.txt
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -Path banc.txt -Pattern 'Génération' -Quiet)) { throw "$m : pas de calcul en Vulkan" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: embryon-windows

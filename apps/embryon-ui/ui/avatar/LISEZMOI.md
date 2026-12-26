@@ -30,6 +30,29 @@ window.EmbryonPeaux.<nom> = {
 | `envie` | curiosité éveillée, 0 à 1 |
 | `vitesse` | `{x, y}` en pixels par seconde |
 | `rayon` | rayon de la partie cliquable, en pixels CSS |
+| `couleur` | `[r, v, b]` de la couronne |
+| `couronne` | taille de la couronne (1 = départ, 0,7 à 1,8) |
+| `rayons` | longueur des rayons (1 = départ, 0 à 1,6) |
+| `nombre_rayons` | 0 à 24 (12 au départ) |
+| `finesse` | finesse des rayons (1 = départ, 0,4 à 2,5) |
+| `vivacite` | vitesse de rotation (1 = départ, 0,2 à 3,5) |
+| `etincelles` | 0 à 1 |
+| `pulsation` | pulsation lente de l'éclat, 0 à 1 (0,6 battement par seconde) |
+| `voix` | battement de sa voix, syllabe par syllabe, 0 à 1 (le son réellement joué ; 0 en silence) |
+| `ondes` | compteur : une onde part de la lumière quand il change (gestes) |
+| `force` | force de sa voix sur ~1,5 s, 0 (discrète) à 1 (forte) |
+
+Ces réglages viennent du cerveau (Rust) : automatiques (humeur, effort, heure) ou
+choisis par Embryon elle-même avec l'outil `changer_apparence`, toujours ramenés
+dans le cadre (`crates/embryon-avatar/src/apparence.rs`).
+
+**Règle de toute peau (Jérémie, 26/12)** : Embryon est libre de régler toute son
+apparence en temps réel et d'apprendre à le faire (couleurs, rayons, cœur, ondulations,
+rythme, transparence, douceur, ovale…) ; nos valeurs ne sont qu'un point de départ. Elle
+garde seulement une forme cohérente et reconnaissable (aujourd'hui une lumière ronde),
+qui pourra évoluer d'elle-même avec le temps. Une peau lit ses réglages libres dans
+`etat.libre` (absents : ses propres valeurs de départ) et ne dessine jamais jusqu'au
+bord de sa fenêtre.
 
 Pour ajouter une peau : créer le dossier, ajouter une ligne
 `<script src="peaux/<nom>/peau.js"></script>` dans `avatar.html`, puis choisir
