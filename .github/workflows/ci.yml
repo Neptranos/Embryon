@@ -166,6 +166,33 @@ jobs:
       - name: Ninja (compilation de llama.cpp sans MSBuild)
         shell: pwsh
         run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+      - name: Retirer Python (absent du PC de Jérémie, la compilation doit s'en passer)
+        shell: pwsh
+        run: |
+          # CMake cherche Python partout (PATH, registre) : on renomme ce qu'il trouve jusqu'à ce
+          # qu'il ne trouve plus rien.
+          $p = "$env:RUNNER_TEMP\sans-python"
+          New-Item -ItemType Directory -Force -Path $p | Out-Null
+          Set-Content "$p\CMakeLists.txt" @'
+          cmake_minimum_required(VERSION 3.22)
+          project(sans_python NONE)
+          find_package(Python COMPONENTS Interpreter)
+          find_package(Python3 COMPONENTS Interpreter)
+          foreach(e IN ITEMS "${Python_EXECUTABLE}" "${Python3_EXECUTABLE}")
+            if (EXISTS "${e}")
+              message(STATUS "TROUVE=${e}")
+            endif()
+          endforeach()
+          '@
+          foreach ($essai in 1..20) {
+            Remove-Item -Recurse -Force "$p\b" -ErrorAction SilentlyContinue
+            $sortie = cmake -G Ninja -S $p -B "$p\b" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw $sortie }
+            $exes = [regex]::Matches($sortie, 'TROUVE=(.+)') | ForEach-Object { $_.Groups[1].Value.Trim() } | Select-Object -Unique
+            if (-not $exes) { Write-Host 'Python introuvable, comme sur le PC.'; exit 0 }
+            foreach ($e in $exes) { Write-Host "Retiré : $e"; Rename-Item -Force $e "$(Split-Path -Leaf $e).retire" }
+          }
+          throw 'Python est encore visible.'
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
@@ -436,6 +463,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: sherpa-onnx précompilé, hors de target\ (que le cache Rust élague)
+        shell: pwsh
+        run: |
+          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
+          if (-not (Test-Path "$d\lib")) {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
+            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
+          }
+          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
+          "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
       - name: Vulkan SDK (compilation)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:

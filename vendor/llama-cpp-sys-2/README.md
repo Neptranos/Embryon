@@ -9,6 +9,8 @@ Différences avec l'original :
 
 - `src/*.rs` régénérés par son outil `generate-bindings` sur les en-têtes de b13714 ;
 - `build.rs` récupère le sous-module s'il manque, et lie aussi `vendor-wuffs` (images) ;
+- sous Windows, `build.rs` donne à llama.cpp le Shaderc déjà compilé du kit Vulkan (sinon il le
+  recompile, ce qui exige Python) ;
 - `Cargo.toml` sans la liste des fichiers à publier.
 
 `../llama-cpp-2` (la partie sûre) est une copie sans changement. Quand crates.io publiera une

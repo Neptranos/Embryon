@@ -410,6 +410,94 @@ fn recuperer_llama_cpp(crate_dir: &Path, llama_src: &Path) {
     }
 }
 
+/// Embryon : llama.cpp recompile Shaderc depuis ses sources, ce qui exige Python. Le kit Vulkan
+/// pour Windows livre déjà Shaderc compilé : on le présente à llama.cpp sous la forme attendue
+/// par son option `GGML_VULKAN_SHADERC_SOURCE_DIR`. Python n'est alors plus nécessaire.
+fn shaderc_du_kit(kit: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let lib = kit.join("Lib").join("shaderc_combined.lib");
+    if !lib.is_file() {
+        return Err(format!("{} est absent", lib.display()));
+    }
+    let include = kit.join("Include");
+    let lire = |f: &Path| std::fs::read_to_string(f).map_err(|e| format!("{} : {e}", f.display()));
+    let infos = lire(&include.join("glslang").join("build_info.h"))?;
+    let nombre = |nom: &str| {
+        infos
+            .lines()
+            .find_map(|l| {
+                let mut mots = l.split_whitespace();
+                (mots.next() == Some("#define") && mots.next() == Some(nom))
+                    .then(|| mots.next()?.parse::<u32>().ok())
+                    .flatten()
+            })
+            .ok_or_else(|| format!("{nom} introuvable dans glslang/build_info.h"))
+    };
+    // llama.cpp vérifie lui-même que cette version lui suffit.
+    let version = format!(
+        "{}.{}.{}",
+        nombre("GLSLANG_VERSION_MAJOR")?,
+        nombre("GLSLANG_VERSION_MINOR")?,
+        nombre("GLSLANG_VERSION_PATCH")?
+    );
+
+    let racine = out_dir.join("shaderc-kit");
+    let ecrire = |relatif: &str, contenu: &[u8]| -> Result<(), String> {
+        let f = racine.join(relatif);
+        std::fs::create_dir_all(f.parent().unwrap())
+            .and_then(|()| std::fs::write(&f, contenu))
+            .map_err(|e| format!("{} : {e}", f.display()))
+    };
+    let copier = |source: &Path, relatif: &str| -> Result<(), String> {
+        let contenu = std::fs::read(source).map_err(|e| format!("{} : {e}", source.display()))?;
+        ecrire(relatif, &contenu)
+    };
+    let entetes = include.join("shaderc");
+    for f in std::fs::read_dir(&entetes).map_err(|e| format!("{} : {e}", entetes.display()))? {
+        let f = f.map_err(|e| e.to_string())?;
+        let nom = f.file_name().to_string_lossy().into_owned();
+        copier(&f.path(), &format!("libshaderc/include/shaderc/{nom}"))?;
+    }
+    copier(
+        &include.join("spirv-tools").join("libspirv.h"),
+        "third_party/spirv-tools/include/spirv-tools/libspirv.h",
+    )?;
+    copier(
+        &include.join("spirv").join("unified1").join("spirv.hpp"),
+        "third_party/spirv-headers/include/spirv/unified1/spirv.hpp",
+    )?;
+    for dep in ["spirv-tools", "spirv-headers"] {
+        ecrire(&format!("third_party/{dep}/CMakeLists.txt"), b"")?;
+    }
+    ecrire(
+        "third_party/glslang/CMakeLists.txt",
+        format!("set(GLSLANG_VERSION {version})\n").as_bytes(),
+    )?;
+    let lib = lib.display().to_string().replace('\\', "/");
+    ecrire(
+        "CMakeLists.txt",
+        format!(
+            r#"add_subdirectory(third_party/glslang)
+set(sortie "${{CMAKE_BINARY_DIR}}/lib/$<CONFIG>")
+add_custom_target(shaderc_combined
+    COMMAND "${{CMAKE_COMMAND}}" -E make_directory "${{sortie}}"
+    COMMAND "${{CMAKE_COMMAND}}" -E copy_if_different
+        "{lib}" "${{sortie}}/${{GGML_VK_SHADERC_ARCHIVE_PREFIX}}shaderc_combined${{CMAKE_STATIC_LIBRARY_SUFFIX}}"
+    VERBATIM)
+"#
+        )
+        .as_bytes(),
+    )?;
+
+    // Une configuration faite avant ce réglage ne le verrait pas : on la refait.
+    let build = out_dir.join("build");
+    if std::fs::read_to_string(build.join("CMakeCache.txt"))
+        .is_ok_and(|cache| !cache.contains("shaderc-kit"))
+    {
+        std::fs::remove_dir_all(&build).map_err(|e| format!("{} : {e}", build.display()))?;
+    }
+    Ok(racine)
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -834,6 +922,16 @@ fn main() {
                     // access to pdb files. /FS solves this.
                     config.cflag("/FS");
                     config.cxxflag("/FS");
+
+                    println!("cargo:rerun-if-env-changed=VULKAN_SDK");
+                    let shaderc =
+                        shaderc_du_kit(Path::new(&vulkan_path), &out_dir).unwrap_or_else(|e| {
+                            panic!("Shaderc du kit Vulkan ({vulkan_path}) inutilisable : {e}")
+                        });
+                    config.define(
+                        "GGML_VULKAN_SHADERC_SOURCE_DIR",
+                        shaderc.display().to_string().replace('\\', "/"),
+                    );
                 }
             }
             TargetOs::Linux | TargetOs::Bsd(_) => {
