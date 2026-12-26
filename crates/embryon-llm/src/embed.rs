@@ -25,7 +25,11 @@ impl<'e> Model<'e> {
         };
         let ctx = self
             .model
-            .new_context(self.backend(), opts.to_params().with_embeddings(true))
+            .new_context(
+                self.backend(),
+                // Un vecteur se calcule sur tous les tokens du texte.
+                opts.to_params().with_embeddings(true).with_n_outputs_max(0),
+            )
             .context("création du contexte d'embeddings")?;
         Ok(Embedder {
             ctx,

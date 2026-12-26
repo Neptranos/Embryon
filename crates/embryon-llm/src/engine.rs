@@ -92,6 +92,9 @@ impl Default for SessionOptions {
     }
 }
 
+/// Tokens d'un lot dont on lit la suite probable : le dernier, et ceux d'un prédicteur.
+const SORTIES: u32 = 4;
+
 impl SessionOptions {
     pub(crate) fn to_params(&self) -> LlamaContextParams {
         // ------------------------------------------------------------------
@@ -101,11 +104,15 @@ impl SessionOptions {
         //    (8K : ~1,6 Go économisés). Sans effet sur Embryon, qui ne fait
         //    qu'ajouter à la conversation, la vider ou la sauver en entier.
         //  - cache KV en q8_0 (moitié moins de VRAM, perte négligeable).
+        //  - n_outputs_max : sans lui, llama.cpp réserve de quoi noter les 262 144
+        //    mots possibles pour CHAQUE token du lot, alors qu'on ne lit que le
+        //    dernier (E2B, lots de 288 : 325 Mo de calcul au lieu de 43).
         // ------------------------------------------------------------------
         let mut p = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(self.n_ctx))
             .with_n_batch(self.n_batch)
             .with_n_ubatch(self.n_batch)
+            .with_n_outputs_max(SORTIES)
             .with_swa_full(false)
             .with_type_k(KvCacheType::Q8_0)
             .with_type_v(KvCacheType::Q8_0)
