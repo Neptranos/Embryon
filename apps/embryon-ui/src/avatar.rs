@@ -240,6 +240,10 @@ impl Avatar {
                 e.gestes = Repertoire::depuis_json(value.as_deref());
                 return false;
             }
+            Event::Humeur { fond } => {
+                e.cerveau.humeur_de_repos(*fond);
+                return false;
+            }
             Event::Unlocked { .. } => e.eveillee = true,
             Event::Closed { .. } => e.eveillee = false,
             Event::Reflexion => {

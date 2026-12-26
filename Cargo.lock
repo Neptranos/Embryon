@@ -2151,6 +2151,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "embryon-avatar",
  "embryon-core",
  "embryon-memory",
  "serde",

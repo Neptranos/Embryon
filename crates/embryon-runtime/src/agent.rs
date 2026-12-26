@@ -227,6 +227,9 @@ pub enum Event {
     Meta { key: String, value: Option<String> },
     /// Réponse à un coup d'œil de l'avatar (à ne pas transmettre à la page telle quelle).
     CoupDOeil { reponse: String },
+    /// Son humeur de fond, pour l'avatar : valence (-1 à 1) et énergie (0 à 1). `None` : rien
+    /// de choisi.
+    Humeur { fond: Option<(f32, f32)> },
     /// Embryon intervient avant la fin d'un message ; `voix` : à dire, il parle encore.
     Intervention { texte: String, voix: bool },
     /// Information à afficher.
@@ -1203,6 +1206,10 @@ fn run(
                             if let Err(e) = choisie {
                                 tracing::warn!("état d'esprit : {e:#}");
                             }
+                            emit(Event::Humeur {
+                                fond: embryon_esprit::fond_avatar(&memory)
+                                    .map(|f| (f.valence, f.energie)),
+                            });
                             // Puis, parfois, une initiative sans risque.
                             let idee = match tools.as_mut() {
                                 Some(t) if cfg.esprit.initiatives && !signaux.en_attente() => {
