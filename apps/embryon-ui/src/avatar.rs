@@ -815,6 +815,7 @@ impl Avatar {
                     "pulsation": sortie.pulsation,
                     "voix": sortie.voix,
                     "ondes": sortie.ondes,
+                    "libre": sortie.libre,
                     "force": sortie.force,
                     "couleur": sortie.couleur,
                     "vitesse": sortie.vitesse * (1.0 / echelle),

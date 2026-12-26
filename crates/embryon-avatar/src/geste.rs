@@ -260,7 +260,10 @@ mod tests {
         assert_eq!(g.etapes[0].ecart, (ECART_MAX, -1.0));
         assert_eq!(g.etapes[0].apparence.eclat, Some(1.0));
         assert!(g.etapes[0].onde);
-        assert_eq!(g.etapes[1].apparence.taille, Some(1.06));
+        assert_eq!(
+            g.etapes[1].apparence.taille,
+            Some(crate::apparence::cadre::TAILLE.1)
+        );
         assert_eq!(g.etapes[1].duree, DUREE_ETAPE.1);
         assert!((g.etapes[2].duree - 0.5).abs() < 1e-6);
         assert!(g.duree() <= DUREE_MAX);

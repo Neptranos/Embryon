@@ -46,12 +46,13 @@ Ces réglages viennent du cerveau (Rust) : automatiques (humeur, effort, heure) 
 choisis par Embryon elle-même avec l'outil `changer_apparence`, toujours ramenés
 dans le cadre (`crates/embryon-avatar/src/apparence.rs`).
 
-**Règle de toute peau (demande de Jérémie)** : la forme donnée au départ ne change
-jamais. Embryon peut régler sa lumière en temps réel et apprendre à le faire (carnet
-de ses réglages et des avis de Jérémie, `apprentissage.rs`), mais aucun réglage ne
-touche la forme : une peau n'expose que des réglages d'aspect (couleur, éclat,
-rayons…), jamais de réglage de forme. Une future apparence (héron, lion…) gardera de
-même sa forme de départ.
+**Règle de toute peau (Jérémie, 26/12)** : Embryon est libre de régler toute son
+apparence en temps réel et d'apprendre à le faire (couleurs, rayons, cœur, ondulations,
+rythme, transparence, douceur, ovale…) ; nos valeurs ne sont qu'un point de départ. Elle
+garde seulement une forme cohérente et reconnaissable (aujourd'hui une lumière ronde),
+qui pourra évoluer d'elle-même avec le temps. Une peau lit ses réglages libres dans
+`etat.libre` (absents : ses propres valeurs de départ) et ne dessine jamais jusqu'au
+bord de sa fenêtre.
 
 Pour ajouter une peau : créer le dossier, ajouter une ligne
 `<script src="peaux/<nom>/peau.js"></script>` dans `avatar.html`, puis choisir

@@ -84,25 +84,51 @@
     let voixAvant = 0;
     let ecartOnde = 1;
     let ondesVues = null;
+    // Réglages libres choisis par Embryon (cœur, rythme, opacité…), lissés ici.
+    const DEPART = {
+      coeur: 1, ondulation: 1, rythme: 0.6, opacite: 1, douceur: 1, irregularite: 0.5,
+      sens: 1, ampleur_voix: 1, ovale: 1, portee_etincelles: 1,
+    };
+    const libre = Object.assign({}, DEPART);
+    let phase = 0;
     const decalage = { x: 0, y: 0 };
 
     function dessiner(e, t, dt) {
       const L = canvas.width, H = canvas.height, dpr = window.devicePixelRatio || 1;
       ctx.clearRect(0, 0, L, H);
       const cx = L / 2, cy = H / 2;
-      // Rien ne touche le bord de la fenêtre (sinon une coupure nette se verrait).
-      const bord = Math.min(L, H) * 0.46;
+      // Ses réglages libres : chaque valeur glisse vers celle qu'elle a choisie.
+      const voulu = e.libre || {};
+      const kl = Math.min(1, dt * 2.5);
+      for (const nom in DEPART) {
+        const v = typeof voulu[nom] === "number" ? voulu[nom] : DEPART[nom];
+        libre[nom] += (v - libre[nom]) * kl;
+      }
+      const ovale = Math.max(0.85, Math.min(1.15, libre.ovale));
+      // Rien ne touche le bord de la fenêtre (sinon une coupure nette se verrait),
+      // même étirée en ovale.
+      const bord = (Math.min(L, H) * 0.46) / Math.max(ovale, 1 / ovale);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.3, Math.min(1, libre.opacite));
+      ctx.translate(cx, cy);
+      ctx.scale(ovale, 1 / ovale);
+      ctx.translate(-cx, -cy);
 
       // Respiration à peine visible ; un peu plus vive quand elle parle.
       const reg = (nom, defaut) => (typeof e[nom] === "number" ? e[nom] : defaut);
       const pulsation = reg("pulsation", 0.2);
       const vivacite = reg("vivacite", 1);
       // Pulsation lente (0,6 battement par seconde au plus) : l'éclat respire.
-      const battement = Math.sin(t * Math.PI * 2 * 0.6);
-      let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5)) + 0.012 * pulsation * battement;
+      // Rythme choisi par elle (3 battements par seconde au plus).
+      const rythme = Math.max(0.1, Math.min(3, libre.rythme));
+      phase += dt * Math.PI * 2 * rythme;
+      const battement = Math.sin(phase);
+      // Ondulations du cœur : des vagues lentes qui le traversent.
+      const vague = libre.ondulation * (0.6 * Math.sin(phase * 1.7) + 0.4 * Math.sin(phase * 2.9 + 1.3));
+      let souffle = 1 + 0.01 * Math.sin(t * (e.expression === "dort" ? 0.9 : 1.5)) + 0.012 * pulsation * battement + 0.008 * vague;
       // Voix : la lumière bat au rythme du son réellement joué, comme des lèvres.
       // Plus ample quand elle parle fort, retenue quand elle est discrète.
-      const voix = Math.max(0, Math.min(1, reg("voix", 0)));
+      const voix = Math.max(0, Math.min(2.5, reg("voix", 0) * libre.ampleur_voix));
       const force = Math.max(0, Math.min(1, reg("force", 0)));
       const ampleur = 0.35 + 0.65 * force;
       // Forte : la boule bat franchement ; discrète : un frémissement.
@@ -142,7 +168,8 @@
       const ec = (0.3 + 0.7 * eclat) * (parle ? 0.75 + 0.45 * force : 1);
       // Voix forte : la couronne s'ouvre sur chaque syllabe ; discrète : elle se resserre.
       const ouvre = parle ? (force > 0.5 ? 1 + 0.3 * voix * force : 0.85 + 0.05 * voix) : 1;
-      const couronne = Math.min(bord, r * 1.55 * reg("couronne", 1) * ouvre);
+      const douceur = Math.max(0.4, Math.min(2.5, libre.douceur));
+      const couronne = Math.min(bord, r * 1.55 * reg("couronne", 1) * ouvre * Math.sqrt(douceur));
       halo(ctx, cx, cy, couronne, [
         [0, c, 0.5 * ec],
         [0.22, c, 0.36 * ec],
@@ -156,7 +183,7 @@
       // 2. Rayons : une douzaine de fuseaux doux et lents (ceux que Jérémie a aimés),
       // plus longs vers ce qu'elle regarde, teintés de la couleur de la couronne.
       const vitesseRot = e.expression === "reflechit" ? 0.35 : e.expression === "curieuse" ? 0.2 : 0.06;
-      rotation += dt * vitesseRot * vivacite;
+      rotation += dt * vitesseRot * vivacite * Math.max(-1, Math.min(1, libre.sens));
       const regardA = Math.atan2(e.regard.y, e.regard.x);
       const regardL = Math.min(1, Math.hypot(e.regard.x, e.regard.y));
       const nb = Math.max(0, Math.min(24, Math.round(reg("nombre_rayons", 12))));
@@ -167,7 +194,8 @@
         const vers = Math.max(0, Math.cos(a - regardA)) * regardL;
         // Voix forte : les rayons jaillissent à chaque syllabe (pas tous ensemble).
         const jet = parle ? 1 + 1.2 * voix * force * (0.6 + 0.4 * Math.sin(i * 2.3 + t * 3)) : 1;
-        const long = Math.min(bord, r * longueur * jet * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7) + 0.7 * vers));
+        const irr = libre.irregularite;
+        const long = Math.min(bord, r * longueur * jet * (1.6 + irr * (Math.sin(t * 0.7 * vivacite + i * 1.7) + 0.6 * Math.sin(i * 7.3)) + 0.7 * vers));
         if (long < r * 0.3) continue;
         const large = (0.09 + 0.03 * Math.sin(t + i)) / finesse;
         const g = ctx.createRadialGradient(px, py, r * 0.25, px, py, long);
@@ -211,14 +239,14 @@
       }
 
       // 4. Corps : blanc éblouissant qui se fond dans la couleur, sans bord net.
-      halo(ctx, px, py, r * 0.8, [
+      halo(ctx, px, py, Math.min(bord * 0.9, r * 0.8 * Math.pow(douceur, 0.35)), [
         [0, BLANC, 0.9 * eclat + 0.1],
         [0.22, CREME, 0.7 * eclat],
         [0.5, c, 0.42 * eclat],
         [1, c, 0],
       ]);
       // 5. Cœur : minuscule, saturé de blanc (on n'y voit pas de source).
-      halo(ctx, px, py, r * 0.26 * (1 + (force > 0.5 ? 0.55 : 0.3) * voix * (0.5 + 0.5 * ampleur)), [
+      halo(ctx, px, py, Math.min(bord * 0.6, r * 0.26 * Math.max(0.4, Math.min(2.5, libre.coeur)) * (1 + 0.05 * vague) * (1 + (force > 0.5 ? 0.55 : 0.3) * voix * (0.5 + 0.5 * ampleur))), [
         [0, BLANC, 1],
         [0.35, BLANC, 0.6 * eclat + 0.3],
         [1, CREME, 0],
@@ -316,7 +344,7 @@
         q.vie += dt / q.duree;
         if (q.vie >= 1) Object.assign(q, nouvelle());
         q.angle += dt * (q.vitesse + tourne * 0.5) * vivacite;
-        const d = Math.min(bord * 0.95, r * q.distance * (e.expression === "reflechit" ? 0.75 : 1));
+        const d = Math.min(bord * 0.95, r * q.distance * libre.portee_etincelles * (e.expression === "reflechit" ? 0.75 : 1));
         const x = cx + Math.cos(q.angle) * d - e.vitesse.x * 0.015 * dpr;
         const y = cy + Math.sin(q.angle) * d - e.vitesse.y * 0.015 * dpr;
         const a = Math.sin(q.vie * Math.PI) * 0.9 * eclat;
@@ -327,6 +355,7 @@
         ]);
       }
       ctx.globalCompositeOperation = "source-over";
+      ctx.restore();
     }
     return { dessiner };
   }

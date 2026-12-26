@@ -1,32 +1,59 @@
-//! Apparence choisie par Embryon elle-même, dans un cadre fixe.
+//! Apparence choisie par Embryon elle-même.
 //!
-//! Par l'outil `changer_apparence`, elle règle sa lumière en direct : couleur,
-//! éclat, couronne, rayons (longueur, nombre, finesse), vivacité, étincelles,
-//! pulsation, et une taille qui ne bouge qu'à peine. Chaque réglage absent reste
-//! automatique (humeur, effort, moment de la journée).
+//! Par l'outil `changer_apparence` (et ses gestes), elle règle sa lumière en direct :
+//! couleur (et celle de sa voix), éclat, taille, couronne, rayons (longueur, nombre,
+//! finesse, irrégularité, sens), vivacité, étincelles (nombre, portée), pulsation,
+//! cœur (taille, ondulations), rythme, opacité, douceur des bords, ovale, ampleur de
+//! ses réactions à sa voix, vitesse de ses transitions. Chaque réglage absent reste
+//! automatique (humeur, effort, moment, météo). Nos valeurs ne sont qu'un point de
+//! départ : elle est libre (Jérémie, 26/12).
 //!
-//! **Le cadre** (non négociable, appliqué ici et pas par le modèle) :
-//! - la forme reste une boule de lumière : aucun réglage ne la déforme ;
-//! - la taille ne varie que de ±6 % ;
-//! - la couleur reste lumineuse (clarté 60 à 88 %) : jamais sombre ni noire ;
-//! - la pulsation est lente (moins d'un battement par seconde) : jamais de
-//!   clignotement rapide, fatigant ou dangereux pour les yeux ;
+//! **Le cadre** (appliqué ici, pas par le modèle) garde seulement :
+//! - une forme cohérente et reconnaissable : une lumière ronde (ovale léger permis),
+//!   qui reste dans sa fenêtre ; la forme pourra évoluer plus tard, par elle-même ;
+//! - une couleur lumineuse (clarté 60 à 88 %) : jamais sombre ni noire ;
+//! - aucun clignotement rapide (3 battements par seconde au plus) ;
 //! - un choix dure au plus 8 heures, puis tout redevient automatique.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Bornes du cadre.
 pub mod cadre {
-    pub const ECLAT: (f32, f32) = (0.25, 1.0);
-    pub const TAILLE: (f32, f32) = (0.94, 1.06);
-    pub const COURONNE: (f32, f32) = (0.7, 1.8);
-    pub const RAYONS: (f32, f32) = (0.0, 1.6);
-    pub const NOMBRE_RAYONS: (u32, u32) = (0, 24);
-    pub const FINESSE: (f32, f32) = (0.4, 2.5);
-    pub const VIVACITE: (f32, f32) = (0.2, 3.5);
+    //! Le cadre ne fixe pas son apparence : nos valeurs ne sont qu'un point de départ
+    //! (Jérémie, 26/12). Il garde seulement une forme cohérente et reconnaissable (une
+    //! lumière ronde, qui reste dans sa fenêtre) et rien de dangereux (pas de
+    //! clignotement rapide : 3 Hz au plus, seuil des crises photosensibles).
+    pub const ECLAT: (f32, f32) = (0.15, 1.0);
+    pub const TAILLE: (f32, f32) = (0.75, 1.3);
+    pub const COURONNE: (f32, f32) = (0.3, 2.5);
+    pub const RAYONS: (f32, f32) = (0.0, 2.5);
+    pub const NOMBRE_RAYONS: (u32, u32) = (0, 48);
+    pub const FINESSE: (f32, f32) = (0.25, 4.0);
+    pub const VIVACITE: (f32, f32) = (0.0, 5.0);
     pub const ETINCELLES: (f32, f32) = (0.0, 1.0);
     pub const PULSATION: (f32, f32) = (0.0, 1.0);
+    /// Taille du cœur blanc (1 = départ).
+    pub const COEUR: (f32, f32) = (0.4, 2.5);
+    /// Ondulations du cœur (vagues qui le traversent ; 1 = départ, à peine).
+    pub const ONDULATION: (f32, f32) = (0.0, 4.0);
+    /// Rythme de ses pulsations et ondulations (battements par seconde).
+    pub const RYTHME: (f32, f32) = (0.1, 3.0);
+    /// Opacité d'ensemble (transparence).
+    pub const OPACITE: (f32, f32) = (0.3, 1.0);
+    /// Douceur des bords de la lumière (petit = net, grand = vaporeux).
+    pub const DOUCEUR: (f32, f32) = (0.4, 2.5);
+    /// Irrégularité des rayons (0 = tous pareils).
+    pub const IRREGULARITE: (f32, f32) = (0.0, 1.0);
+    /// Sens de rotation (-1 à 1 : négatif = sens inverse).
+    pub const SENS: (f32, f32) = (-1.0, 1.0);
+    /// Ampleur de ses réactions à sa voix (battement, jets de rayons).
+    pub const AMPLEUR_VOIX: (f32, f32) = (0.0, 2.5);
+    /// Ovale (1 = ronde ; reste une lumière ronde reconnaissable).
+    pub const OVALE: (f32, f32) = (0.85, 1.15);
+    /// Vitesse de ses transitions entre deux états (1 = départ, ~1,5 s).
+    pub const TRANSITION: (f32, f32) = (0.2, 6.0);
+    /// Éloignement de ses étincelles (1 = départ).
+    pub const PORTEE_ETINCELLES: (f32, f32) = (0.5, 2.0);
     pub const CLARTE: (f32, f32) = (0.60, 0.88);
     pub const DUREE_MIN: (f64, f64) = (1.0, 480.0);
 }
@@ -47,6 +74,28 @@ pub struct Apparence {
     pub vivacite: Option<f32>,
     pub etincelles: Option<f32>,
     pub pulsation: Option<f32>,
+    #[serde(default)]
+    pub coeur: Option<f32>,
+    #[serde(default)]
+    pub ondulation: Option<f32>,
+    #[serde(default)]
+    pub rythme: Option<f32>,
+    #[serde(default)]
+    pub opacite: Option<f32>,
+    #[serde(default)]
+    pub douceur: Option<f32>,
+    #[serde(default)]
+    pub irregularite: Option<f32>,
+    #[serde(default)]
+    pub sens: Option<f32>,
+    #[serde(default)]
+    pub ampleur_voix: Option<f32>,
+    #[serde(default)]
+    pub ovale: Option<f32>,
+    #[serde(default)]
+    pub transition: Option<f32>,
+    #[serde(default)]
+    pub portee_etincelles: Option<f32>,
 }
 
 impl Apparence {
@@ -188,6 +237,17 @@ pub fn depuis_outil(args: &Map<String, Value>) -> Result<(Apparence, f64, Vec<St
     a.vivacite = borne("vivacite", cadre::VIVACITE);
     a.etincelles = borne("etincelles", cadre::ETINCELLES);
     a.pulsation = borne("pulsation", cadre::PULSATION);
+    a.coeur = borne("coeur", cadre::COEUR);
+    a.ondulation = borne("ondulation", cadre::ONDULATION);
+    a.rythme = borne("rythme", cadre::RYTHME);
+    a.opacite = borne("opacite", cadre::OPACITE);
+    a.douceur = borne("douceur", cadre::DOUCEUR);
+    a.irregularite = borne("irregularite", cadre::IRREGULARITE);
+    a.sens = borne("sens", cadre::SENS);
+    a.ampleur_voix = borne("ampleur_voix", cadre::AMPLEUR_VOIX);
+    a.ovale = borne("ovale", cadre::OVALE);
+    a.transition = borne("transition", cadre::TRANSITION);
+    a.portee_etincelles = borne("portee_etincelles", cadre::PORTEE_ETINCELLES);
     a.nombre_rayons = borne(
         "nombre_rayons",
         (cadre::NOMBRE_RAYONS.0 as f32, cadre::NOMBRE_RAYONS.1 as f32),
@@ -248,17 +308,19 @@ mod tests {
     fn outil_borne_tout_dans_le_cadre() {
         let args = json!({
             "couleur": "violet", "eclat": 5, "taille": 3, "rayons": "1,2",
-            "nombre_rayons": 100, "pulsation": -1, "duree_min": 100000
+            "nombre_rayons": 100, "pulsation": -1, "rythme": 50, "coeur": 2, "duree_min": 100000
         });
         let (a, duree, notes) = depuis_outil(args.as_object().unwrap()).unwrap();
         assert_eq!(a.eclat, Some(1.0));
-        assert_eq!(a.taille, Some(1.06));
+        assert_eq!(a.taille, Some(cadre::TAILLE.1));
         assert_eq!(a.rayons, Some(1.2));
-        assert_eq!(a.nombre_rayons, Some(24));
+        assert_eq!(a.nombre_rayons, Some(cadre::NOMBRE_RAYONS.1));
         assert_eq!(a.pulsation, Some(0.0));
         assert_eq!(duree, 480.0);
         assert!(a.couleur.is_some() && a.couronne.is_none());
-        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert_eq!(a.rythme, Some(cadre::RYTHME.1));
+        assert_eq!(a.coeur, Some(2.0));
+        assert_eq!(notes.len(), 5, "{notes:?}");
         assert!(depuis_outil(json!({"couleur": "xyz"}).as_object().unwrap()).is_err());
     }
 }

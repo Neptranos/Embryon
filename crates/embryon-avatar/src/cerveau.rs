@@ -118,6 +118,9 @@ pub struct Sortie {
     pub cible: Option<Cible>,
     /// Ce qu'elle dit.
     pub bulle: Option<String>,
+    /// Réglages libres qu'elle a choisis et que seule la peau applique (absents :
+    /// valeurs de départ de la peau).
+    pub libre: Apparence,
     /// Compteur d'ondes lancées par ses gestes (une onde part quand il change).
     pub ondes: u32,
     /// Battement de la voix, syllabe par syllabe (0 à 1, non lissé : comme des lèvres).
@@ -346,7 +349,18 @@ impl Cerveau {
                 finesse,
                 vivacite,
                 etincelles,
-                pulsation
+                pulsation,
+                coeur,
+                ondulation,
+                rythme,
+                opacite,
+                douceur,
+                irregularite,
+                sens,
+                ampleur_voix,
+                ovale,
+                transition,
+                portee_etincelles
             );
             Some((base, t + duree_s))
         };
@@ -794,10 +808,41 @@ impl Cerveau {
         }
         // Lissage : environ une seconde et demie pour changer d'état, bien plus vif
         // pendant un geste.
+        // Ses réglages libres qui ne passent que par la peau (cœur, rythme, opacité…) :
+        // son choix, puis l'étape du geste.
+        let mut libre = Apparence::default();
+        for a in self
+            .choix
+            .as_ref()
+            .map(|(a, _)| a)
+            .into_iter()
+            .chain(etape_geste.as_ref().map(|e| &e.apparence))
+        {
+            macro_rules! prendre {
+                ($($c:ident),*) => { $( if a.$c.is_some() { libre.$c = a.$c; } )* };
+            }
+            prendre!(
+                coeur,
+                ondulation,
+                rythme,
+                opacite,
+                douceur,
+                irregularite,
+                sens,
+                ampleur_voix,
+                ovale,
+                portee_etincelles
+            );
+        }
+        let vitesse = self
+            .choix
+            .as_ref()
+            .and_then(|(a, _)| a.transition)
+            .unwrap_or(1.0);
         let a = if etape_geste.is_some() {
             (dt * 7.0).min(1.0)
         } else {
-            (dt * 0.7).min(1.0)
+            (dt * 0.7 * vitesse).min(1.0)
         };
         for (l, w) in self.lum.iter_mut().zip(voulu) {
             *l += (w - *l) * a;
@@ -826,6 +871,7 @@ impl Cerveau {
             cible: self.cible.as_ref().map(|(c, _)| c.clone()),
             bulle: self.bulle.as_ref().map(|(b, _)| b.clone()),
             ondes: self.ondes,
+            libre,
             voix: if parle_voix { self.voix_env } else { 0.0 },
             force: if parle_voix {
                 (self.voix_moy / 0.1).clamp(0.0, 1.0)
