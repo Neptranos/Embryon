@@ -15,6 +15,7 @@
 //! ([`compacter`]). Tout reste dans le coffre.
 
 pub mod carnet;
+pub mod conscience;
 pub mod corps;
 pub mod curiosite;
 pub mod etat;
@@ -112,6 +113,30 @@ fn lire_json<T: Default + for<'de> Deserialize<'de>>(m: &Memory, cle: &str) -> R
 
 fn ecrire_json<T: Serialize>(m: &Memory, cle: &str, v: &T) -> Result<()> {
     m.set_meta(cle, &serde_json::to_string(v)?)
+}
+
+/// Clé coffre de sa conscience d'elle-même et de son environnement.
+pub const META_CONSCIENCE: &str = "esprit_conscience";
+
+/// Sa conscience (vide au départ).
+pub fn conscience(m: &Memory) -> conscience::Conscience {
+    m.meta(META_CONSCIENCE)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+pub fn sauver_conscience(m: &Memory, c: &conscience::Conscience) -> Result<()> {
+    m.set_meta(META_CONSCIENCE, &serde_json::to_string(c)?)
+}
+
+/// Ce qui l'entoure côté machine : système, mémoire, disque (une ligne chacun).
+pub fn machine(dossier: &std::path::Path) -> Vec<String> {
+    vec![
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        mesurer(dossier).texte(),
+    ]
 }
 
 /// Le carnet.
