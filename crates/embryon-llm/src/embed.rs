@@ -22,14 +22,12 @@ impl<'e> Model<'e> {
             n_ctx: 512,
             n_batch: 512,
             n_threads: 0,
+            // Un vecteur se calcule sur tous les tokens du texte.
+            toutes_sorties: true,
         };
         let ctx = self
             .model
-            .new_context(
-                self.backend(),
-                // Un vecteur se calcule sur tous les tokens du texte.
-                opts.to_params().with_embeddings(true).with_n_outputs_max(0),
-            )
+            .new_context(self.backend(), opts.to_params().with_embeddings(true))
             .context("création du contexte d'embeddings")?;
         Ok(Embedder {
             ctx,

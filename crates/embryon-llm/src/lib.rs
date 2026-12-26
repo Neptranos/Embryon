@@ -10,6 +10,7 @@ mod engine;
 mod format;
 mod outils_qwen;
 mod placement;
+mod predire;
 pub mod tools;
 mod utf8;
 

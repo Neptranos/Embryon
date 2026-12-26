@@ -80,6 +80,9 @@ pub struct SessionOptions {
     pub n_batch: u32,
     /// Fils CPU (0 = automatique : 4 pour écrire, tous les cœurs physiques pour lire).
     pub n_threads: i32,
+    /// Pouvoir lire les probabilités de tous les tokens d'un lot, et non du dernier seul
+    /// ([`ChatSession::perte`](crate::ChatSession::perte)) : ~280 Mo de plus sur la carte.
+    pub toutes_sorties: bool,
 }
 
 impl Default for SessionOptions {
@@ -88,6 +91,7 @@ impl Default for SessionOptions {
             n_ctx: 8192,
             n_batch: LOT,
             n_threads: 0,
+            toutes_sorties: false,
         }
     }
 }
@@ -112,7 +116,7 @@ impl SessionOptions {
             .with_n_ctx(NonZeroU32::new(self.n_ctx))
             .with_n_batch(self.n_batch)
             .with_n_ubatch(self.n_batch)
-            .with_n_outputs_max(SORTIES)
+            .with_n_outputs_max(if self.toutes_sorties { 0 } else { SORTIES })
             .with_swa_full(false)
             .with_type_k(KvCacheType::Q8_0)
             .with_type_v(KvCacheType::Q8_0)

@@ -170,6 +170,7 @@ impl Generateur for Gen<'_, '_> {
             .unwrap_or("");
         let opts = SessionOptions {
             n_ctx: self.n_ctx,
+            toutes_sorties: true,
             ..SessionOptions::default()
         };
         let mut s = self.model.chat(&opts, systeme, 0.0)?;

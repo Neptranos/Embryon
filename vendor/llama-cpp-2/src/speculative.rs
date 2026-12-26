@@ -207,6 +207,119 @@ impl Drop for MtpSpeculative<'_> {
     }
 }
 
+/// MTP drafter that shares the KV cache of a target context owned by the caller
+/// (Gemma 4 assistant models). The draft reads the target's cache in place: only the
+/// batches decoded right before a draft need to be [`process`](Self::process)ed.
+#[derive(Debug)]
+pub struct MtpAssistant<'model> {
+    raw: Ptr<llama_cpp_sys_2::llama_rs_mtp_speculative>,
+    // Freed after `raw`, which points to it.
+    _draft_context: LlamaContext<'model>,
+    n_max: usize,
+}
+
+// SAFETY: same as `MtpSpeculative`.
+unsafe impl Send for MtpAssistant<'_> {}
+
+impl<'model> MtpAssistant<'model> {
+    /// Attach a drafter to `target_context`.
+    ///
+    /// # Safety
+    ///
+    /// The returned value keeps a pointer to `target_context`: it must be dropped before it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parameters are invalid or llama.cpp cannot initialize the
+    /// speculative implementation for the loaded model.
+    pub unsafe fn new(
+        target_context: &mut LlamaContext<'model>,
+        mut draft_context: LlamaContext<'model>,
+        params: MtpSpeculativeParams,
+    ) -> Result<Self, MtpSpeculativeError> {
+        if params.n_max <= 0 || params.n_min < 0 || params.n_min > params.n_max {
+            return Err(MtpSpeculativeError::InvalidParams);
+        }
+        let n_max =
+            usize::try_from(params.n_max).map_err(|_| MtpSpeculativeError::InvalidParams)?;
+        let raw = unsafe {
+            llama_cpp_sys_2::llama_rs_mtp_speculative_init(
+                target_context.context.as_mut_ptr(),
+                draft_context.context.as_mut_ptr(),
+                params.n_max,
+                params.n_min,
+                params.p_min,
+            )
+        };
+        let raw = Ptr::new(raw).ok_or(MtpSpeculativeError::InitFailed)?;
+        Ok(Self {
+            raw,
+            _draft_context: draft_context,
+            n_max,
+        })
+    }
+
+    /// See [`MtpSpeculative::process`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if llama.cpp rejects the batch.
+    pub fn process(&mut self, batch: &LlamaBatch<'_>) -> Result<(), MtpSpeculativeError> {
+        status_to_result(unsafe {
+            llama_cpp_sys_2::llama_rs_mtp_speculative_process(
+                self.raw.as_mut_ptr(),
+                std::ptr::from_ref(&batch.llama_batch),
+            )
+        })
+    }
+
+    /// Draft the tokens that may follow `id_last`, placed at `n_past`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if llama.cpp rejects the draft operation.
+    pub fn draft(
+        &mut self,
+        n_past: i32,
+        id_last: LlamaToken,
+    ) -> Result<Vec<LlamaToken>, MtpSpeculativeError> {
+        let mut raw_out = vec![0; self.n_max];
+        let mut out_len = 0_usize;
+        let status = unsafe {
+            llama_cpp_sys_2::llama_rs_mtp_speculative_draft(
+                self.raw.as_mut_ptr(),
+                n_past,
+                id_last.0,
+                std::ptr::null(),
+                0,
+                raw_out.as_mut_ptr(),
+                raw_out.len(),
+                &raw mut out_len,
+            )
+        };
+        status_to_result(status)?;
+        raw_out.truncate(out_len);
+        Ok(raw_out.into_iter().map(LlamaToken).collect())
+    }
+
+    /// Tell how many tokens of the last non-empty draft were kept (possibly none).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no draft is pending.
+    pub fn accept(&mut self, n_accepted: u16) -> Result<(), MtpSpeculativeError> {
+        status_to_result(unsafe {
+            llama_cpp_sys_2::llama_rs_mtp_speculative_accept(self.raw.as_mut_ptr(), n_accepted)
+        })
+    }
+}
+
+impl Drop for MtpAssistant<'_> {
+    fn drop(&mut self) {
+        unsafe { llama_cpp_sys_2::llama_rs_mtp_speculative_free(self.raw.as_mut_ptr()) }
+    }
+}
+
 fn tokens_to_raw(tokens: &[LlamaToken]) -> Vec<llama_cpp_sys_2::llama_token> {
     tokens.iter().map(|token| token.0).collect()
 }

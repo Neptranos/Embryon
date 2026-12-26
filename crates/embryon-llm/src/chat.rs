@@ -35,6 +35,7 @@ use serde::Serialize;
 
 use crate::engine::{Model, SessionOptions};
 use crate::format::{Famille, Reflexion};
+use crate::predire::Predicteur;
 use crate::tools::{ToolCall, ToolSpec};
 use crate::utf8::Utf8Buffer;
 
@@ -144,7 +145,10 @@ impl EtatSession {
 
 /// Une conversation en cours avec un modèle.
 pub struct ChatSession<'m> {
+    /// Petit modèle qui devine les tokens. Détruit avant `ctx`, vers lequel il pointe.
+    predicteur: Option<Predicteur<'m>>,
     ctx: LlamaContext<'m>,
+    opts: SessionOptions,
     model: &'m LlamaModel,
     sampler: LlamaSampler,
     system: String,
@@ -226,7 +230,9 @@ impl<'e> Model<'e> {
         let famille = self.famille();
         let sampler = echantillonneur(temperature, famille);
         Ok(ChatSession {
+            predicteur: None,
             ctx,
+            opts: opts.clone(),
             model: &self.model,
             sampler,
             system: system.to_owned(),
@@ -285,6 +291,51 @@ fn seed() -> u32 {
 }
 
 impl<'m> ChatSession<'m> {
+    /// Branche l'assistant du modèle, qui devine les tokens pour écrire plus vite.
+    pub fn accelerer(&mut self, assistant: &'m Model<'_>) -> Result<()> {
+        // SAFETY: `predicteur` est déclaré avant `ctx`, donc détruit avant lui, et `ctx` ne
+        // quitte jamais la session.
+        self.predicteur = Some(unsafe {
+            Predicteur::brancher(self.model, assistant, &mut self.ctx, &self.opts)?
+        });
+        Ok(())
+    }
+
+    /// Débranche l'assistant (sa mémoire peut alors être rendue).
+    pub fn ralentir(&mut self) {
+        self.predicteur = None;
+    }
+
+    /// L'assistant est branché.
+    pub fn acceleree(&self) -> bool {
+        self.predicteur.is_some()
+    }
+
+    /// Part des devinettes justes de la dernière réponse.
+    pub fn devinettes_justes(&self) -> Option<f32> {
+        self.predicteur.as_ref().and_then(Predicteur::reussite)
+    }
+
+    /// Ajoute à la conversation un token qu'elle vient d'écrire. Rend l'index des
+    /// probabilités du suivant.
+    fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
+        let idx = match self.predicteur.as_mut() {
+            Some(p) => {
+                let place = self.occupe + 2 < self.n_ctx;
+                p.avancer(&mut self.ctx, batch, tok, self.n_past, place)?
+            }
+            None => {
+                batch.clear();
+                batch.add(tok, self.n_past, &[0], true)?;
+                self.ctx.decode(batch).context("génération")?;
+                0
+            }
+        };
+        self.n_past += 1;
+        self.occupe += 1;
+        Ok(idx)
+    }
+
     /// Signal d'arrêt : une fois levé, la réponse en cours s'arrête au token suivant.
     pub fn set_stop(&mut self, stop: Option<Arc<AtomicBool>>) {
         self.stop = stop;
@@ -458,7 +509,12 @@ impl<'m> ChatSession<'m> {
     /// réponse du modèle à `history`, fin de tour comprise. Sert au banc de tests :
     /// plus elle est basse, plus le modèle (avec son expert) trouve cette réponse
     /// naturelle. La session est remise à zéro avant et après.
+    ///
+    /// La session doit être ouverte avec `toutes_sorties`.
     pub fn perte(&mut self, history: &[Turn], answer: &str) -> Result<f64> {
+        if !self.opts.toutes_sorties {
+            bail!("session ouverte sans toutes les sorties");
+        }
         self.reset();
         let vocab = self.model.vocab();
         let prompt = vocab.tokenize(self.conversation_text(history).as_bytes(), true, true);
@@ -512,6 +568,9 @@ impl<'m> ChatSession<'m> {
 
     /// Oublie la conversation (vide le cache KV).
     pub fn reset(&mut self) {
+        if let Some(p) = self.predicteur.as_mut() {
+            p.commencer();
+        }
         self.ctx.clear_kv_cache();
         self.avance.clear();
         self.repere = None;
@@ -1042,7 +1101,10 @@ impl<'m> ChatSession<'m> {
         mut on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
         let vocab = self.model.vocab();
-        let mut batch = LlamaBatch::new(1, 1);
+        let mut batch = LlamaBatch::new(2, 1);
+        if let Some(p) = self.predicteur.as_mut() {
+            p.commencer();
+        }
         let mut utf8 = Utf8Buffer::default();
         let mut answer = String::new();
         let mut gen = 0usize;
@@ -1090,11 +1152,7 @@ impl<'m> ChatSession<'m> {
                     }
                     // Le jeton de fermeture entre dans le cache ; la réponse de
                     // l'outil suivra dans le même tour.
-                    batch.clear();
-                    batch.add(tok, self.n_past, &[0], true)?;
-                    self.n_past += 1;
-                    self.occupe += 1;
-                    self.ctx.decode(&mut batch).context("génération")?;
+                    self.ecrire(tok, &mut batch)?;
                     break;
                 }
                 if vocab.is_eog(tok) {
@@ -1137,12 +1195,10 @@ impl<'m> ChatSession<'m> {
                 }
             }
 
-            batch.clear();
-            batch.add(tok, self.n_past, &[0], true)?;
-            self.n_past += 1;
-            self.occupe += 1;
-            self.ctx.decode(&mut batch).context("génération")?;
-            last_idx = 0;
+            last_idx = self.ecrire(tok, &mut batch)?;
+        }
+        if let Some(p) = self.predicteur.as_mut() {
+            p.retirer(&mut self.ctx, self.n_past)?;
         }
         let rest = utf8.flush();
         if !rest.is_empty() {
