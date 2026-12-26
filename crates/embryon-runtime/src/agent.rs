@@ -866,7 +866,7 @@ fn run(
     let aiguilleur = Aiguilleur::default();
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
-    let mut esprit = crate::esprit::Suivi::default();
+    let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut dernier_message: Option<Instant> = None;
     loop {
         // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches

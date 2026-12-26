@@ -574,4 +574,7 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
 - 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).
-- 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans une nouvelle PR.
+- 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans la PR 12.
+- 2026-12-26 : état d'esprit (embryon-esprit) branché dans l'agent (`embryon-runtime/src/esprit.rs`) : humeur
+  choisie aux moments calmes, au plus une initiative à la fois (web en lecture seule), réaction de Jérémie
+  notée, outil `expliquer_mon_humeur`.

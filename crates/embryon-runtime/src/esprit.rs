@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use embryon_esprit::{Avis, Presence};
-use embryon_llm::{ChatSession, ToolCall, ToolSpec};
+use embryon_esprit::{Avis, Politesse, Presence};
+use embryon_llm::ChatSession;
 use embryon_memory::Memory;
 
 use crate::contexte::Fil;
@@ -23,11 +23,11 @@ const REACTION: Duration = Duration::from_secs(20 * 60);
 const NOTE_HUMEUR: &str = "(Indices sur l'état de Jérémie";
 
 /// Ce que l'agent retient de ses initiatives le temps de sa vie.
-#[derive(Default)]
 pub struct Suivi {
     /// Dernière initiative : numéro dans le carnet, texte, moment.
     derniere: Option<(u64, String, Instant)>,
     dernier_essai: Option<Instant>,
+    politesse: Politesse,
 }
 
 /// Une initiative aboutie.
@@ -37,6 +37,14 @@ pub struct Initiative {
 }
 
 impl Suivi {
+    pub fn new(politesse_ms: u64) -> Self {
+        Self {
+            derniere: None,
+            dernier_essai: None,
+            politesse: Politesse::new(politesse_ms),
+        }
+    }
+
     /// Jérémie écrit : sa réaction à la dernière initiative, et de quoi revoir son humeur.
     pub fn message(&mut self, m: &Memory, texte: &str, notes: Option<&str>) -> Result<()> {
         if let Some((id, _, quand)) = self.derniere.take() {
@@ -98,9 +106,9 @@ impl Suivi {
         self.dernier_essai = Some(Instant::now());
         let permis = veille::outils_lecture(tools);
         let consigne = consigne(&envies, fil, embryon_esprit::ligne(m).as_deref());
-        let mut tools = Prudente(tools);
+        let prives = embryon_esprit::prives(m)?;
         let trouve = session.a_part(SYSTEME, &permis, 0.7, Some(Arc::clone(arret)), |s| {
-            veille::chercher(s, &mut tools, &consigne, arret)
+            veille::chercher_garde(s, tools, &consigne, arret, &prives, &mut self.politesse)
         })?;
         if arret.load(Ordering::SeqCst) {
             // Il est revenu : elle reprendra son idée au prochain moment calme.
@@ -176,32 +184,6 @@ fn reaction(texte: &str) -> Avis {
     }
 }
 
-/// Une recherche décidée seule ne laisse partir ni numéro, ni adresse, ni nom de Jérémie.
-struct Prudente<'a>(&'a mut dyn ToolBox);
-
-impl ToolBox for Prudente<'_> {
-    fn specs(&self) -> Vec<ToolSpec> {
-        self.0.specs()
-    }
-    fn consignes(&self) -> String {
-        self.0.consignes()
-    }
-    fn call(&mut self, call: &ToolCall) -> ToolOutput {
-        for v in call.args.values().filter_map(|v| v.as_str()) {
-            // Une adresse à ouvrir contient souvent « ? » et des numéros.
-            if call.name != "chercher_web" {
-                break;
-            }
-            if embryon_esprit::recherche_sure(v, &["Jérémie".into()]).is_err() {
-                return ToolOutput::erreur(
-                    "recherche refusée : elle contient une information personnelle",
-                );
-            }
-        }
-        self.0.call(call)
-    }
-}
-
 /// Réponse de l'outil `expliquer_mon_humeur`.
 pub fn expliquer(m: &Memory) -> Result<ToolOutput> {
     let etats: Vec<_> = embryon_esprit::pourquoi(m, 3)?
@@ -249,7 +231,7 @@ mod tests {
         let (v, _) =
             Vault::create(&d, "mot de passe d'essai", KdfParams::insecure_for_tests()).unwrap();
         let m = Memory::open(&v).unwrap();
-        let mut s = Suivi::default();
+        let mut s = Suivi::new(0);
         let id = embryon_esprit::noter_action(&m, "a dit une recette", None).unwrap();
         s.derniere = Some((id, "Une recette ?".into(), Instant::now()));
         let notes = "note d'avatar\n(Indices sur l'état de Jérémie : il écrit vite.)";
