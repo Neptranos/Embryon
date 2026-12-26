@@ -54,9 +54,14 @@ impl Index {
 
     fn ajouter_valeur(&mut self, v: &Value) {
         match v {
+            // Images en base64 ou en data: URI : pas du texte, on les saute.
+            Value::String(s) if binaire(s) => {}
             Value::String(s) => self.ajouter(s),
             Value::Array(a) => a.iter().for_each(|x| self.ajouter_valeur(x)),
-            Value::Object(o) => o.values().for_each(|x| self.ajouter_valeur(x)),
+            Value::Object(o) => o
+                .iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "image" | "images" | "image_base64"))
+                .for_each(|(_, x)| self.ajouter_valeur(x)),
             _ => {}
         }
     }
@@ -81,6 +86,11 @@ impl Index {
 }
 
 /// Mots en minuscules, ponctuation retirée.
+/// Longue chaîne sans espace (base64, data: URI) : un fichier, pas une question.
+fn binaire(s: &str) -> bool {
+    s.starts_with("data:") || (s.len() > 1000 && !s.contains(char::is_whitespace))
+}
+
 fn mots(texte: &str) -> Vec<String> {
     texte
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -145,6 +155,19 @@ pub fn appliquer(exercices: &mut [Exercice], dossier_examen: &Path) -> Result<us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_sautees() {
+        let mut i = Index::default();
+        let b64 = "QUJD".repeat(2000);
+        i.ajouter_jsonl(&format!(
+            "{{\"question\":\"quelle est la couleur du ciel sur cette photo prise au lever du soleil en hiver\",\"image\":\"{b64}\",\"autre\":\"data:image/png;base64,AAAA\"}}"
+        ));
+        assert!(i.contamine(
+            "quelle est la couleur du ciel sur cette photo prise au lever du soleil en hiver"
+        ));
+        assert_eq!(i.textes.len(), 1, "seule la question est indexée");
+    }
 
     #[test]
     fn treize_mots() {
