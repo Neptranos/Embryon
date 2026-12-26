@@ -344,6 +344,15 @@ préférences (DPO) si l'outil d'entraînement le permet, traces de raisonnement
 
 Déplacé dans [sans-censure/PLAN.md](sans-censure/PLAN.md).
 
+## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
+
+Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps réel selon des facteurs qu'elle choisit elle-même, « comme un humain ». Conception : https://claude.ai/artifact/M8v8YRemF8dfwSQ1pd1ofW.
+
+- Crate `embryon-esprit` : tableau de facteurs → état d'esprit écrit par le modèle (JSON borné) → `ligne` (conversation), `fond_avatar`, `initiative_permise`/`envies`. Trace du pourquoi (journal `esprit`), carnet commun `habitudes_esprit` (reprend `habitudes_lumiere`, plus tard `habitudes_gestes`), leçons de nuit (`compacter`).
+- Pas de plafond fixe (Jérémie, 25/12) : `composer_programme` la nuit (curiosité, sujets, entraînement, rangement) ; seules bornes : matériel mesuré (`mesurer`, sysinfo) et temps jusqu'à `nuit_fin`. `seance_nuit` prend sa durée d'entraînement dans ce programme. `veille_sujets = 0` = elle décide.
+- Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
+- Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
+
 ## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
 
 Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de

@@ -240,7 +240,7 @@ impl Discussion {
             resumes: 0,
             erreurs: Vec::new(),
             code_secours: None,
-            systeme: sysinfo::System::new()?,
+            systeme: sysinfo::System::new(),
         };
         let existe = d.attendre(|e| match e {
             Event::Status { vault_exists } => Some(*vault_exists),
@@ -1155,7 +1155,7 @@ fn tourner(
     sondes: &mut Vec<Sonde>,
     n: &mut Compte,
 ) -> Result<()> {
-    let mut systeme = sysinfo::System::new()?;
+    let mut systeme = sysinfo::System::new();
     let mut d = Discussion::ouvrir(c, reflex, None)?;
     let mut ouverture = Instant::now();
     let mut i = 0usize;

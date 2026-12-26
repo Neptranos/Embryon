@@ -179,9 +179,7 @@ impl Serveur {
         );
         let minimum = self.reglages.ram_min;
         std::thread::spawn(move || {
-            let Ok(mut s) = sysinfo::System::new() else {
-                return;
-            };
+            let mut s = sysinfo::System::new();
             while !fini.load(Ordering::SeqCst) {
                 s.refresh_memory();
                 if s.available_memory() < minimum {

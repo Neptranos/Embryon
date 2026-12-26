@@ -988,6 +988,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link 0.2.1",
 ]
 
@@ -2187,6 +2188,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "embryon-esprit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "embryon-core",
+ "embryon-memory",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "embryon-evolution"
 version = "0.1.0"
 dependencies = [
@@ -2304,6 +2320,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "embryon-core",
+ "embryon-esprit",
  "embryon-evolution",
  "embryon-llm",
  "embryon-medias",
@@ -6752,9 +6769,9 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
-version = "0.40.5"
+version = "0.38.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
+checksum = "92ab6a2f8bfe508deb3c6406578252e491d299cbbf3bc0529ecc3313aee4a52f"
 dependencies = [
  "libc",
  "memchr",
