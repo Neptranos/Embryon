@@ -603,10 +603,15 @@ impl Outils {
                 .with_image(jpeg)
             }
             "regarder_de_pres" => {
+                use embryon_avatar::pointage::{cadre_lu, consigne_pour};
+                let x_d_abord = self.config.coeur == embryon_core::Coeur::Qwen4;
                 let c = nombres(call.str("cadre").unwrap_or_default());
-                let cadre: [f64; 4] = c
-                    .try_into()
-                    .map_err(|_| anyhow!("cadre attendu : « y1, x1, y2, x2 », de 0 à 1000"))?;
+                let cadre: [f64; 4] = cadre_lu(x_d_abord, &c).try_into().map_err(|_| {
+                    anyhow!(consigne_pour(
+                        x_d_abord,
+                        "cadre attendu : « y1, x1, y2, x2 », de 0 à 1000"
+                    ))
+                })?;
                 let source = self
                     .vue
                     .clone()
@@ -1164,7 +1169,7 @@ impl ToolBox for Outils {
                 "Agrandit une partie de la dernière image vue (écran, photo, image jointe). Tu \
                  vois d'abord les images en réduction : sers-t'en pour lire un petit texte ou \
                  vérifier un détail au lieu de deviner.",
-                vec![p_str("cadre", "Cadre box_2d : \"y1, x1, y2, x2\" (0 à 1000)")],
+                vec![p_str("cadre", &cadre("Cadre box_2d : \"y1, x1, y2, x2\" (0 à 1000)"))],
             ),
             ToolSpec::new(
                 "montrer",

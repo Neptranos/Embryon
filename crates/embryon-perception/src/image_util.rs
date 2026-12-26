@@ -45,7 +45,7 @@ pub fn detailler(octets: &[u8], cadre: [f64; 4], max: u32, qualite: u8) -> Resul
     let (l, h) = (f64::from(img.width()), f64::from(img.height()));
     let [y1, x1, y2, x2] = cadre.map(|v| v.clamp(0.0, 1000.0) / 1000.0);
     if x2 - x1 < 0.005 || y2 - y1 < 0.005 {
-        anyhow::bail!("cadre vide : donne y1, x1, y2, x2 entre 0 et 1000, y2 > y1 et x2 > x1");
+        anyhow::bail!("cadre vide ou inversé : il faut x2 > x1 et y2 > y1, de 0 à 1000");
     }
     let (mx, my) = ((x2 - x1) * 0.05, (y2 - y1) * 0.05);
     let x = ((x1 - mx).max(0.0) * l) as u32;

@@ -88,6 +88,30 @@ Les appels à `sauvegarder_si_due` et `scelles::charger_lora` dans `agent.rs` so
 
 **Reste** : essai du mode portable et du navigateur sur le PC de Jérémie.
 
+## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
+
+Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
+`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
+main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
+
+- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
+  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
+- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
+  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (6 sur 6 si la consigne écrit l'échelle, 4 sur 6 sinon).
+- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
+  d'experts (`[core] moe_couches_ram` pour l'imposer).
+- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
+  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
+  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
+- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
+  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
+- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
+- **Compilation Windows** : ce llama.cpp recompile Shaderc et exige Python, absent du PC ; `build.rs` prend à la
+  place le Shaderc du kit Vulkan. La CI retire Python avant de compiler.
+- **Jamais relue** : d'une question à l'autre, seul le nouveau message est lu (test `la_conversation_n_est_jamais_relue`),
+  sauf quand le contexte est plein (résumé). Avec Qwen4, tout relire coûte ~17 s à 9 200 tokens.
+
 ## Phase 1 — Fondations
 
 | Élément | État |
