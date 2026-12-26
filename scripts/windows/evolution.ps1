@@ -39,7 +39,10 @@ foreach ($j in $Jeux) {
     if (-not $Force -and (Test-Path $f) -and ((Get-Item $f).Length -ge $j.Min)) { Write-Ok "$($j.Nom) déjà présent"; continue }
     Write-Etape "Téléchargement de $($j.Nom)…"
     $tmp = "$f.part"
-    Invoke-WebRequest -Uri $j.Url -OutFile $tmp -UseBasicParsing
+    foreach ($essai in 1..5) {
+        try { Invoke-WebRequest -Uri $j.Url -OutFile $tmp -UseBasicParsing; break }
+        catch { if ($essai -eq 5) { throw }; Start-Sleep -Seconds (5 * $essai) }
+    }
     if ((Get-Item $tmp).Length -lt $j.Min) { Remove-Item -Force $tmp; throw "$($j.Nom) incomplet" }
     Move-Item -Force $tmp $f
 }

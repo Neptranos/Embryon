@@ -362,6 +362,35 @@ Jérémie à chaque session, exigé par Android) ; la caméra frontale remplacer
 3. Pistes : suivre Jérémie des yeux quand une caméra existe (détection de visage légère) ; voix pour ses
    remarques quand le micro est allumé ; plusieurs écrans.
 
+## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
+
+Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps réel selon des facteurs qu'elle choisit elle-même, « comme un humain ». Conception : https://claude.ai/artifact/M8v8YRemF8dfwSQ1pd1ofW.
+
+- Crate `embryon-esprit` : tableau de facteurs → état d'esprit écrit par le modèle (JSON borné) → `ligne` (conversation), `fond_avatar`, `initiative_permise`/`envies`. Trace du pourquoi (journal `esprit`), carnet commun `habitudes_esprit` (reprend `habitudes_lumiere`, plus tard `habitudes_gestes`), leçons de nuit (`compacter`).
+- Pas de plafond fixe (Jérémie, 25/12) : `composer_programme` la nuit (curiosité, sujets, entraînement, rangement) ; seules bornes : matériel mesuré (`mesurer`, sysinfo) et temps jusqu'à `nuit_fin`. `seance_nuit` prend sa durée d'entraînement dans ce programme. `veille_sujets = 0` = elle décide.
+- Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
+- Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
+
+## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
+
+Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
+`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
+main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
+
+- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
+  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
+- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
+  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (une image, échelle demandée dans la consigne).
+- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
+  d'experts (`[core] moe_couches_ram` pour l'imposer).
+- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
+  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
+  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
+- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
+  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
+- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -382,3 +411,7 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
 - 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).
 - 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans une nouvelle PR.
+- 2026-12-26 : état d'esprit (embryon-esprit) branché dans l'agent (`embryon-runtime/src/esprit.rs`) : humeur
+  choisie aux moments calmes, au plus une initiative à la fois (web en lecture seule), réaction de Jérémie
+  notée, outil `expliquer_mon_humeur`.
+- 2026-12-26 : PR 13 (état d'esprit), PR 11 (deux cœurs au choix) et avatar réunis dans une seule PR.
