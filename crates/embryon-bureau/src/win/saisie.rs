@@ -32,21 +32,13 @@ pub fn est_devant(f: &Fenetre) -> bool {
     }
 }
 
-/// Met la fenêtre devant et lui donne le clavier.
-pub fn devant(f: &Fenetre) -> Result<()> {
-    let w = h(f.hwnd);
-    // SAFETY: fenêtre de la liste ; les fils d'entrée sont détachés aussitôt.
+/// Met une fenêtre devant et lui donne le clavier, si Windows le veut bien.
+fn passer_devant(w: HWND) {
+    // SAFETY: une fenêtre disparue est ignorée ; les fils d'entrée sont détachés aussitôt.
     unsafe {
-        if IsIconic(w).as_bool() {
-            let _ = ShowWindowAsync(w, SW_RESTORE);
-            pause(200);
-        }
-        if est_devant(f) {
-            return Ok(());
-        }
         let _ = SetForegroundWindow(w);
         pause(60);
-        if !est_devant(f) {
+        if GetForegroundWindow() != w {
             // Windows réserve le premier plan au programme qui l'a : s'y joindre un instant.
             let moi = GetCurrentThreadId();
             let autre = GetWindowThreadProcessId(GetForegroundWindow(), None);
@@ -57,17 +49,50 @@ pub fn devant(f: &Fenetre) -> Result<()> {
                 let _ = AttachThreadInput(moi, autre, false);
             }
         }
-        for _ in 0..10 {
-            if est_devant(f) {
-                return Ok(());
-            }
-            pause(50);
+    }
+}
+
+/// Met la fenêtre devant et lui donne le clavier.
+pub fn devant(f: &Fenetre) -> Result<()> {
+    let w = h(f.hwnd);
+    // SAFETY: fenêtre de la liste.
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+            pause(200);
         }
+    }
+    if est_devant(f) {
+        return Ok(());
+    }
+    passer_devant(w);
+    for _ in 0..10 {
+        if est_devant(f) {
+            return Ok(());
+        }
+        pause(50);
     }
     bail!(
         "Windows refuse de mettre {} devant : demande à Jérémie de cliquer dessus",
         f.programme
     )
+}
+
+/// Fait un geste d'accessibilité en laissant devant ce qui y était : certains boutons de Windows
+/// font passer leur fenêtre au premier plan quand on les actionne.
+pub fn sans_deranger<T>(f: &Fenetre, geste: impl FnOnce() -> Result<T>) -> Result<T> {
+    // SAFETY: lecture seule.
+    let avant = unsafe { GetForegroundWindow() };
+    let cachee = !est_devant(f) && !avant.is_invalid();
+    let r = geste();
+    if cachee {
+        pause(50);
+        // SAFETY: lecture seule. Une boîte ouverte par le geste, elle, reste devant.
+        if unsafe { GetForegroundWindow() } == h(f.hwnd) {
+            passer_devant(avant);
+        }
+    }
+    r
 }
 
 /// Le point tombe-t-il bien dans cette fenêtre (ou un de ses menus), et pas sur Embryon ?

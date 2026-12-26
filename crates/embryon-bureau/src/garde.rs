@@ -764,7 +764,12 @@ impl Garde {
         if nomme_embryon(nom) || nomme_embryon(id) || self.chez_embryon(Path::new(id)) {
             return Verdict::Interdit("c'est ton propre lanceur".into());
         }
-        let bas = id.to_lowercase();
+        // « "C:\Windows\System32\cmd.exe" /k … » : le programme est entre les guillemets.
+        let bas = id.trim().to_lowercase();
+        let bas = bas
+            .strip_prefix('"')
+            .and_then(|x| x.split('"').next())
+            .unwrap_or(&bas);
         let programme = bas
             .rsplit(['\\', '/'])
             .next()
@@ -1175,6 +1180,7 @@ mod tests {
             ),
             ("Embryon", "L:\\Embryon\\EMBRYON.cmd"),
             ("Truc", "C:\\Windows\\System32\\cmd.exe"),
+            ("Anaconda Prompt", "\"C:\\Windows\\System32\\cmd.exe\" /k x"),
             ("Exécuter", "Microsoft.Windows.Shell.RunDialog"),
             ("Outil", "X:\\ia\\donnees\\outils\\x.exe"),
         ] {

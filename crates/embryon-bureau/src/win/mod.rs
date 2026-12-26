@@ -73,7 +73,7 @@ impl Mains for Windows {
         double: bool,
         c: &Continuer,
     ) -> Result<&'static str> {
-        if !double && self.uia.actionner(e)? {
+        if !double && saisie::sans_deranger(f, || self.uia.actionner(e))? {
             return Ok("accessibilité, sans toucher à la souris");
         }
         saisie::devant(f)?;
@@ -99,7 +99,7 @@ impl Mains for Windows {
         texte: &str,
         c: &Continuer,
     ) -> Result<&'static str> {
-        if self.uia.remplir(e, texte)? {
+        if saisie::sans_deranger(f, || self.uia.remplir(e, texte))? {
             return Ok("accessibilité, sans toucher au clavier");
         }
         saisie::devant(f)?;
