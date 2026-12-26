@@ -20,6 +20,12 @@
 - Voix : le réveil n'utilise pas de modèle de mot d'éveil (il n'en existe pas de libre en français) :
   détection de parole + transcription Parakeet + comparaison phonétique. Aucun entraînement, aucun
   enregistrement nécessaire.
+- Voix Pocket TTS : un mot tout en majuscules est lu lettre par lettre (« C'EST » → « cé apostrophe e
+  esse té », « BIZARRES » → « bizarresse »). `embryon-voice/src/graphie.rs` les remet en minuscules
+  après l'épellation des sigles, et décode entités HTML et échappements. Pour vérifier une
+  prononciation, transcrire en phonèmes (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`) : Parakeet
+  corrige les fautes et les cache. `cargo run --example mesure` d'`embryon-pocket` écrit un .wav
+  (`POCKET_TTS_SEED`, `TEMP_TTS`).
 - Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
   garde le cache KV valide d'un tour à l'autre.
 

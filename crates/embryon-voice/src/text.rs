@@ -390,6 +390,7 @@ fn is_abbreviation(before: &str) -> bool {
 /// Nettoie une phrase du modèle avant de la dire : retire le Markdown, les
 /// blocs de code, les liens, les émojis ; remplace quelques symboles.
 pub fn clean_for_speech(text: &str) -> String {
+    let text = &crate::graphie::avant(text);
     let mut s = String::with_capacity(text.len());
     let mut in_code = false;
     for line in text.lines() {
@@ -426,7 +427,7 @@ pub fn clean_for_speech(text: &str) -> String {
         .filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '|' | '~'))
         .filter(|c| !is_emoji(*c))
         .collect();
-    crate::prononcer::prononcer(&out)
+    crate::graphie::apres(&crate::prononcer::prononcer(&out))
 }
 
 fn is_emoji(c: char) -> bool {
