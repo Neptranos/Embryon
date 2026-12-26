@@ -10,14 +10,18 @@
 //! sorties sont une position, une expression, une bulle de texte et une cible à
 //! éclairer.
 
+pub mod apparence;
+pub mod apprentissage;
 pub mod cerveau;
 pub mod ecrans;
 pub mod geometrie;
+pub mod geste;
 pub mod hasard;
+pub mod humeur;
 pub mod pointage;
 pub mod regard;
 
-pub use cerveau::{Activite, Cerveau, Entrees, Expression, Sortie};
+pub use cerveau::{Activite, Cerveau, Entrees, Expression, Place, Sortie};
 pub use geometrie::{Rect, Vec2};
 pub use pointage::Cible;
 pub use regard::{Curiosite, CycleEcran, Vignette};

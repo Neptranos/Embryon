@@ -343,6 +343,11 @@ pub struct AvatarConfig {
     /// Fenêtres qu'elle ne regarde jamais (mots cherchés dans le titre ou le programme, sans
     /// tenir compte des majuscules). Dans toute capture de l'écran, elles sont noircies.
     pub fenetres_privees: Vec<String>,
+    /// Ville dont la météo joue sur son humeur (vide = pas de météo, aucune requête).
+    /// Lue par le moteur web de la fenêtre de l'avatar sur Open-Meteo, environ une fois
+    /// par heure : seul ce nom (puis ses coordonnées) quitte le PC. Sur le téléphone,
+    /// la position du moment pourra la remplacer.
+    pub ville: String,
 }
 
 impl Default for AvatarConfig {
@@ -379,6 +384,7 @@ impl Default for AvatarConfig {
             .iter()
             .map(|s| s.to_string())
             .collect(),
+            ville: String::new(),
         }
     }
 }

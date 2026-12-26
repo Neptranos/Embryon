@@ -119,7 +119,10 @@ capture_s = 6                # pendant qu'elle regarde : une image toutes les N 
 seuil_changement = 0.06      # changement d'écran qui éveille sa curiosité
 coup_d_oeil_min_s = 240      # écart minimal entre deux coups d'œil réfléchis (modèle)
 coups_d_oeil_par_heure = 6
-# fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées
+# fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées, noircies dans les captures
+# Météo qui joue sur son humeur : ville lue sur Open-Meteo ~1 fois par heure par le
+# moteur web de l'avatar (seul le nom de la ville sort). Vide = pas de météo.
+ville = ""
 
 [esprit]
 actif = true                 # elle choisit elle-même ce qui compte (météo, humeur, discussion, nuit…)

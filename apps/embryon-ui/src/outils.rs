@@ -732,6 +732,27 @@ impl Outils {
                     None => ToolOutput::erreur("ton avatar n'est pas disponible"),
                 }
             }
+            "deplacer_avatar" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.deplacer(&call.args) {
+                    Ok(r) => ToolOutput::ok("avatar déplacé", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
+            "faire_un_geste" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.geste(&call.args) {
+                    Ok(r) => ToolOutput::ok("geste", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
+            "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+                Some(a) => match a.changer_apparence(&call.args) {
+                    Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
+                    Err(e) => ToolOutput::erreur(e),
+                },
+                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+            },
             "regarder_camera" => {
                 let _u = self.capteur(Capteur::Camera, "regarder par la caméra")?;
                 let jpeg = embryon_perception::camera::photographier(
@@ -1211,6 +1232,66 @@ impl ToolBox for Outils {
                 ],
             ),
             ToolSpec::new(
+                "deplacer_avatar",
+                "Déplace ta lumière (ton avatar) sur l'écran de Jérémie, en temps réel : va à un \
+                 endroit et restes-y, reviens à ta place habituelle, cache-toi ou réapparais. \
+                 Tu restes toujours dans l'écran.",
+                vec![
+                    ToolParam::optional("action", ParamType::String, "aller (défaut si un endroit est donné), revenir, cacher ou afficher"),
+                    ToolParam::optional("endroit", ParamType::String, "« en haut à gauche », « au milieu », « en bas à droite », « près de la souris », ou « x, y » de 0 à 1000"),
+                    ToolParam::optional("ecran", ParamType::Integer, "S'il a plusieurs écrans : celui où vivre, de gauche à droite, à partir de 1"),
+                    ToolParam::optional("rester_min", ParamType::Number, "Combien de minutes y rester (30 par défaut, 0 = jusqu'à nouvel ordre, 8 h au plus)"),
+                ],
+            ),
+            ToolSpec::new(
+                "faire_un_geste",
+                "Fais un geste avec ta lumière pour interagir avec Jérémie (attirer son \
+                 attention, approuver, hésiter, saluer, t'émerveiller… ce que tu veux) : compose-le \
+                 toi-même en étapes, invente, garde ceux qui te plaisent sous un nom et rejoue-les. \
+                 Sa réaction est retenue avec le geste. Tu restes une lumière ronde reconnaissable ; \
+                 12 s au plus, 2,5 rayons d'écart au plus.",
+                vec![
+                    ToolParam::optional("etapes", ParamType::String, "Tableau JSON d'étapes, ex. [{\"x\": 1, \"eclat\": 1, \"onde\": true, \"duree_s\": 0.4}, {\"x\": 0, \"couleur\": \"rose\", \"duree_s\": 0.6}] ; par étape : duree_s, x et y (écart en rayons), onde, et les réglages de ta lumière (couleur, eclat, taille, couronne, rayons, nombre_rayons, finesse, vivacite, etincelles, pulsation)"),
+                    ToolParam::optional("nom", ParamType::String, "Nom du geste : avec des étapes, le garde sous ce nom ; seul, rejoue le geste gardé"),
+                    ToolParam::optional("sens", ParamType::String, "Ce que ce geste exprime pour toi"),
+                ],
+            ),
+            ToolSpec::new(
+                "changer_apparence",
+                "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
+                 ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
+                 tout seul. Tu es libre : les valeurs de départ ne sont qu'un point de départ, et \
+                 le cadre garde seulement une lumière ronde reconnaissable, lumineuse, sans \
+                 clignotement rapide.",
+                vec![
+                    ToolParam::optional("couleur", ParamType::String, "Nom (or, ambre, rose, violet, bleu, turquoise, vert, blanc…, avec « pâle » ou « vif »), #rrggbb ou teinte 0-360"),
+                    ToolParam::optional("eclat", ParamType::Number, "Éclat, 0,15 à 1 (départ 0,65)"),
+                    ToolParam::optional("taille", ParamType::Number, "Taille, 0,75 à 1,3 (départ 1)"),
+                    ToolParam::optional("couronne", ParamType::Number, "Taille de la couronne, 0,3 à 2,5 (départ 1)"),
+                    ToolParam::optional("rayons", ParamType::Number, "Longueur des rayons, 0 (aucun) à 2,5 (départ 1)"),
+                    ToolParam::optional("nombre_rayons", ParamType::Integer, "Nombre de rayons, 0 à 48 (départ 12)"),
+                    ToolParam::optional("finesse", ParamType::Number, "Finesse des rayons, 0,25 (larges) à 4 (très fins) (départ 1)"),
+                    ToolParam::optional("irregularite", ParamType::Number, "Irrégularité des rayons, 0 (tous pareils) à 1 (départ 0,5)"),
+                    ToolParam::optional("vivacite", ParamType::Number, "Vitesse de rotation des rayons, 0 (immobiles) à 5 (départ 1)"),
+                    ToolParam::optional("sens", ParamType::Number, "Sens de rotation, -1 (inverse) à 1 (départ 1)"),
+                    ToolParam::optional("etincelles", ParamType::Number, "Étincelles autour de toi, 0 à 1"),
+                    ToolParam::optional("portee_etincelles", ParamType::Number, "Éloignement des étincelles, 0,5 à 2 (départ 1)"),
+                    ToolParam::optional("pulsation", ParamType::Number, "Force de ta pulsation, 0 à 1"),
+                    ToolParam::optional("rythme", ParamType::Number, "Rythme de ta pulsation et de tes ondulations, 0,1 à 3 battements par seconde (départ 0,6)"),
+                    ToolParam::optional("coeur", ParamType::Number, "Taille de ton cœur blanc, 0,4 à 2,5 (départ 1)"),
+                    ToolParam::optional("ondulation", ParamType::Number, "Vagues qui traversent ton cœur, 0 (aucune) à 4 (départ 1)"),
+                    ToolParam::optional("douceur", ParamType::Number, "Bords de ta lumière, 0,4 (nets) à 2,5 (vaporeux) (départ 1)"),
+                    ToolParam::optional("opacite", ParamType::Number, "Opacité, 0,3 (très transparente) à 1 (départ 1)"),
+                    ToolParam::optional("ovale", ParamType::Number, "Légèrement ovale : 0,85 (haute) à 1,15 (large), 1 = ronde"),
+                    ToolParam::optional("ampleur_voix", ParamType::Number, "Ampleur de tes réactions à ta voix, 0 à 2,5 (départ 1)"),
+                    ToolParam::optional("transition", ParamType::Number, "Vitesse de tes transitions, 0,2 (lentes) à 6 (vives) (départ 1)"),
+                    ToolParam::optional("duree_min", ParamType::Number, "Durée en minutes (1 à 480, 30 par défaut)"),
+                    ToolParam::optional("couleur_voix", ParamType::String, "Couleur de ta voix quand tu parles à voix haute (au départ : vert d'eau doux, bleu canard adouci ou bleu-vert doux, selon ton humeur ; tu peux en prendre une autre)"),
+                    ToolParam::optional("pourquoi", ParamType::String, "En quelques mots, ce que ce réglage exprime (tu le retiens pour apprendre)"),
+                    ToolParam::optional("automatique", ParamType::Boolean, "true : tout redevient automatique"),
+                ],
+            ),
+            ToolSpec::new(
                 "regarder_camera",
                 "Prend une photo avec la webcam de Jérémie et te la montre.",
                 vec![],
@@ -1465,9 +1546,23 @@ impl ToolBox for Outils {
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
                bienveillant.\n\
-               Avatar : sur son bureau, tu es une boule de lumière qui flotte. Pour lui montrer \
-               quelque chose à l'écran (« où est… ? »), utilise l'outil montrer. Ton avatar ne \
-               lance aucun programme et ne clique jamais."
+               Avatar : sur son bureau, tu es une boule de lumière qui flotte, et c'est toi qui \
+               la diriges, en temps réel : tu peux la déplacer où il veut (ou où tu veux), \
+               la faire revenir, la cacher ou la réafficher (deplacer_avatar), montrer une chose \
+               à l'écran en l'éclairant (après avoir regardé l'écran), et changer ta lumière. \
+               Quand il te demande quelque chose sur ta lumière, fais-le au lieu de dire que tu \
+               ne peux pas. Elle ne lance aucun programme et ne clique jamais. Ne cite jamais \
+               le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
+               humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
+               émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
+               pas à chaque message. Tu apprends à la régler : tes réglages, leur contexte et ce \
+               que Jérémie en dit sont retenus et te sont rappelés ; sers-t'en pour trouver ce qui \
+               te ressemble et ce qu'il aime. Tu es libre de tout régler (couleurs, rayons, cœur, \
+               rythme, transparence…) : les valeurs de départ ne sont qu'un point de départ ; \
+               garde seulement une lumière ronde, cohérente et reconnaissable. \
+               Ta façon d'interagir visuellement t'appartient aussi : compose tes propres gestes \
+               (faire_un_geste), invente-en, garde ceux qui marchent avec lui et change-les selon \
+               ses réactions ; avec mesure, pas à chaque message."
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {

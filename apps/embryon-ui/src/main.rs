@@ -78,8 +78,11 @@ fn agent_send(
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
             let (note_vision, image) = vision.joindre(image);
-            let contexte =
-                humeur::reunir([avatar.message_envoye(), note_vision, humeur::note(&indices)]);
+            let contexte = humeur::reunir([
+                avatar.message_envoye(&text),
+                note_vision,
+                humeur::note(&indices),
+            ]);
             Request::Send {
                 text,
                 image,
@@ -476,6 +479,8 @@ fn main() {
             avatar::avatar_saisir,
             avatar::avatar_lacher,
             avatar::avatar_clic,
+            avatar::avatar_lieu,
+            avatar::avatar_meteo,
             avatar::avatar_afficher,
             avatar::avatar_visible,
             affichage::element_ouvrir,

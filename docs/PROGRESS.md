@@ -18,7 +18,7 @@ renforcé (PR 6) et la voix « Estelle » (PR 9). Presque tout reste **à essaye
 | `vbtash` (PR 8) | tests exigeants, duel de modèles, journée complète, endurance | tests automatiques en cours |
 | `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4 (`coeur = "qwen4"`), moteur llama.cpp récent | acceptée par Jérémie, fusion quand les tests sont au vert ; pas encore essayée sur la carte |
 | `t7z5f8` (PR 10) | naissance | branchement écrit, à compiler et à essayer |
-| `52s7mx` (sans PR) | avatar : lumière redessinée, voix, gestes, météo | attend le choix de couleur de Jérémie |
+| `52s7mx` (sans PR) | avatar : lumière redessinée et libre, battement sur sa voix, gestes, déplacement, météo | couleurs décidées (26/12), à jour avec `main` ; entre dans la PR réunie |
 
 Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`) ; avatar dans `main.rs`,
 `tauri.conf.json` et `audio.rs`.
