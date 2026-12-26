@@ -182,10 +182,14 @@ impl NavHolder {
             LogicalPosition::new(place.x, place.y),
             LogicalSize::new(place.largeur.max(10.0), place.hauteur.max(10.0)),
         )?;
-        appliquer_place(&w, place);
+        // La page a pu donner sa place pendant la création (essai du 26/12 : onglet resté
+        // caché, 10 × 10 pixels) : relire la place, et lui redemander la sienne.
+        appliquer_place(&w, *self.place.lock().expect("place"));
+        let _ = self.app.emit("navigateur", json!({"type": "placer"}));
         let t0 = Instant::now();
         loop {
             if let Some(ws) = embryon_browser::externe::devtools_ws(&data) {
+                appliquer_place(&w, *self.place.lock().expect("place"));
                 return Ok(ws);
             }
             if t0.elapsed() > Duration::from_secs(30) {

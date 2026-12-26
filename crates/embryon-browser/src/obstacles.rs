@@ -145,7 +145,10 @@ mod tests {
             "Le CAPTCHA est un test… {}",
             "Texte de l'article sur les tests de Turing. ".repeat(60)
         );
-        assert!(reconnaitre("CAPTCHA — Wikipédia", &article).is_some(), "le titre compte");
+        assert!(
+            reconnaitre("CAPTCHA — Wikipédia", &article).is_some(),
+            "le titre compte"
+        );
         assert_eq!(
             reconnaitre("Histoire des tests", &article),
             None,

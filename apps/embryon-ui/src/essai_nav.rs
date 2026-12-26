@@ -46,7 +46,26 @@ pub fn lancer(nav: Arc<NavHolder>, app: AppHandle, home: std::path::PathBuf) {
         };
         if let Some(n) = n {
             let t = Instant::now();
-            etape("recherche « langage Rust »", n.chercher("langage Rust"), t);
+            etape(
+                "recherche « langage Rust »",
+                n.chercher_partout("langage Rust")
+                    .map(|(p, obstacles)| format!("« {} » ; obstacles : {obstacles:?}", p.titre)),
+                t,
+            );
+            // L'onglet doit être visible par Jérémie, à la taille du panneau.
+            use tauri::Manager;
+            let taille = app
+                .get_webview(crate::outils::ONGLET)
+                .ok_or_else(|| anyhow::anyhow!("onglet introuvable"))
+                .and_then(|w| Ok((w.size()?, w.position()?)))
+                .and_then(|(s, p)| {
+                    let d = format!("{} × {} pixels en ({}, {})", s.width, s.height, p.x, p.y);
+                    if s.width < 100 || s.height < 100 {
+                        anyhow::bail!("onglet trop petit : {d}");
+                    }
+                    Ok(d)
+                });
+            etape("taille de l'onglet", taille, Instant::now());
             let t = Instant::now();
             etape(
                 "lecture des résultats",

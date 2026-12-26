@@ -1036,8 +1036,12 @@ listen("navigateur", ({ payload: ev }) => {
       $("nav-vide").textContent = "Ouverture du navigateur…";
       $("nav-vide").hidden = false;
       break;
+    case "placer":
+      placerOnglet();
+      break;
     case "page":
       $("nav-vide").hidden = true;
+      placerOnglet();
       if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
       break;
     case "shields":

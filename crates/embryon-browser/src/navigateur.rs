@@ -536,14 +536,14 @@ impl Navigateur {
                 "Page.navigate",
                 json!({"url": url}),
                 Some(&self.shared.session),
-                Duration::from_secs(20),
+                Duration::from_secs(30),
             )
-            .map_err(|_| anyhow!("le site n'a pas répondu en 20 s"))?;
+            .map_err(|_| anyhow!("le site n'a pas répondu en 30 s"))?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
             bail!("page inaccessible ({err})");
         }
         let t1 = t0.elapsed();
-        self.wait_loaded(Duration::from_secs(20));
+        self.wait_loaded(Duration::from_secs(30));
         let fin = self.url();
         tracing::info!(
             "navigateur : {url} demandée en {} ms, chargée en {} ms ({})",

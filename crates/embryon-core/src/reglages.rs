@@ -113,8 +113,8 @@ const REGLAGES: &[(&str, &str, &str, Forme)] = &[
     ),
     (
         "avatar.regarder_ecran",
-        "Regarder l'écran dès l'ouverture",
-        "Par périodes, voyant allumé. Les images restent en mémoire vive.",
+        "Voir mon écran en direct",
+        "Ton accord, gardé jusqu'à ce que tu le coupes (ici ou d'un clic sur le voyant). Fenêtres privées noircies, images en mémoire vive seulement.",
         Forme::Oui,
     ),
 ];

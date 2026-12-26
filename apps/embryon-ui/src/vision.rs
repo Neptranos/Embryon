@@ -18,6 +18,8 @@ pub struct VisionDirecte {
     cfg: PerceptionConfig,
     capteurs: Arc<Capteurs>,
     flux: Mutex<Option<(FluxCamera, Usage)>>,
+    /// Écran en direct : son image est jointe quand la caméra n'en donne pas.
+    ecran: std::sync::OnceLock<Arc<crate::ecran_direct::EcranDirect>>,
 }
 
 impl VisionDirecte {
@@ -26,6 +28,7 @@ impl VisionDirecte {
             cfg,
             capteurs,
             flux: Mutex::new(None),
+            ecran: Default::default(),
         })
     }
 
@@ -85,7 +88,15 @@ impl VisionDirecte {
             .and_then(|(f, _)| f.derniere());
         match derniere {
             Some(img) => (Some(NOTE.to_owned()), Some(img)),
-            None => (None, None),
+            None => match self.ecran.get().and_then(|e| e.joindre()) {
+                Some((note, img)) => (Some(note), Some(img)),
+                None => (None, None),
+            },
         }
+    }
+
+    /// Branche l'écran en direct.
+    pub fn brancher_ecran(&self, e: Arc<crate::ecran_direct::EcranDirect>) {
+        let _ = self.ecran.set(e);
     }
 }
