@@ -350,13 +350,7 @@ fn charger_modele<'e>(
     let mut essai = 0;
     loop {
         essai += 1;
-        match engine.load(
-            chemin,
-            &LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-            },
-        ) {
+        match engine.load(chemin, &crate::options_chargement(spec)) {
             Ok(m) => return Ok(m),
             Err(e) if essai >= 3 || !chemin.is_file() => return Err(e),
             Err(e) => {
@@ -697,6 +691,7 @@ fn run(
     let charte = memory
         .meta("charte")?
         .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
+    let charte = embryon_core::charte_pour(cfg.coeur, &charte);
 
     emit(Event::Progress {
         message: "Démarrage du moteur…".into(),
@@ -1029,7 +1024,7 @@ fn run(
                                         &chemin2,
                                         &LoadOptions {
                                             n_gpu_layers: cfg.evolution.delegation_ngl,
-                                            moe_on_cpu: false,
+                                            ..LoadOptions::default()
                                         },
                                     )?;
                                     let mut a2 = Vec::new();

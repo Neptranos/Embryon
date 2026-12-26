@@ -62,6 +62,8 @@ struct Etat {
 /// L'avatar.
 pub struct Avatar {
     cfg: AvatarConfig,
+    /// Le cœur donne ses cadres x d'abord (Qwen4) plutôt que y (Gemma 4).
+    x_d_abord: bool,
     perception: PerceptionConfig,
     app: AppHandle,
     capteurs: Arc<Capteurs>,
@@ -74,6 +76,7 @@ pub struct Avatar {
 impl Avatar {
     pub fn new(
         cfg: AvatarConfig,
+        coeur: embryon_core::Coeur,
         perception: PerceptionConfig,
         app: AppHandle,
         capteurs: Arc<Capteurs>,
@@ -97,6 +100,7 @@ impl Avatar {
         };
         Arc::new(Self {
             cfg,
+            x_d_abord: coeur == embryon_core::Coeur::Qwen4,
             perception,
             app,
             capteurs,
@@ -266,8 +270,12 @@ impl Avatar {
         if !e.visible {
             anyhow::bail!("ton avatar est caché : Jérémie l'a rangé");
         }
-        let zone = pointage::depuis_box_2d(cadre, e.ecran).ok_or_else(|| {
-            anyhow::anyhow!("cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000")
+        let cadre = pointage::cadre_lu(self.x_d_abord, cadre);
+        let zone = pointage::depuis_box_2d(&cadre, e.ecran).ok_or_else(|| {
+            anyhow::anyhow!(pointage::consigne_pour(
+                self.x_d_abord,
+                "cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000"
+            ))
         })?;
         e.cerveau.montrer(
             Cible {
@@ -578,7 +586,10 @@ impl Avatar {
         if let Some(a) = self.agent.get() {
             a.send(Request::CoupDOeil {
                 image: jpeg,
-                consigne: pointage::consigne_coup_d_oeil(self.cfg.curiosite, ""),
+                consigne: pointage::consigne_pour(
+                    self.x_d_abord,
+                    &pointage::consigne_coup_d_oeil(self.cfg.curiosite, ""),
+                ),
             });
             self.journal(format!(
                 "coup d'œil sur l'écran (changement {:.0} %)",
@@ -600,11 +611,9 @@ impl Avatar {
         e.cerveau.dire(i.dire.clone(), t);
         e.remarque = Some((i.dire.clone(), t));
         if !i.montrer.is_empty() {
-            if let Some(zone) = i
-                .box_2d
-                .as_deref()
-                .and_then(|b| pointage::depuis_box_2d(b, e.ecran))
-            {
+            if let Some(zone) = i.box_2d.as_deref().and_then(|b| {
+                pointage::depuis_box_2d(&pointage::cadre_lu(self.x_d_abord, b), e.ecran)
+            }) {
                 e.cerveau.montrer(
                     Cible {
                         zone,

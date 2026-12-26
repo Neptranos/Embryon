@@ -1,8 +1,10 @@
 //! Chargement des modèles et mesures de vitesse.
 
+use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -14,8 +16,14 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
-use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType, LogOptions};
+use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 use serde::Serialize;
+
+use crate::format::Famille;
+use crate::placement::{ExpertsRam, Poids};
+
+/// Architecture de Qwen4 dans les fichiers GGUF.
+const ARCH_QWEN4: &str = "qwen4exp";
 
 /// Une carte de calcul vue par llama.cpp.
 #[derive(Debug, Clone, Serialize)]
@@ -39,15 +47,15 @@ pub struct DeviceInfo {
 pub struct LoadOptions {
     /// Couches envoyées au GPU (999 = toutes).
     pub n_gpu_layers: u32,
-    /// Garder les experts MoE en RAM.
-    pub moe_on_cpu: bool,
+    /// Couches dont les experts MoE restent en mémoire vive.
+    pub experts_ram: ExpertsRam,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
         Self {
             n_gpu_layers: 999,
-            moe_on_cpu: false,
+            experts_ram: ExpertsRam::Aucune,
         }
     }
 }
@@ -140,22 +148,32 @@ pub fn noter_arrets() {
     }
 }
 
-/// Point d'entrée : initialise llama.cpp une seule fois par processus.
+/// Point d'entrée : initialise llama.cpp une seule fois par processus. Un second moteur
+/// (coffre refermé puis rouvert) reprend le même.
 pub struct Engine {
-    backend: LlamaBackend,
+    backend: &'static LlamaBackend,
 }
 
 impl Engine {
-    /// Initialise llama.cpp. `verbose` envoie ses journaux vers `tracing`.
+    /// Initialise llama.cpp. `verbose` (seul le premier appel compte) envoie ses journaux
+    /// vers `tracing`.
     pub fn new(verbose: bool) -> Result<Self> {
-        llama_cpp_2::send_logs_to_tracing(LogOptions::default().with_logs_enabled(verbose));
-        let backend = LlamaBackend::init().context("initialisation de llama.cpp")?;
-        Ok(Self { backend })
+        static BACKEND: OnceLock<std::result::Result<LlamaBackend, String>> = OnceLock::new();
+        BACKEND
+            .get_or_init(|| {
+                LlamaBackend::builder()
+                    .with_void_logging(!verbose)
+                    .init()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map(|backend| Self { backend })
+            .map_err(|e| anyhow::anyhow!("initialisation de llama.cpp : {e}"))
     }
 
     /// Liste les cartes de calcul disponibles.
     pub fn devices(&self) -> Vec<DeviceInfo> {
-        list_llama_ggml_backend_devices()
+        list_llama_ggml_backend_devices(self.backend)
             .into_iter()
             .map(|d| DeviceInfo {
                 is_gpu: matches!(
@@ -179,6 +197,14 @@ impl Engine {
             .map(|d| d.memory_free)
     }
 
+    /// Mémoire vive disponible.
+    fn ram_libre(&self) -> Option<usize> {
+        self.devices()
+            .into_iter()
+            .find(|d| d.backend == "CPU")
+            .map(|d| d.memory_free)
+    }
+
     /// Vrai si llama.cpp a été compilé avec un backend GPU.
     pub fn supports_gpu(&self) -> bool {
         self.backend.supports_gpu_offload()
@@ -194,11 +220,42 @@ impl Engine {
             );
         }
         let started = Instant::now();
-        let mut params = pin!(LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers));
-        if opts.moe_on_cpu {
+        let poids = Poids::lire(path);
+        let couches = match (opts.experts_ram, &poids) {
+            (ExpertsRam::Couches(n), _) => n,
+            (ExpertsRam::Auto, Some(p)) if opts.n_gpu_layers > 0 => {
+                match (self.gpu_free_memory(), self.ram_libre()) {
+                    (Some(carte), Some(ram)) => p.couches_en_ram(carte as u64, ram as u64)?,
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        let mut params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
+        if poids.is_some_and(|p| p.architecture == ARCH_QWEN4) {
+            // Mesuré sur la RX 6900 XT : sans projection du fichier, Windows ne garde pas une
+            // deuxième copie du modèle en mémoire vive. La table de n-grammes (11,5 Go)
+            // reste lue sur le disque dans tous les cas.
+            params = params.with_use_mmap(false);
+        }
+        // Les motifs doivent vivre jusqu'à la fin du chargement.
+        let motifs: Vec<CString> = (0..couches)
+            .map(|c| {
+                CString::new(format!(r"blk\.{c}\.ffn_(up|down|gate|gate_up)_(ch|)exps"))
+                    .expect("motif sans octet nul")
+            })
+            .collect();
+        let mut params = pin!(params);
+        if opts.experts_ram == ExpertsRam::Toutes {
             params.as_mut().add_cpu_moe_override();
         }
-        let model = LlamaModel::load_from_file(&self.backend, path, &params)
+        for m in &motifs {
+            params.as_mut().add_cpu_buft_override(m);
+        }
+        if couches > 0 {
+            tracing::info!("experts des {couches} premières couches en mémoire vive");
+        }
+        let model = LlamaModel::load_from_file(self.backend, path, &params)
             .with_context(|| format!("chargement de {}", path.display()))?;
         Ok(Model {
             engine: self,
@@ -248,6 +305,22 @@ impl<'e> Model<'e> {
             .unwrap_or_else(|_| "inconnue".into())
     }
 
+    /// Famille du modèle : dit comment lui parler.
+    pub fn famille(&self) -> Famille {
+        let jinja = self.model.meta_val_str("tokenizer.chat_template").ok();
+        Famille::reconnaitre(&self.architecture(), jinja.as_deref())
+    }
+
+    /// Tokens lus d'un coup : 256 au plus pour Qwen4 (réglage mesuré, moins de mémoire
+    /// de calcul sur la carte).
+    pub(crate) fn taille_lot(&self, opts: &SessionOptions) -> u32 {
+        if self.architecture() == ARCH_QWEN4 {
+            opts.n_batch.min(256)
+        } else {
+            opts.n_batch
+        }
+    }
+
     /// Taille en octets et nombre de paramètres.
     pub fn size_and_params(&self) -> (u64, u64) {
         (self.model.size(), self.model.n_params())
@@ -271,12 +344,16 @@ impl<'e> Model<'e> {
     }
 
     pub(crate) fn backend(&self) -> &LlamaBackend {
-        &self.engine.backend
+        self.engine.backend
     }
 
     pub(crate) fn new_context(&self, opts: &SessionOptions) -> Result<LlamaContext<'_>> {
+        let opts = SessionOptions {
+            n_batch: self.taille_lot(opts),
+            ..opts.clone()
+        };
         self.model
-            .new_context(&self.engine.backend, opts.to_params())
+            .new_context(self.engine.backend, opts.to_params())
             .context("création du contexte (VRAM insuffisante ? baisse n_ctx)")
     }
 
@@ -290,7 +367,7 @@ impl<'e> Model<'e> {
     ) -> Result<BenchResult> {
         let mut ctx = self.new_context(opts)?;
         let gpu_free_after = self.engine.gpu_free_memory();
-        let n_batch = opts.n_batch as usize;
+        let n_batch = self.taille_lot(opts) as usize;
         if prompt_tokens + gen_tokens + 1 > opts.n_ctx as usize {
             bail!(
                 "prompt + génération dépassent le contexte ({} tokens)",

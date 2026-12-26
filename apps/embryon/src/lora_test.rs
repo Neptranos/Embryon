@@ -133,7 +133,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         &base,
         &LoadOptions {
             n_gpu_layers: args.ngl,
-            moe_on_cpu: false,
+            ..LoadOptions::default()
         },
     )?;
     let mut lora = model.load_lora(&adapter)?;
@@ -198,7 +198,12 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     if passed && base == cfg.model_path(&cfg.core.file) {
         std::fs::write(
             cfg.temoin_lora_coeur(),
-            format!("{}\n{}\n", stamp(), report_path.display()),
+            format!(
+                "{}\n{}\nmodèle : {}\n",
+                stamp(),
+                report_path.display(),
+                cfg.core.file.display()
+            ),
         )?;
         println!("Le cœur s'entraîne sur cette carte : les experts seront créés pour lui.");
     }

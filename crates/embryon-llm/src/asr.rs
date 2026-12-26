@@ -68,7 +68,7 @@ impl<'e> Model<'e> {
 impl Transcriber<'_> {
     /// Fréquence attendue par le projecteur (16 kHz pour Qwen3-ASR).
     pub fn sample_rate(&self) -> u32 {
-        self.mtmd.get_audio_sample_rate().unwrap_or(ASR_SAMPLE_RATE)
+        self.mtmd.audio_sample_rate().unwrap_or(ASR_SAMPLE_RATE)
     }
 
     /// Transcrit un extrait PCM mono f32 (à [`sample_rate`](Self::sample_rate)).

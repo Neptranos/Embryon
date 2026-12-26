@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use embryon_core::{Config, ModelSpec};
-use embryon_llm::{BenchResult, Engine, LoadOptions, SessionOptions};
+use embryon_llm::{BenchResult, Engine, SessionOptions};
 
 use crate::{gib, stamp};
 
@@ -55,13 +55,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         let path = cfg.model_path(&spec.file);
         eprintln!("\n=== {label} : {} ===", path.display());
         let before = engine.gpu_free_memory();
-        let model = match engine.load(
-            &path,
-            &LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-            },
-        ) {
+        let model = match engine.load(&path, &embryon_runtime::options_chargement(&spec)) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("  ⚠ {e:#}");

@@ -4,6 +4,7 @@ members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory",
     "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,9 +23,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# Même version que celle dont dépend llama-cpp-2 (signal d'arrêt de ggml).
-llama-cpp-sys-2 = { version = "=0.1.161", default-features = false }
-llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
+# llama.cpp b13714 (Qwen4) : la version publiée sur crates.io est trop ancienne. La partie sûre
+# vient du dépôt d'origine ; la partie basse de vendor/ (voir son README et le [patch] plus bas).
+llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false }
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false, features = ["mtmd"] }
 embryon-core = { path = "crates/embryon-core" }
 embryon-medias = { path = "crates/embryon-medias" }
 embryon-llm = { path = "crates/embryon-llm" }
@@ -53,6 +55,9 @@ hkdf = "0.12"
 sha2 = "0.10"
 rpassword = "7"
 pdf-extract = "0.9"
+
+[patch."https://github.com/utilityai/llama-cpp-rs"]
+llama-cpp-sys-2 = { path = "vendor/llama-cpp-sys-2" }
 
 [profile.release]
 lto = "thin"

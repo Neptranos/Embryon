@@ -650,13 +650,7 @@ pub fn comparer_coeurs(
     let charte = embryon_core::DEFAULT_CHARTER;
     let mesurer_un = |f: &Path| -> Result<Mesure> {
         progres(&format!("Chargement de {}…", nom_fichier(f)));
-        let model = engine.load(
-            f,
-            &LoadOptions {
-                n_gpu_layers: cfg.core.n_gpu_layers,
-                moe_on_cpu: cfg.core.moe_on_cpu,
-            },
-        )?;
+        let model = engine.load(f, &crate::options_chargement(&cfg.core))?;
         let mut gen = Gen {
             model: &model,
             expert: None,
@@ -901,7 +895,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             chemin,
             &LoadOptions {
                 n_gpu_layers: ev.n_gpu_layers,
-                moe_on_cpu: false,
+                ..LoadOptions::default()
             },
         )
     };
@@ -1528,16 +1522,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     mesurer(&mut g, &juge, &python, s.progres, "second niveau")?
                 };
                 let m1 = {
-                    let model = s.engine.load(
-                        &coeur,
-                        &LoadOptions {
-                            n_gpu_layers: cfg.core.n_gpu_layers,
-                            moe_on_cpu: cfg.core.moe_on_cpu,
-                        },
-                    )?;
+                    let model = s
+                        .engine
+                        .load(&coeur, &crate::options_chargement(&cfg.core))?;
                     let mut model = model;
                     // Le cœur avec son propre expert du domaine, s'il en a un.
-                    let reg1 = Registre::charger(&racine).unwrap_or_default();
+                    let reg1 = Registre::charger(&cfg.dossier_experts(&coeur)).unwrap_or_default();
                     let mut a1 = match reg1
                         .actifs(&nom_fichier(&coeur))
                         .find(|e| e.domaine == domaine)

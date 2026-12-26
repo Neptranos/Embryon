@@ -15,6 +15,26 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 - **Décensurage reporté à la toute fin** (Jérémie, 25/12) : ne rien télécharger ni comparer d'ici là.
 - Règle de Jérémie : sur son PC, tout reste dans `L:\Embryon`.
 
+## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
+
+Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
+`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
+main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
+
+- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
+  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
+- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; cet ordre vient de la
+  famille Qwen3-VL et reste **à confirmer avec le vrai modèle**.
+- **Mémoire** : `placement.rs` met en RAM juste ce qu'il faut de couches d'experts (`[core] experts_ram`, -1 = auto).
+- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
+  charge Qwen4, mais il lui manque le calcul du gradient de plusieurs de ses opérations (lu dans son code, pas
+  essayé) : prévoir des experts sur E4B seulement avec ce cœur. Avec Gemma 4, rien ne change.
+- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
+
+**Prochaine étape exacte** : essais des deux cœurs sur la RX 6900 XT (vitesse, RAM libre, image, outils), puis
+choix de Jérémie.
+
 ## Conversation fiable (étape 2 de l'audit, 25/12)
 
 | Point | Ce qui est fait |

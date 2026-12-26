@@ -1,6 +1,7 @@
-//! Discussion au format de conversation de Gemma 4.
+//! Discussion avec un modèle : session, réflexion, outils, images.
 //!
-//! L'API C de llama.cpp ne connaît pas le modèle Jinja de Gemma 4 ; on écrit donc
+//! Le format dépend de la famille du modèle (voir [`crate::Famille`]). Celui de Gemma 4 :
+//! l'API C de llama.cpp ne connaît pas le modèle Jinja de Gemma 4 ; on écrit donc
 //! le format nous-mêmes (repris du modèle officiel `google-gemma-4-31B-it.jinja`) :
 //!
 //! ```text
@@ -31,16 +32,13 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
 use crate::engine::{Model, SessionOptions};
-use crate::tools::{self, ToolCall, ToolSpec, CALL_CLOSE, CALL_OPEN};
+use crate::format::{Famille, Reflexion};
+use crate::tools::{ToolCall, ToolSpec};
 use crate::utf8::Utf8Buffer;
 
 const TURN_OPEN: &str = "<|turn>";
 const TURN_CLOSE: &str = "<turn|>";
 const EMPTY_THOUGHT: &str = "<|channel>thought\n<channel|>";
-const THOUGHT_OPEN: &str = "<|channel>";
-const THOUGHT_CLOSE: &str = "<channel|>";
-/// Active la réflexion de Gemma 4 (en tête de l'invite système, pour toute la session).
-const THINK: &str = "<|think|>";
 /// Place minimale à garder pour la réponse, en tokens.
 const RESERVE_MIN: usize = 256;
 
@@ -126,6 +124,7 @@ pub struct GenStats {
 pub struct EtatSession {
     data: Vec<u8>,
     n_past: i32,
+    occupe: usize,
     close_pending: bool,
     entre_tours: bool,
 }
@@ -145,15 +144,19 @@ pub struct ChatSession<'m> {
     system: String,
     n_ctx: usize,
     n_batch: usize,
+    /// Position du prochain token.
     n_past: i32,
+    /// Tokens présents dans le contexte. Avec Qwen4, une image occupe plus de tokens qu'elle
+    /// n'avance la position : c'est ce compte-ci qui dit la place restante.
+    occupe: usize,
     /// Le dernier tour du modèle n'a pas encore été refermé dans le cache.
     close_pending: bool,
-    /// Déclarations d'outils (format Gemma 4), ajoutées à l'invite système.
-    tool_decls: String,
+    /// Outils déclarés dans l'invite système.
+    outils: Vec<ToolSpec>,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
-    /// Ce modèle attend une pensée vide avant sa réponse (26B, 31B, pas E2B ni E4B).
-    pensee_vide: bool,
+    /// Famille du modèle : format de conversation.
+    famille: Famille,
     /// Signal d'arrêt, regardé à chaque token écrit.
     stop: Option<Arc<AtomicBool>>,
     /// Échanges rejoués avant le premier message (reprise après un résumé).
@@ -183,43 +186,36 @@ impl<'e> Model<'e> {
         temperature: f32,
     ) -> Result<ChatSession<'_>> {
         let ctx = self.new_context(opts)?;
-        let sampler = echantillonneur(temperature);
+        let famille = self.famille();
+        let sampler = echantillonneur(temperature, famille);
         Ok(ChatSession {
             ctx,
             model: &self.model,
             sampler,
             system: system.to_owned(),
             n_ctx: opts.n_ctx as usize,
-            n_batch: opts.n_batch as usize,
+            n_batch: self.taille_lot(opts) as usize,
             n_past: 0,
+            occupe: 0,
             close_pending: false,
-            tool_decls: String::new(),
+            outils: Vec::new(),
             pending_call: None,
             stop: None,
             amorce: Vec::new(),
             reflexion: 0,
             direct: false,
             entre_tours: false,
-            pensee_vide: self
-                .model
-                .meta_val_str("tokenizer.chat_template")
-                .map(|t| attend_pensee_vide(&t))
-                .unwrap_or(true),
+            famille,
         })
     }
 }
 
-/// Le modèle de conversation (Jinja) du GGUF ouvre-t-il la réponse par une pensée vide ?
-fn attend_pensee_vide(jinja: &str) -> bool {
-    jinja.contains(r"<|channel>thought\n<channel|>")
-}
-
-fn echantillonneur(temperature: f32) -> LlamaSampler {
+fn echantillonneur(temperature: f32, famille: Famille) -> LlamaSampler {
     if temperature <= 0.0 {
         LlamaSampler::greedy()
     } else {
         LlamaSampler::chain_simple([
-            LlamaSampler::top_k(64),
+            LlamaSampler::top_k(famille.top_k()),
             LlamaSampler::top_p(0.95, 1),
             LlamaSampler::temp(temperature),
             LlamaSampler::dist(seed()),
@@ -252,7 +248,7 @@ impl<'m> ChatSession<'m> {
     ) {
         self.reset();
         self.system = systeme.to_owned();
-        self.tool_decls = tools::render_declarations(outils);
+        self.outils = outils.to_vec();
         self.amorce = amorce;
         self.reflexion = reflexion;
     }
@@ -292,18 +288,21 @@ impl<'m> ChatSession<'m> {
     ) -> Result<T> {
         let etat = (self.n_past > 0).then(|| self.sauver());
         let system = std::mem::take(&mut self.system);
-        let tool_decls = std::mem::take(&mut self.tool_decls);
+        let anciens_outils = std::mem::take(&mut self.outils);
         let amorce = std::mem::take(&mut self.amorce);
         let reflexion = self.reflexion;
         let ancien_stop = std::mem::replace(&mut self.stop, stop);
-        let sampler = std::mem::replace(&mut self.sampler, echantillonneur(temperature));
+        let sampler = std::mem::replace(
+            &mut self.sampler,
+            echantillonneur(temperature, self.famille),
+        );
         self.preparer(systeme, outils, Vec::new(), 0);
 
         let r = travail(self);
 
         self.reset();
         self.system = system;
-        self.tool_decls = tool_decls;
+        self.outils = anciens_outils;
         self.amorce = amorce;
         self.reflexion = reflexion;
         self.stop = ancien_stop;
@@ -334,14 +333,14 @@ impl<'m> ChatSession<'m> {
     /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
     /// même modèle, la même invite système et les mêmes outils).
     pub fn sauver(&self) -> EtatSession {
-        let taille = self.ctx.get_state_size();
+        let taille = self.ctx.state_size();
         let mut data = vec![0u8; taille];
-        // SAFETY : `data` a la taille maximale annoncée par llama.cpp.
-        let n = unsafe { self.ctx.copy_state_data(data.as_mut_ptr()) };
+        let n = self.ctx.copy_state_data(&mut data);
         data.truncate(n);
         EtatSession {
             data,
             n_past: self.n_past,
+            occupe: self.occupe,
             close_pending: self.close_pending,
             entre_tours: self.entre_tours,
         }
@@ -358,6 +357,7 @@ impl<'m> ChatSession<'m> {
             bail!("état de la conversation illisible");
         }
         self.n_past = etat.n_past;
+        self.occupe = etat.occupe;
         self.close_pending = etat.close_pending;
         self.entre_tours = etat.entre_tours;
         self.pending_call = None;
@@ -374,25 +374,22 @@ impl<'m> ChatSession<'m> {
     }
 
     fn conversation_text(&self, history: &[Turn]) -> String {
-        let mut turns = Vec::with_capacity(history.len() + 1);
-        if !self.system.trim().is_empty() {
-            turns.push(Turn {
-                role: Role::System,
-                content: self.system.clone(),
-            });
-        }
+        let mut turns = self.famille.entete(&self.system, &[], 0);
         turns.extend(history.iter().cloned());
         self.rendre(&turns)
     }
 
+    /// Réflexion demandée pour la réponse à venir.
+    fn volonte(&self) -> Reflexion {
+        Reflexion {
+            budget: self.reflexion,
+            direct: self.direct,
+        }
+    }
+
     /// Conversation suivie de l'ouverture de la réponse, au format attendu par ce modèle.
     fn rendre(&self, turns: &[Turn]) -> String {
-        let mut text = render_gemma4(turns, true);
-        // Réflexion permise : le modèle ouvre lui-même son canal de réflexion.
-        if self.reflexion > 0 && !self.direct || self.reflexion == 0 && !self.pensee_vide {
-            text.truncate(text.len() - EMPTY_THOUGHT.len());
-        }
-        text
+        self.famille.tours(turns) + &self.famille.ouvrir_reponse(self.volonte())
     }
 
     /// Perte moyenne par token (log-vraisemblance négative, en nats) de `answer` comme
@@ -404,7 +401,7 @@ impl<'m> ChatSession<'m> {
         let vocab = self.model.vocab();
         let prompt = vocab.tokenize(self.conversation_text(history).as_bytes(), true, true);
         let suite = vocab.tokenize(
-            format!("{}{TURN_CLOSE}", answer.trim()).as_bytes(),
+            format!("{}{}", answer.trim(), self.famille.fin_tour()).as_bytes(),
             false,
             true,
         );
@@ -440,7 +437,7 @@ impl<'m> ChatSession<'m> {
                 .decode(&mut batch)
                 .context("lecture pour la perte")?;
             for (i, cible) in voulus {
-                let l = self.ctx.get_logits_ith(i);
+                let l = self.ctx.logits_ith(i);
                 let max = l.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
                 let somme: f64 = l.iter().map(|&x| (x as f64 - max).exp()).sum();
                 let lp = l[cible.0 as usize] as f64 - max - somme.ln();
@@ -455,19 +452,20 @@ impl<'m> ChatSession<'m> {
     pub fn reset(&mut self) {
         self.ctx.clear_kv_cache();
         self.n_past = 0;
+        self.occupe = 0;
         self.close_pending = false;
         self.entre_tours = false;
         self.pending_call = None;
         self.sampler.reset();
     }
 
-    /// Propose des outils au modèle (format natif de Gemma 4). À appeler avant le
+    /// Propose des outils au modèle (au format natif du modèle). À appeler avant le
     /// premier message : les déclarations font partie de l'invite système.
     pub fn set_tools(&mut self, tools: &[ToolSpec]) -> Result<()> {
         if self.n_past > 0 {
             bail!("les outils se déclarent avant le premier message");
         }
-        self.tool_decls = tools::render_declarations(tools);
+        self.outils = tools.to_vec();
         Ok(())
     }
 
@@ -499,23 +497,27 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
-        let mut text = tools::render_response(name, response);
         match images {
             Some((vision, imgs)) if !imgs.is_empty() => {
                 let bitmaps = load_bitmaps(vision, imgs)?;
-                for _ in imgs {
-                    text.push_str(mtmd_default_marker());
-                    text.push('\n');
-                }
+                let marques = format!("{}\n", mtmd_default_marker()).repeat(imgs.len());
+                let text = self
+                    .famille
+                    .resultat_outil(name, response, &marques, self.volonte());
                 self.eval_multimodal(vision, text, &bitmaps, max_tokens, on_text)
             }
-            _ => self.eval_text(text, max_tokens, on_text),
+            _ => {
+                let text = self
+                    .famille
+                    .resultat_outil(name, response, "", self.volonte());
+                self.eval_text(text, max_tokens, on_text)
+            }
         }
     }
 
     /// Tokens occupés dans le contexte.
     pub fn ctx_used(&self) -> usize {
-        self.n_past as usize
+        self.occupe
     }
 
     /// Construit le texte du tour de l'utilisateur (fermeture du tour précédent,
@@ -523,7 +525,7 @@ impl<'m> ChatSession<'m> {
     fn turn_text(&self, user: &str) -> String {
         let mut text = String::new();
         if self.close_pending {
-            text.push_str(TURN_CLOSE);
+            text.push_str(self.famille.fin_tour());
             text.push('\n');
         }
         let mut turns = if self.n_past == 0 {
@@ -541,19 +543,9 @@ impl<'m> ChatSession<'m> {
 
     /// Ce qui ouvre un contexte neuf : invite système, outils, échanges à rejouer.
     fn tours_de_tete(&self) -> Vec<Turn> {
-        let mut turns = Vec::new();
-        let pense = if self.reflexion > 0 {
-            format!("{THINK}\n")
-        } else {
-            String::new()
-        };
-        let systeme = format!("{pense}{}{}", self.system.trim(), self.tool_decls);
-        if !systeme.is_empty() {
-            turns.push(Turn {
-                role: Role::System,
-                content: systeme,
-            });
-        }
+        let mut turns = self
+            .famille
+            .entete(&self.system, &self.outils, self.reflexion);
         turns.extend(self.amorce.iter().cloned());
         turns
     }
@@ -568,7 +560,7 @@ impl<'m> ChatSession<'m> {
         if turns.is_empty() {
             return Ok(());
         }
-        let text = render_gemma4(&turns, false);
+        let text = self.famille.tours(&turns);
         let tokens = self.model.vocab().tokenize(text.as_bytes(), true, true);
         self.check_room(tokens.len())?;
         self.lire(&tokens)?;
@@ -586,13 +578,14 @@ impl<'m> ChatSession<'m> {
                 batch.add(tok, self.n_past, &[0], i == last)?;
                 self.n_past += 1;
             }
+            self.occupe += chunk.len();
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
     }
 
     fn check_room(&self, incoming: usize) -> Result<()> {
-        let voulu = self.n_past as usize + incoming + RESERVE_MIN;
+        let voulu = self.occupe + incoming + RESERVE_MIN;
         if voulu > self.n_ctx {
             return Err(ContextePlein {
                 voulu,
@@ -618,7 +611,7 @@ impl<'m> ChatSession<'m> {
         self.eval_text(text, max_tokens, on_text)
     }
 
-    /// Lit un texte brut (au format Gemma 4) puis génère la suite.
+    /// Lit un texte brut (au format du modèle) puis génère la suite.
     fn eval_text(
         &mut self,
         text: String,
@@ -638,8 +631,8 @@ impl<'m> ChatSession<'m> {
         self.generate(tokens.len(), prompt_s, dernier, max_tokens, on_text)
     }
 
-    /// Comme [`ask`](Self::ask), avec des images jointes au message (Gemma 4 lit les images
-    /// grâce à son projecteur `mmproj`).
+    /// Comme [`ask`](Self::ask), avec des images jointes au message (lues grâce au
+    /// projecteur `mmproj` du modèle).
     pub fn ask_with_images(
         &mut self,
         vision: &mut Vision,
@@ -695,6 +688,7 @@ impl<'m> ChatSession<'m> {
                 true,
             )
             .map_err(|e| anyhow::anyhow!("lecture de l'image : {e}"))?;
+        self.occupe += n_in;
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(n_in, prompt_s, -1, max_tokens, on_text)
     }
@@ -716,21 +710,17 @@ impl<'m> ChatSession<'m> {
         // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
         let mut call: Option<(Utf8Buffer, String)> = None;
         let mut called = false;
-        let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.n_past as usize));
-        let mut dans_pensee = false;
+        let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.occupe));
+        let (pensee_ouvre, pensee_ferme) = self.famille.pensee();
+        let (appel_ouvre, appel_ferme) = self.famille.appel();
+        let mut dans_pensee = self.famille.commence_en_pensee(self.volonte());
         let mut pensees = 0usize;
         // Jeton de fin de réflexion, imposé quand le budget est épuisé.
         let fin_pensee = vocab
-            .tokenize(THOUGHT_CLOSE.as_bytes(), false, true)
+            .tokenize(pensee_ferme.as_bytes(), false, true)
             .first()
             .copied();
-        // Sans réflexion demandée, les petits modèles (E2B, E4B) ouvrent parfois quand même
-        // leur canal : les couper trop tôt leur fait rater la réponse.
-        let budget = match self.reflexion {
-            0 if self.pensee_vide => 64,
-            0 => (max_tokens / 2).max(64),
-            r => r.max(64),
-        };
+        let budget = self.famille.budget_pensee(self.volonte(), max_tokens);
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -748,9 +738,9 @@ impl<'m> ChatSession<'m> {
 
             let special = vocab.token_to_piece(tok, true, None);
             if let Some((buf, raw)) = call.as_mut() {
-                if special == CALL_CLOSE.as_bytes() {
+                if special == appel_ferme.as_bytes() {
                     raw.push_str(&buf.flush());
-                    match tools::parse_call(raw) {
+                    match self.famille.lire_appel(raw, &self.outils) {
                         Ok(c) => {
                             self.pending_call = Some(c);
                             called = true;
@@ -762,6 +752,7 @@ impl<'m> ChatSession<'m> {
                     batch.clear();
                     batch.add(tok, self.n_past, &[0], true)?;
                     self.n_past += 1;
+                    self.occupe += 1;
                     self.ctx.decode(&mut batch).context("génération")?;
                     break;
                 }
@@ -771,15 +762,15 @@ impl<'m> ChatSession<'m> {
                 }
                 let piece = buf.push(&special);
                 raw.push_str(&piece);
-            } else if special == CALL_OPEN.as_bytes() {
+            } else if special == appel_ouvre.as_bytes() {
                 call = Some((Utf8Buffer::default(), String::new()));
-            } else if vocab.is_eog(tok) || special == TURN_CLOSE.as_bytes() {
+            } else if vocab.is_eog(tok) || special == self.famille.fin_tour().as_bytes() {
                 // Fin du tour : le jeton de fermeture sera ajouté au prochain message.
                 finie = true;
                 break;
-            } else if special == THOUGHT_OPEN.as_bytes() {
+            } else if special == pensee_ouvre.as_bytes() {
                 dans_pensee = true;
-            } else if special == THOUGHT_CLOSE.as_bytes() {
+            } else if special == pensee_ferme.as_bytes() {
                 // Le modèle a réfléchi « à voix haute » malgré le canal de réflexion vide :
                 // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
                 // (`on_text("")` demande à l'affichage d'effacer ce qui a été montré).
@@ -793,7 +784,11 @@ impl<'m> ChatSession<'m> {
                 // Réflexion : comptée, jamais montrée.
                 pensees += 1;
             } else if !vocab.is_control(tok) {
-                let piece = utf8.push(&vocab.token_to_piece(tok, false, None));
+                let mut piece = utf8.push(&vocab.token_to_piece(tok, false, None));
+                if answer.is_empty() {
+                    // Lignes vides entre la réflexion et la réponse.
+                    piece = piece.trim_start_matches('\n').to_owned();
+                }
                 if !piece.is_empty() {
                     on_text(&piece);
                     answer.push_str(&piece);
@@ -803,6 +798,7 @@ impl<'m> ChatSession<'m> {
             batch.clear();
             batch.add(tok, self.n_past, &[0], true)?;
             self.n_past += 1;
+            self.occupe += 1;
             self.ctx.decode(&mut batch).context("génération")?;
             last_idx = 0;
         }
@@ -823,7 +819,7 @@ impl<'m> ChatSession<'m> {
                 gen_tokens: gen,
                 prompt_tps: prompt_tokens as f64 / prompt_s.max(1e-9),
                 gen_tps: gen as f64 / gen_s.max(1e-9),
-                ctx_used: self.n_past as usize,
+                ctx_used: self.occupe,
                 tronquee,
                 appel_coupe: tronquee && call.is_some(),
                 interrompue,
@@ -860,7 +856,7 @@ pub enum ImageInput<'a> {
     Bytes(&'a [u8]),
 }
 
-/// Projecteur d'images (`mmproj`) associé à un modèle Gemma 4.
+/// Projecteur d'images (`mmproj`) associé au modèle.
 pub struct Vision {
     ctx: MtmdContext,
 }
@@ -882,8 +878,13 @@ impl<'e> Model<'e> {
             tracing::warn!("lecteur d'images sur le processeur : carte graphique presque pleine");
         }
         tracing::info!("chargement du lecteur d'images (sur la carte : {sur_carte})");
+        let qwen = self.famille() == Famille::Qwen4;
         let params = MtmdContextParams {
             use_gpu: sur_carte,
+            // Qwen4 vise mal en dessous de 1024 tokens par image (avertissement de llama.cpp),
+            // et une grande photo en prendrait jusqu'à 4096 : on borne des deux côtés.
+            image_min_tokens: if qwen { 1024 } else { -1 },
+            image_max_tokens: if qwen { 1536 } else { -1 },
             ..MtmdContextParams::default()
         };
         let ctx = MtmdContext::init_from_file(p, &self.model, &params)
@@ -916,17 +917,6 @@ mod tests {
             "<|turn>system\nSois brève.<turn|>\n<|turn>user\nBonjour<turn|>\n\
              <|turn>model\n<|channel>thought\n<channel|>"
         );
-    }
-
-    #[test]
-    fn pensee_vide_seulement_pour_les_grands_modeles() {
-        // Extraits des modèles de conversation des GGUF 26B-A4B et E2B.
-        assert!(attend_pensee_vide(
-            r"{{- '<|channel>thought\n<channel|>' -}}"
-        ));
-        assert!(!attend_pensee_vide(
-            r"{{- '<|channel>thought\n' + thinking_text + '\n<channel|>' -}}"
-        ));
     }
 
     #[test]

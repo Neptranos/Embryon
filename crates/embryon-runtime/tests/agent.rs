@@ -41,6 +41,10 @@ fn config(dossier: &std::path::Path, coeur: &str) -> Config {
 impl Essai {
     fn ouvrir(cfg: Config, nouveau: bool) -> Self {
         let (tx, rx) = channel();
+        let attendu = cfg
+            .model_path(&cfg.core.file)
+            .is_file()
+            .then(|| cfg.core.file.display().to_string());
         let agent = agent::spawn(cfg, false, move |e| {
             let _ = tx.send(e);
         });
@@ -51,7 +55,11 @@ impl Essai {
             Request::Unlock { password }
         });
         let e = Self { agent, rx };
-        e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        let vus = e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        // Le modèle demandé répond, pas celui de secours.
+        if let (Some(attendu), Some(Event::Ready { model, .. })) = (attendu, vus.last()) {
+            assert_eq!(*model, attendu);
+        }
         e
     }
 
@@ -193,5 +201,38 @@ fn coeur_illisible_le_petit_modele_repond() {
     e.envoyer(7, "Tu es la ?");
     assert!(!e.reponse(7).0.is_empty());
     e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Qwen4 : une couche récurrente ne revient pas en arrière, et l'invite a un autre format.
+/// Même parcours qu'avec le format de Gemma 4 : longue conversation, résumé, Stop.
+#[test]
+fn qwen4_tient_une_longue_conversation() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("qwen4");
+    let mut cfg = config(&d, "qwen4.gguf");
+    cfg.coeur = embryon_core::Coeur::Qwen4;
+    let e = Essai::ouvrir(cfg.clone(), true);
+    for i in 1..=6 {
+        let texte = if i == 4 {
+            "un tres long message ".repeat(600)
+        } else {
+            format!("Question numero {i}. {}", "encore un peu ".repeat(60))
+        };
+        e.envoyer(i, &texte);
+        let (texte, occupe, interrompue) = e.reponse(i);
+        assert!(occupe <= 8192 && !interrompue);
+        assert!(!texte.contains("<|im_") && !texte.contains("think>"));
+    }
+    e.envoyer(7, "Parle.");
+    e.agent.send(Request::Stop);
+    e.reponse(7);
+    e.envoyer(8, "Reprends.");
+    assert!(!e.reponse(8).2);
+    e.fermer();
+
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    assert!(m.messages_depuis(0).unwrap().len() >= 14);
     let _ = std::fs::remove_dir_all(d);
 }

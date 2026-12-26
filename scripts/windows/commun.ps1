@@ -28,6 +28,11 @@ $ModelesConnus = @{
     'memoire' = @{ Depot = 'gpustack/bge-m3-gguf';            Fichier = '*Q8_0.gguf';                  Nom = 'bge-m3-Q8_0.gguf' }
     # Projecteurs d'images (lecture de photos et de documents scannés).
     'vision-coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-26B-A4B-it-F16.gguf' }
+    # Cœur au choix : Qwen4-35B-A3B (Apache 2.0, ~28 Go sur le disque). Les experts viennent
+    # d'ISTA-DASLab ; le second morceau, la table de n-grammes, est celui d'Unsloth, renommé.
+    'coeur-qwen4'        = @{ Depot = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'; Fichier = '*GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'; Nom = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf' }
+    'coeur-qwen4-table'  = @{ Depot = 'unsloth/Qwen4-35B-A3B-GGUF'; Dossier = 'UD-IQ3_XXS'; Fichier = '*-00002-of-00002.gguf'; Nom = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf' }
+    'vision-coeur-qwen4' = @{ Depot = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'; Fichier = 'mmproj-*BF16.gguf'; Nom = 'mmproj-Qwen4-35B-A3B-BF16.gguf' }
     'vision-reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-E4B-it-F16.gguf' }
     # Voix : reconnaissance vocale Qwen3-ASR (0,6 Md, ~1 Go en tout).
     'voix'        = @{ Depot = 'ggml-org/Qwen3-ASR-0.6B-GGUF'; Fichier = 'Qwen3-ASR-0.6B-Q8_0.gguf';        Nom = 'Qwen3-ASR-0.6B-Q8_0.gguf' }
@@ -107,8 +112,9 @@ function Enter-VsDevShell {
 }
 
 # Télécharge un fichier d'un dépôt Hugging Face, avec reprise et vérification de taille.
-function Get-ModeleHf([string] $Depot, [string] $Fichier, [string] $Nom, [string] $Destination) {
+function Get-ModeleHf([string] $Depot, [string] $Fichier, [string] $Nom, [string] $Destination, [string] $Dossier = '') {
     $api = "https://huggingface.co/api/models/$Depot/tree/main"
+    if ($Dossier) { $api += "/$Dossier" }
     $liste = Invoke-RestMethod -Uri $api -UseBasicParsing
     $cible = $liste | Where-Object { $_.type -eq 'file' -and $_.path -like $Fichier } | Select-Object -First 1
     if (-not $cible) {

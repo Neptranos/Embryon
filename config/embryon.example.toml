@@ -12,14 +12,23 @@
 # Dossier des modèles GGUF (par défaut <home>\modeles).
 # models_dir = 'D:\Embryon\modeles'
 
-# Cœur MoE : Gemma 4 26B-A4B quantifié en 3 bits (~12,9 Go).
+# Modèle de base du cœur, au choix (la variable EMBRYON_COEUR l'emporte) :
+#   "gemma4"  Gemma 4 26B-A4B en 3 bits (~12,9 Go), par défaut
+#   "qwen4"   Qwen4-35B-A3B en 3 bits (~28 Go sur le disque), à télécharger d'abord :
+#             scripts\windows\installer.ps1 -Etapes modeles -Modeles qwen4
+# Le coffre et les souvenirs servent aux deux ; les experts appris restent propres à chacun.
+coeur = "gemma4"
+
+# Réglages du cœur. `file` et `mmproj` suivent le choix ci-dessus : ne les écris que pour
+# imposer un autre fichier.
 [core]
-file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
+# file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
 n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
+experts_ram = -1     # couches d'experts gardées en RAM ; -1 = juste ce que la carte ne peut pas prendre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
-mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
+# mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
 # Modèle réflexe : Gemma 4 E4B en 8 bits (~8,2 Go).
 [reflex]
