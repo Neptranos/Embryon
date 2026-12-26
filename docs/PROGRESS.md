@@ -24,8 +24,8 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
 - **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
   `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
 - **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
-  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; cet ordre vient de la
-  famille Qwen3-VL et reste **à confirmer avec le vrai modèle**.
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
+  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (une image, échelle demandée dans la consigne).
 - **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
   d'experts (`[core] moe_couches_ram` pour l'imposer).
 - **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)

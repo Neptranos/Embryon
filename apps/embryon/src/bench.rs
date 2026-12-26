@@ -11,7 +11,8 @@ use crate::{gib, stamp};
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Quels modèles mesurer : core, reflex ou all.
+    /// Quels modèles mesurer : core, reflex (seul sur la carte), second (le même petit modèle, placé
+    /// comme quand il aide le cœur : sur le processeur par défaut) ou all (core et reflex).
     #[arg(long, default_value = "all")]
     which: String,
     /// Mesurer ce fichier GGUF précis à la place.
@@ -60,9 +61,18 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         if matches!(args.which.as_str(), "all" | "core") {
             targets.push(("cœur".into(), cfg.core.clone()));
         }
+        if args.which == "second" {
+            targets.push((
+                "second niveau".into(),
+                ModelSpec {
+                    n_gpu_layers: cfg.evolution.delegation_ngl,
+                    ..cfg.reflex.clone()
+                },
+            ));
+        }
     }
     if targets.is_empty() {
-        anyhow::bail!("--which doit valoir core, reflex ou all");
+        anyhow::bail!("--which doit valoir core, reflex, second ou all");
     }
 
     let engine = Engine::new(verbose)?;
