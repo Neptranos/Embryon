@@ -391,7 +391,15 @@ fn recuperer_llama_cpp(crate_dir: &Path, llama_src: &Path) {
         .current_dir(crate_dir)
         // Sous Windows, certains chemins de llama.cpp dépassent la limite habituelle.
         .args(["-c", "core.longpaths=true"])
-        .args(["submodule", "update", "--init", "--depth", "1", "--", "llama.cpp"])
+        .args([
+            "submodule",
+            "update",
+            "--init",
+            "--depth",
+            "1",
+            "--",
+            "llama.cpp",
+        ])
         .status()
         .is_ok_and(|s| s.success());
     if !ok || !llama_src.join("CMakeLists.txt").is_file() {
