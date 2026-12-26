@@ -69,15 +69,14 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # Apostrophes simples, pour les barres obliques inverses de Windows.
 # copie_sauvegardes = 'S:\My files'
 
-[voice]
-# Reconnaissance vocale (Qwen3-ASR via llama.cpp). Pour plus de précision :
-# Qwen3-ASR-1.7B-Q8_0.gguf + mmproj-Qwen3-ASR-1.7B-Q8_0.gguf (installateur : -Modeles voix-precise).
-# asr_model = "Qwen3-ASR-0.6B-Q8_0.gguf"
-# asr_mmproj = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
-# language = "French"
+# Voix : tout tourne sur le processeur, hors ligne.
+[voix]
 # wake_phrase = "Réveille-toi Embryon"
-# wake_threshold = 0.75
-# end_silence_ms = 800
+# moteur = "pocket"          # voix Estelle ; "supertonic" = l'ancienne voix
+# idle_timeout_s = 180       # secondes sans parole avant de se rendormir
+# barge_in = true            # tu peux lui couper la parole
+# input_device = "Casque"    # début du nom du micro ; sinon celui de Windows
+# output_device = "Casque"   # début du nom de la sortie ; sinon celle de Windows
 
 # Navigateur d'Embryon : un onglet intégré à la fenêtre (WebView2), protégé par les
 # Shields de Brave (adblock-rust + listes de filtres). Seul composant qui va sur Internet.

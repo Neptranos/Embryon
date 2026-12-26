@@ -20,11 +20,15 @@ $ModePortable = Test-Path -LiteralPath $PortableDir -PathType Container
 #  Versions figées des outils portables (récentes et stables)
 # ----------------------------------------------------------------------------
 $OutilsPortablesVersions = @{
-    CMake  = @{ Version = '4.5.1';    Url = 'https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip' }
-    Ninja  = @{ Version = '1.13.2';   Url = 'https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip' }
+    CMake  = @{ Version = '4.5.1';    Url = 'https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip'
+                Sha256 = 'bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c' }
+    Ninja  = @{ Version = '1.13.2';   Url = 'https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip'
+                Sha256 = '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65' }
     # Seuls libclang.dll et les en-têtes de clang sont gardés (bindgen) : ~100 Mo au lieu de 3 Go.
-    LLVM   = @{ Version = '23.1.7';   Url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz' }
-    Perl   = @{ Version = '5.42.3.1'; Url = 'https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit-portable.zip' }
+    LLVM   = @{ Version = '23.1.7';   Url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz'
+                Sha256 = '3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0' }
+    Perl   = @{ Version = '5.42.3.1'; Url = 'https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit-portable.zip'
+                Sha256 = '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690' }
     # Même version figée que pour winget (1.4.370.0 casse l'édition de liens de llama.cpp).
     Vulkan = @{ Version = '1.4.363.1'; Url = 'https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkansdk-windows-X64-1.4.363.1.exe' }
     Rust   = @{ Version = 'stable';   Url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' }

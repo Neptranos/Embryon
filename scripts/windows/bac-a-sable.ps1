@@ -28,6 +28,7 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
     $zip = Join-Path $tmp $asset.name
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+    Assert-Empreinte $zip $asset.digest
     Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
     $wasm = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter 'python.wasm' | Select-Object -First 1
     if (-not $wasm) { throw "python.wasm introuvable dans $($asset.name)." }

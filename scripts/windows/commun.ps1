@@ -29,12 +29,6 @@ $ModelesConnus = @{
     # Projecteurs d'images (lecture de photos et de documents scannés).
     'vision-coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-26B-A4B-it-F16.gguf' }
     'vision-reflexe' = @{ Depot = 'unsloth/gemma-4-E4B-it-GGUF';     Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-E4B-it-F16.gguf' }
-    # Voix : reconnaissance vocale Qwen3-ASR (0,6 Md, ~1 Go en tout).
-    'voix'        = @{ Depot = 'ggml-org/Qwen3-ASR-0.6B-GGUF'; Fichier = 'Qwen3-ASR-0.6B-Q8_0.gguf';        Nom = 'Qwen3-ASR-0.6B-Q8_0.gguf' }
-    'voix-mmproj' = @{ Depot = 'ggml-org/Qwen3-ASR-0.6B-GGUF'; Fichier = 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf'; Nom = 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf' }
-    # Variante plus précise (1,7 Md, ~2,5 Go) : à activer dans embryon.toml, section [voice].
-    'voix-precise'        = @{ Depot = 'ggml-org/Qwen3-ASR-1.7B-GGUF'; Fichier = 'Qwen3-ASR-1.7B-Q8_0.gguf';        Nom = 'Qwen3-ASR-1.7B-Q8_0.gguf' }
-    'voix-precise-mmproj' = @{ Depot = 'ggml-org/Qwen3-ASR-1.7B-GGUF'; Fichier = 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf'; Nom = 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf' }
 }
 
 # SQLCipher (mémoire chiffrée) embarque OpenSSL, dont la compilation demande Strawberry Perl
@@ -106,7 +100,21 @@ function Enter-VsDevShell {
     $script:VsDevShellActif = $true
 }
 
-# Télécharge un fichier d'un dépôt Hugging Face, avec reprise et vérification de taille.
+# Vérifie l'empreinte SHA-256 d'un fichier téléchargé ; un fichier abîmé ou modifié est effacé.
+# (Sans Get-FileHash : absent quand PowerShell 7 et Windows PowerShell mélangent leurs modules.)
+function Assert-Empreinte([string] $Fichier, [string] $Attendue) {
+    $attendue = ($Attendue -replace '^sha256:', '').Trim().ToLower()
+    if ($attendue -notmatch '^[0-9a-f]{64}$') { throw "Empreinte de $(Split-Path $Fichier -Leaf) inconnue : fichier non vérifiable." }
+    $flux = [IO.File]::OpenRead($Fichier)
+    try { $h = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($flux)) -replace '-', '').ToLower() }
+    finally { $flux.Dispose() }
+    if ($h -ne $attendue) {
+        Remove-Item -Force $Fichier
+        throw "$(Split-Path $Fichier -Leaf) ne correspond pas au fichier attendu (abîmé ou modifié) : effacé. Relance le script."
+    }
+}
+
+# Télécharge un fichier d'un dépôt Hugging Face, avec reprise, puis vérifie sa taille et son empreinte.
 function Get-ModeleHf([string] $Depot, [string] $Fichier, [string] $Nom, [string] $Destination) {
     $api = "https://huggingface.co/api/models/$Depot/tree/main"
     $liste = Invoke-RestMethod -Uri $api -UseBasicParsing
@@ -135,6 +143,7 @@ function Get-ModeleHf([string] $Depot, [string] $Fichier, [string] $Nom, [string
     if (-not (Test-Path $partiel) -or (Get-Item $partiel).Length -ne $taille) {
         throw "Téléchargement incomplet de $Nom. Relance le script : il reprendra où il s'est arrêté."
     }
+    if ($cible.lfs -and $cible.lfs.oid) { Assert-Empreinte $partiel $cible.lfs.oid }
     Move-Item -Force $partiel $sortie
     Write-Ok "$Nom ($go Go)"
     return $sortie
