@@ -364,7 +364,7 @@ impl Default for AvatarConfig {
             peau: "lumiere".into(),
             taille: 220,
             coin: "bas-droite".into(),
-            regarder_ecran: true,
+            regarder_ecran: false,
             curiosite: 0.5,
             regard_eveil_s: [60, 240],
             regard_veille_s: [180, 900],

@@ -456,6 +456,25 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
   mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
 - **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
 
+## Retours de l'essai du 26/12 : navigateur et écran en direct
+
+- **Navigateur qui bloquait.** Deux causes. (1) Le port DevTools de WebView2 s'ouvre avant l'onglet : l'ancien code créait
+  alors un onglet invisible et le pilotait, et la fenêtre restait vide. Il attend maintenant le vrai onglet (15 s au
+  plus). L'onglet pouvait aussi rester caché en 10 × 10 pixels si la page donnait sa place pendant sa création : la place
+  est relue et redemandée. (2) Brave Search répondait par une vérification anti-robot que l'outil prenait pour des
+  résultats. `obstacles.rs` reconnaît vérification, refus, connexion demandée et page vide ; jamais contournés, signalés
+  dans le panneau, et la recherche passe au moteur suivant (Qwant, Bing, DuckDuckGo, Wikipédia). Après deux échecs de
+  suite, l'outil dit à Embryon de ne plus insister. Fin de chargement : `networkAlmostIdle`. Délais : 30 s pour le site,
+  5 s pour une lecture JavaScript (refaite tant que la page charge). Essai du vrai onglet en CI
+  (`EMBRYON_ESSAI_NAVIGATEUR=1`) et sur le PC : 5 étapes sur 5, la lenteur (9 s) vient des connexions du PC.
+- **Écran en direct** (`apps/embryon-ui/src/ecran_direct.rs`). Un aperçu 64 × 36 deux fois par seconde ; quand plus de
+  2 % change, l'image entière est reprise une fois l'écran calmé (JPEG 1280 px, en mémoire vive). Fenêtre au premier plan
+  notée à chaque changement. Ses fenêtres devant : la fenêtre juste dessous est capturée par xcap, même cachée, sauf si
+  elle est privée. Image et changements joints à chaque message, écrit ou dit (la caméra passe avant). Délais relevés
+  chaque minute dans le journal.
+- **Accord pour l'écran.** Le voyant écran allumé par Jérémie est enregistré (`avatar.regarder_ecran`, désormais coupé
+  par défaut) ; seule la fenêtre l'écrit, aucun outil d'Embryon ne le peut.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·

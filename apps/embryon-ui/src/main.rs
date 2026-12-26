@@ -13,6 +13,8 @@ mod affichage;
 mod appareils;
 mod avatar;
 mod creation;
+mod ecran_direct;
+mod essai_nav;
 mod hello;
 mod humeur;
 mod medias;
@@ -212,11 +214,14 @@ fn capteurs_etat(capteurs: tauri::State<'_, Arc<Capteurs>>) -> Vec<EtatCapteur> 
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn capteur_basculer(
     capteurs: tauri::State<'_, Arc<Capteurs>>,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
+    ecran: tauri::State<'_, Arc<ecran_direct::EcranDirect>>,
+    reglages: tauri::State<'_, FichierReglages>,
     capteur: Capteur,
     allume: bool,
 ) {
@@ -224,6 +229,18 @@ fn capteur_basculer(
     match capteur {
         Capteur::Micro => voix.actualiser(),
         Capteur::Camera => vision.suivre_interrupteur(),
+        Capteur::Ecran => {
+            // L'accord de Jérémie vaut jusqu'à ce qu'il le coupe, redémarrages compris.
+            // Seul ce bouton de la fenêtre l'écrit : Embryon n'a aucun outil pour cela.
+            if let Err(e) = embryon_core::reglages::changer(
+                &reglages.0,
+                "avatar.regarder_ecran",
+                &serde_json::Value::Bool(allume),
+            ) {
+                tracing::warn!("écran : accord non enregistré : {e:#}");
+            }
+            ecran.suivre_interrupteur();
+        }
         _ => {}
     }
     agent.send(Request::Journal {
@@ -538,7 +555,7 @@ fn main() {
                 handle.clone(),
                 capteurs.clone(),
             );
-            if cfg.avatar.actif && cfg.avatar.regarder_ecran {
+            if cfg.avatar.regarder_ecran {
                 capteurs.basculer(Capteur::Ecran, true);
             }
             if let Err(e) = avatar.creer_fenetres(dossier_webview(&cfg)) {
@@ -568,6 +585,9 @@ fn main() {
             }
             let pieces: creation::PiecesPartagees = Default::default();
             let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
+            if essai_nav::demande() {
+                essai_nav::lancer(nav.clone(), handle.clone(), cfg.home.clone());
+            }
             let tools = Outils {
                 capteurs: capteurs.clone(),
                 approbations: approbations.clone(),
@@ -587,6 +607,10 @@ fn main() {
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
+            let ecran = ecran_direct::EcranDirect::new(capteurs.clone(), cfg.avatar.clone());
+            vision.brancher_ecran(ecran.clone());
+            ecran.suivre_interrupteur();
+            app.manage(ecran);
             let humeur = Arc::new(humeur::Humeur::new());
             let mut cfg_voix = cfg_voix;
             cfg_voix.en_cours = cfg.fenetre.interventions;

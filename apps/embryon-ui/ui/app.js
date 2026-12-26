@@ -1036,12 +1036,21 @@ listen("navigateur", ({ payload: ev }) => {
       $("nav-vide").textContent = "Ouverture du navigateur…";
       $("nav-vide").hidden = false;
       break;
+    case "placer":
+      placerOnglet();
+      break;
     case "page":
       $("nav-vide").hidden = true;
+      placerOnglet();
       if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
       break;
     case "shields":
       $("nav-shields").textContent = "🛡 " + ev.bloques;
+      break;
+    case "obstacle":
+      // Vérification humaine, refus… : Embryon ne la contourne pas, Jérémie peut la faire.
+      $("panneau-nav").hidden = false;
+      bulle("info", "🧭 " + ev.raison + ".");
       break;
     case "avertissement":
       bulle("info", ev.message);

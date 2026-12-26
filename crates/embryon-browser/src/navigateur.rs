@@ -39,6 +39,8 @@ use crate::shields::{self, Shields};
 
 /// Délai laissé à Jérémie pour valider une action.
 pub const DELAI_VALIDATION: Duration = Duration::from_secs(300);
+/// Délai des évaluations rapides (adresse, état de chargement).
+const DELAI_COURT: Duration = Duration::from_secs(5);
 
 /// Après un clic d'Embryon, un envoi de la page est considéré comme sa conséquence.
 const SUITE_D_UN_CLIC: Duration = Duration::from_secs(10);
@@ -73,6 +75,9 @@ pub enum BrowserEvent {
     Controle { embryon: bool },
     /// Pubs et traqueurs bloqués depuis le démarrage.
     Shields { bloques: u64 },
+    /// La page n'est pas ce qu'Embryon cherchait (vérification humaine, refus…) :
+    /// Jérémie peut la voir dans le panneau.
+    Obstacle { url: String, raison: String },
     /// Navigateur fermé.
     Ferme,
 }
@@ -146,6 +151,9 @@ struct Shared {
     liaison: String,
     /// Les événements d'entrée jusqu'à cet instant viennent d'Embryon.
     entree_agent_jusqua: Mutex<Instant>,
+    /// Moment où le réseau de la page s'est calmé (événement « networkAlmostIdle »),
+    /// remis à zéro à chaque navigation.
+    reseau_calme: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -240,24 +248,40 @@ impl Navigateur {
         let cdp = Cdp::connect(ws)?;
         let events = cdp.subscribe();
 
-        // L'onglet d'Embryon.
-        let targets = cdp.call("Target.getTargets", json!({}), None)?;
-        let page = targets["targetInfos"]
-            .as_array()
-            .and_then(|a| {
+        // L'onglet d'Embryon. Dans la fenêtre (WebView2, pas de `child`), le port DevTools
+        // s'ouvre avant que la page existe : on l'attend au lieu de créer un onglet caché,
+        // que Jérémie ne verrait pas et qui ne s'afficherait jamais.
+        let t0 = Instant::now();
+        let target_id = loop {
+            let targets = cdp.call("Target.getTargets", json!({}), None)?;
+            let page = targets["targetInfos"].as_array().and_then(|a| {
                 a.iter()
-                    .find(|t| t["type"] == "page")
+                    .find(|t| t["type"] == "page" && t["url"] == "about:blank")
+                    .or_else(|| a.iter().find(|t| t["type"] == "page"))
                     .and_then(|t| t["targetId"].as_str())
-            })
-            .map(str::to_owned);
-        let target_id = match page {
-            Some(t) => t,
-            None => cdp.call("Target.createTarget", json!({"url": "about:blank"}), None)?
-                ["targetId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("onglet non créé"))?
-                .to_owned(),
+                    .map(str::to_owned)
+            });
+            match page {
+                Some(t) => break t,
+                None if child.is_none() && t0.elapsed() < Duration::from_secs(15) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                None if child.is_none() => {
+                    bail!("l'onglet du navigateur n'est pas apparu en 15 s")
+                }
+                None => {
+                    break cdp.call("Target.createTarget", json!({"url": "about:blank"}), None)?
+                        ["targetId"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("onglet non créé"))?
+                        .to_owned()
+                }
+            }
         };
+        tracing::info!(
+            "navigateur : onglet trouvé en {} ms",
+            t0.elapsed().as_millis()
+        );
         let session = cdp.call(
             "Target.attachToTarget",
             json!({"targetId": target_id, "flatten": true}),
@@ -288,8 +312,10 @@ impl Navigateur {
             page_url: Mutex::new(String::new()),
             liaison: nom_aleatoire(),
             entree_agent_jusqua: Mutex::new(Instant::now()),
+            reseau_calme: Mutex::new(None),
         });
         shared.call("Page.enable", json!({}))?;
+        let _ = shared.call("Page.setLifecycleEventsEnabled", json!({"enabled": true}));
         shared.call("Runtime.enable", json!({}))?;
         shared.call("Runtime.addBinding", json!({"name": shared.liaison}))?;
         shared.call(
@@ -397,10 +423,31 @@ impl Navigateur {
         Ok(r["result"]["value"].clone())
     }
 
+    /// Évaluation qui doit répondre vite : une page figée fait échouer l'outil en
+    /// quelques secondes au lieu de le laisser attendre 30 s à chaque appel.
+    fn eval_court(&self, expr: &str) -> Result<Value> {
+        let r = self
+            .shared
+            .cdp
+            .call_timeout(
+                "Runtime.evaluate",
+                json!({"expression": expr, "returnByValue": true}),
+                Some(&self.shared.session),
+                DELAI_COURT,
+            )
+            .map_err(|_| {
+                anyhow!(
+                    "la page ne répond plus (rien en {} s)",
+                    DELAI_COURT.as_secs()
+                )
+            })?;
+        Ok(r["result"]["value"].clone())
+    }
+
     /// Adresse actuelle.
     pub fn url(&self) -> Result<String> {
         Ok(self
-            .eval("location.href")?
+            .eval_court("location.href")?
             .as_str()
             .unwrap_or_default()
             .to_owned())
@@ -411,12 +458,21 @@ impl Navigateur {
         // Laisser la navigation démarrer.
         std::thread::sleep(Duration::from_millis(150));
         while t0.elapsed() < timeout {
-            if let Ok(v) = self.eval("document.readyState") {
+            if let Ok(v) = self.eval_court("document.readyState") {
                 if v == "complete" || v == "interactive" && t0.elapsed() > Duration::from_secs(3) {
                     break;
                 }
             }
             std::thread::sleep(Duration::from_millis(150));
+        }
+        // Vraie fin du chargement : le réseau s'est calmé (les pages de résultats arrivent
+        // souvent en plusieurs fois après « complete »), au plus 8 s de plus.
+        let t2 = Instant::now();
+        while self.shared.reseau_calme.lock().expect("reseau").is_none()
+            && t2.elapsed() < Duration::from_secs(8)
+            && t0.elapsed() < timeout + Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(100));
         }
         // Les pages modernes finissent leur rendu juste après.
         std::thread::sleep(Duration::from_millis(300));
@@ -471,12 +527,31 @@ impl Navigateur {
         let url = normalize_url(url);
         self.refuser_reseau_local(&url)?;
         self.check(self.shared.garde.url(&url))?;
-        let r = self.shared.call("Page.navigate", json!({"url": url}))?;
+        let t0 = Instant::now();
+        *self.shared.reseau_calme.lock().expect("reseau") = None;
+        let r = self
+            .shared
+            .cdp
+            .call_timeout(
+                "Page.navigate",
+                json!({"url": url}),
+                Some(&self.shared.session),
+                Duration::from_secs(30),
+            )
+            .map_err(|_| anyhow!("le site n'a pas répondu en 30 s"))?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
             bail!("page inaccessible ({err})");
         }
-        self.wait_loaded(Duration::from_secs(20));
-        self.url()
+        let t1 = t0.elapsed();
+        self.wait_loaded(Duration::from_secs(30));
+        let fin = self.url();
+        tracing::info!(
+            "navigateur : {url} demandée en {} ms, chargée en {} ms ({})",
+            t1.as_millis(),
+            t0.elapsed().as_millis(),
+            if fin.is_ok() { "ok" } else { "page figée" }
+        );
+        fin
     }
 
     /// Jérémie tape une adresse dans la barre du panneau : il a la main
@@ -497,6 +572,53 @@ impl Navigateur {
     pub fn chercher(&self, requete: &str) -> Result<String> {
         let q: String = url_encode(requete);
         self.naviguer(&self.cfg.recherche.replace("{q}", &q))
+    }
+
+    /// Obstacle sur la page lue (vérification humaine, refus, page vide…), signalé à
+    /// Jérémie dans le panneau.
+    pub fn obstacle(&self, lue: &PageLue) -> Option<String> {
+        let o = crate::obstacles::reconnaitre(&lue.titre, &lue.texte)?;
+        let raison = o.raison(&crate::adresses::hote(&lue.url).unwrap_or_default());
+        tracing::warn!("navigateur : obstacle sur {} : {raison}", lue.url);
+        self.shared.emit(BrowserEvent::Obstacle {
+            url: lue.url.clone(),
+            raison: raison.clone(),
+        });
+        Some(raison)
+    }
+
+    /// Cherche avec le moteur des réglages puis, s'il oppose un obstacle ou échoue, avec
+    /// les moteurs de secours, dans l'ordre. Renvoie la première vraie page de résultats
+    /// et les obstacles rencontrés en chemin.
+    pub fn chercher_partout(&self, requete: &str) -> Result<(PageLue, Vec<String>)> {
+        let q: String = url_encode(requete);
+        let mut moteurs = vec![self.cfg.recherche.clone()];
+        moteurs.extend(
+            crate::obstacles::MOTEURS_DE_SECOURS
+                .iter()
+                .filter(|m| **m != self.cfg.recherche)
+                .map(|m| m.to_string()),
+        );
+        let mut notes = Vec::new();
+        for m in moteurs {
+            let url = m.replace("{q}", &q);
+            let lue = match self.naviguer(&url).and_then(|_| self.lire(1)) {
+                Ok(l) => l,
+                Err(e) => {
+                    let hote = crate::adresses::hote(&url).unwrap_or_default();
+                    notes.push(format!("{hote} : {e:#}"));
+                    continue;
+                }
+            };
+            match self.obstacle(&lue) {
+                Some(r) => notes.push(r),
+                None => return Ok((lue, notes)),
+            }
+        }
+        bail!(
+            "aucun moteur de recherche n'a donné de résultats : {}",
+            notes.join(" ; ")
+        )
     }
 
     /// Page précédente.
@@ -1044,6 +1166,13 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
                     });
                 });
             }
+        }
+        "Page.lifecycleEvent"
+            if ev.session_id.as_deref() == Some(&shared.session)
+                && ev.params["name"] == "networkAlmostIdle"
+                && ev.params["frameId"] == shared.target_id.as_str() =>
+        {
+            *shared.reseau_calme.lock().expect("reseau") = Some(Instant::now());
         }
         "Page.frameNavigated" if ev.session_id.as_deref() == Some(&shared.session) => {
             let frame = &ev.params["frame"];
