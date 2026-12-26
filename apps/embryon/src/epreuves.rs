@@ -102,8 +102,8 @@ struct Choix {
     #[arg(long)]
     rapide: bool,
     /// Familles, séparées par des virgules : concours, python, rust, classes, raisonnement,
-    /// sciences, neufs, francais, outils, images (défaut : toutes). Les outils et les images
-    /// demandent llama-server.
+    /// sciences, neufs, francais, outils, images, photos, documents, videos (défaut : toutes).
+    /// Les six dernières, sauf francais, demandent llama-server.
     #[arg(long, value_delimiter = ',')]
     familles: Vec<String>,
     /// Graine des énigmes neuves : la même pour comparer, une autre pour des questions neuves.
@@ -415,8 +415,8 @@ impl Salle {
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
     let salle = Salle::ouvrir(cfg, &a.choix, &|f| match f {
-        Famille::Images if a.serveur && a.images.is_none() => Err(SANS_IMAGES),
-        Famille::Images | Famille::Outils if !a.serveur => Err("demande --serveur"),
+        f if f.visuelle() && a.serveur && a.images.is_none() => Err(SANS_IMAGES),
+        f if (f.visuelle() || f == Famille::Outils) && !a.serveur => Err("demande --serveur"),
         _ => Ok(()),
     })?;
     let spec = ModelSpec {
@@ -537,6 +537,7 @@ impl Modele for Local<'_> {
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
             lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
+            pause: 0.0,
             coupee: s.tronquee,
         })
     }
@@ -592,7 +593,7 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
         bail!("--images attend deux fichiers mmproj, pour A puis B, séparés par une virgule");
     }
     let salle = Salle::ouvrir(cfg, &a.choix, &|f| {
-        if f == Famille::Images && a.images.is_empty() {
+        if f.visuelle() && a.images.is_empty() {
             Err(SANS_IMAGES)
         } else {
             Ok(())

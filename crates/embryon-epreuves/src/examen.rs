@@ -23,6 +23,8 @@ pub struct Reponse {
     pub duree: f64,
     /// Dont lecture de la question (et de son image) ; 0 si le moteur ne le dit pas.
     pub lecture: f64,
+    /// Dont secondes où le moteur était à l'arrêt (carte mise en pause pour refroidir).
+    pub pause: f64,
     /// Arrêtée par la limite de longueur.
     pub coupee: bool,
 }
@@ -96,6 +98,9 @@ pub struct Resultat {
     pub raison: String,
     #[serde(default)]
     pub triche: bool,
+    /// Heure où la question est posée (ISO 8601), à rapprocher des relevés de la carte.
+    #[serde(default)]
+    pub debut: String,
     /// Réponse coupée par la limite de longueur.
     #[serde(default)]
     pub coupee: bool,
@@ -103,7 +108,20 @@ pub struct Resultat {
     pub duree: f64,
     #[serde(default)]
     pub lecture: f64,
+    /// Secondes d'arrêt comprises dans `duree`.
+    #[serde(default)]
+    pub pause: f64,
+    /// Réflexion permise, reprise de l'en-tête du passage.
+    #[serde(skip)]
+    pub reflexion: usize,
     pub reponse: String,
+}
+
+impl Resultat {
+    /// Secondes de calcul, sans les pauses : ce que Jérémie attendrait pour cette réponse.
+    pub fn calcul(&self) -> f64 {
+        (self.duree - self.pause).max(0.0)
+    }
 }
 
 /// Un examen lu dans son journal.
@@ -120,12 +138,13 @@ impl Examen {
         let texte =
             std::fs::read_to_string(f).with_context(|| format!("lecture de {}", f.display()))?;
         let mut lignes = texte.lines();
-        let entete = serde_json::from_str(lignes.next().unwrap_or(""))
+        let entete: Entete = serde_json::from_str(lignes.next().unwrap_or(""))
             .with_context(|| format!("{} n'est pas un examen", f.display()))?;
         let mut v: BTreeMap<String, Resultat> = BTreeMap::new();
         for l in lignes {
-            if let Ok(r) = serde_json::from_str::<Resultat>(l) {
+            if let Ok(mut r) = serde_json::from_str::<Resultat>(l) {
                 if !banque::perimee(&r.id) {
+                    r.reflexion = entete.conditions.reflexion;
                     v.insert(r.id.clone(), r);
                 }
             }
@@ -136,21 +155,30 @@ impl Examen {
         })
     }
 
-    /// Réunit plusieurs passages d'un même modèle (familles posées en plusieurs fois).
+    /// Réunit plusieurs passages d'un même modèle (familles posées en plusieurs fois). Une
+    /// question reposée avec plus de réflexion remplace la première réponse.
     pub fn reunir(passages: Vec<Examen>) -> Result<Self> {
         let mut v = passages.into_iter();
         let mut e = v.next().context("aucun examen")?;
         for p in v {
-            if p.entete.modele != e.entete.modele || p.entete.conditions != e.entete.conditions {
+            let memes = Conditions {
+                reflexion: e.entete.conditions.reflexion,
+                ..p.entete.conditions.clone()
+            } == e.entete.conditions;
+            if p.entete.modele != e.entete.modele || !memes {
                 bail!(
                     "{} et {} ne sont pas le même modèle dans les mêmes conditions",
                     e.entete.modele,
                     p.entete.modele
                 );
             }
-            let deja: HashSet<String> = e.resultats.iter().map(|r| r.id.clone()).collect();
-            e.resultats
-                .extend(p.resultats.into_iter().filter(|r| !deja.contains(&r.id)));
+            for r in p.resultats {
+                match e.resultats.iter_mut().find(|x| x.id == r.id) {
+                    Some(x) if r.reflexion > x.reflexion => *x = r,
+                    Some(_) => {}
+                    None => e.resultats.push(r),
+                }
+            }
         }
         Ok(e)
     }
@@ -313,10 +341,13 @@ pub fn passer(
             reussi: None,
             raison: String::new(),
             triche: false,
+            debut: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
             coupee: false,
             jetons: 0,
             duree: 0.0,
             lecture: 0.0,
+            pause: 0.0,
+            reflexion: modele.conditions().reflexion,
             reponse: String::new(),
         };
         match modele.repondre(e) {
@@ -325,6 +356,7 @@ pub fn passer(
                 r.jetons = rep.jetons;
                 r.duree = rep.duree;
                 r.lecture = rep.lecture;
+                r.pause = rep.pause;
                 if !matches!(e.correction, Correction::Neuf { .. }) {
                     match juge.juger(e, &rep.texte)? {
                         Avis::Juste => r.reussi = Some(true),

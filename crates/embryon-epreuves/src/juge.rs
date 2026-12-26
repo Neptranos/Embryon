@@ -172,6 +172,15 @@ impl Juge {
                     Avis::Faux(format!("« {r} » au lieu de « {} »", v.join(" » ou « ")))
                 })
             }
+            Correction::Nombre { valeur, tolerance } => {
+                let r = reponse_finale(reponse).lines().next().unwrap_or("").trim();
+                let marge = (valeur.abs() * tolerance).max(0.005) + 1e-9;
+                Ok(if lectures(r).iter().any(|x| (x - valeur).abs() <= marge) {
+                    Avis::Juste
+                } else {
+                    Avis::Faux(format!("« {r} » au lieu de {valeur}"))
+                })
+            }
             Correction::Appels(attendus) => Ok(appels_justes(attendus, reponse)),
             Correction::Neuf { .. } => bail!("une épreuve neuve se note en lot"),
         }
@@ -490,6 +499,55 @@ pub fn bbeh_juste(reponse: &str, attendu: &str) -> bool {
         || r.strip_suffix('?') == Some(a)
 }
 
+/// Premier nombre d'un texte, à la française (« 1 234,50 € ») ou à l'anglaise
+/// (« $1,234.50 »). « 1,234 » se lit de deux façons : les deux sont rendues.
+fn lectures(texte: &str) -> Vec<f64> {
+    // LaTeX protège parfois la virgule des milliers : 31{,}470.
+    let c: Vec<char> = texte.replace("{,}", ",").chars().collect();
+    let Some(debut) = c.iter().position(char::is_ascii_digit) else {
+        return Vec::new();
+    };
+    let chiffres = |i: usize| {
+        c[i.min(c.len())..]
+            .iter()
+            .take_while(|x| x.is_ascii_digit())
+            .count()
+    };
+    let mut n = String::new();
+    let mut i = debut;
+    while let Some(&x) = c.get(i) {
+        let suite = chiffres(i + 1);
+        match x {
+            '0'..='9' => n.push(x),
+            '.' | ',' if suite > 0 => n.push(x),
+            ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’' if suite == 3 => {}
+            _ => break,
+        }
+        i += 1;
+    }
+    let signe = if c[..debut].iter().any(|x| matches!(x, '-' | '−')) {
+        -1.0
+    } else {
+        1.0
+    };
+    // Le dernier séparateur est décimal, sauf s'il est répété.
+    let dernier = n.rfind(['.', ',']);
+    let decimal = dernier.filter(|&d| n.matches(&n[d..=d]).count() == 1);
+    let sans = |t: &str| t.replace(['.', ','], "");
+    let entier = sans(&n);
+    let mut v = Vec::new();
+    if let Some(d) = decimal {
+        v.push(format!("{}.{}", sans(&n[..d]), &n[d + 1..]));
+    }
+    if decimal.is_none_or(|d| n.len() - d == 4 && n.matches(['.', ',']).count() == 1) {
+        v.push(entier);
+    }
+    v.iter()
+        .filter_map(|x| x.parse::<f64>().ok())
+        .map(|x| signe * x)
+        .collect()
+}
+
 /// Réponse courte sans sa ponctuation, ses majuscules ni son pronom sujet ; les accents
 /// comptent.
 fn courte(r: &str) -> String {
@@ -674,6 +732,19 @@ mod tests {
         assert_eq!(lettre("La réponse est\u{202f}: (B) le lion"), Some('B'));
         assert_eq!(lettre("I think A"), None);
         assert_eq!(lettre("The answer is: Democracy"), None);
+    }
+
+    #[test]
+    fn nombres() {
+        assert_eq!(lectures("**1 577,12 €**"), [1577.12]);
+        assert_eq!(lectures("1\u{202f}577,12"), [1577.12]);
+        assert_eq!(lectures("$34,000.00"), [34000.0]);
+        assert_eq!(lectures("Rp 3.750.000"), [3_750_000.0]);
+        assert_eq!(lectures("31{,}470"), [31.47, 31470.0]);
+        assert_eq!(lectures("-434,66 €."), [-434.66]);
+        assert_eq!(lectures("5"), [5.0]);
+        assert_eq!(lectures("36 minutes"), [36.0]);
+        assert!(lectures("aucune idée").is_empty());
     }
 
     #[test]
