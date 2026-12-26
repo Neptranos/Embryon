@@ -1,5 +1,7 @@
-//! Synthèse vocale hors ligne : Supertonic 3 (Supertone, MIT) via sherpa-onnx,
-//! sur le processeur. Voix féminine douce par défaut (F5), en français.
+//! Synthèse vocale hors ligne, sur le processeur, en français :
+//! - Pocket TTS de Kyutai (voix française « Estelle »), choisie par Jérémie le 2026-12-25 ;
+//! - Supertonic 3 (Supertone, MIT) via sherpa-onnx, l'ancienne voix (F5), gardée en secours
+//!   si Pocket TTS manque ou ne se charge pas.
 
 use std::collections::HashMap;
 
@@ -39,16 +41,54 @@ impl Speech {
     }
 }
 
+enum Engine {
+    Pocket(Box<embryon_pocket::Pocket>),
+    Supertonic(OfflineTts),
+}
+
 /// Synthétiseur (texte → parole).
 pub struct Synthesizer {
-    tts: OfflineTts,
+    engine: Engine,
     voice: i32,
     speed: f32,
     steps: i32,
 }
 
 impl Synthesizer {
+    /// Charge le moteur choisi (`moteur` de la section `[voix]`) ; si Pocket TTS ne se charge
+    /// pas, l'ancienne voix Supertonic prend le relais.
     pub fn load(cfg: &VoiceConfig) -> Result<Self> {
+        if cfg.moteur != "supertonic" {
+            match Self::load_pocket(cfg) {
+                Ok(s) => return Ok(s),
+                Err(e) => {
+                    tracing::warn!("Pocket TTS indisponible, voix Supertonic à la place : {e:#}")
+                }
+            }
+        }
+        Self::load_supertonic(cfg)
+    }
+
+    fn load_pocket(cfg: &VoiceConfig) -> Result<Self> {
+        let p = cfg.paths();
+        let files = embryon_pocket::PocketFiles {
+            language: "french".into(),
+            model: p.pocket("model.safetensors"),
+            tokenizer: p.pocket("tokenizer.json"),
+            voice: p.pocket("estelle.safetensors"),
+        };
+        // Quatre fils : au-delà, Kyutai mesure plus de coût de répartition que de gain.
+        let threads = cfg.threads.clamp(1, 4) as usize;
+        let pocket = embryon_pocket::Pocket::load(&files, cfg.pocket_int8, threads, None)?;
+        Ok(Self {
+            engine: Engine::Pocket(Box::new(pocket)),
+            voice: 0,
+            speed: 1.0,
+            steps: 1,
+        })
+    }
+
+    fn load_supertonic(cfg: &VoiceConfig) -> Result<Self> {
         let p = cfg.paths();
         let c = OfflineTtsConfig {
             model: OfflineTtsModelConfig {
@@ -69,7 +109,7 @@ impl Synthesizer {
         let tts = OfflineTts::create(&c)
             .ok_or_else(|| anyhow!("chargement de la synthèse vocale impossible"))?;
         Ok(Self {
-            tts,
+            engine: Engine::Supertonic(tts),
             voice: cfg.voice,
             speed: cfg.speed,
             steps: cfg.tts_steps,
@@ -80,12 +120,33 @@ impl Synthesizer {
         self.voice = voice;
     }
 
+    /// Nombre de voix du moteur (Pocket TTS : une seule, Estelle).
     pub fn num_voices(&self) -> i32 {
-        self.tts.num_speakers()
+        match &self.engine {
+            Engine::Pocket(_) => 1,
+            Engine::Supertonic(t) => t.num_speakers(),
+        }
+    }
+
+    /// Nom du moteur chargé, pour les journaux et l'auto-test.
+    pub fn engine_name(&self) -> &'static str {
+        match &self.engine {
+            Engine::Pocket(_) => "Pocket TTS (Estelle)",
+            Engine::Supertonic(_) => "Supertonic 3",
+        }
     }
 
     /// Synthétise une phrase (ou un court paragraphe) en français.
     pub fn speak(&self, text: &str) -> Result<Speech> {
+        let tts = match &self.engine {
+            Engine::Pocket(p) => {
+                return Ok(Speech {
+                    samples: p.speak(text)?,
+                    sample_rate: p.sample_rate(),
+                })
+            }
+            Engine::Supertonic(t) => t,
+        };
         let mut extra = HashMap::new();
         extra.insert("lang".to_string(), serde_json::json!("fr"));
         let g = GenerationConfig {
@@ -95,13 +156,39 @@ impl Synthesizer {
             extra: Some(extra),
             ..Default::default()
         };
-        let a = self
-            .tts
+        let a = tts
             .generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>)
             .ok_or_else(|| anyhow!("synthèse impossible"))?;
         Ok(Speech {
             samples: a.samples().to_vec(),
             sample_rate: a.sample_rate() as u32,
         })
+    }
+}
+
+impl Synthesizer {
+    /// Synthétise au fil du calcul : `on_chunk` reçoit chaque bloc de son dès qu'il est prêt
+    /// (Pocket TTS : premier bloc en ~0,1 s). Le moteur Supertonic rend tout d'un bloc.
+    /// Mettre `stop` à vrai arrête la synthèse au bloc suivant. Renvoie la fréquence du son.
+    pub fn speak_stream(
+        &self,
+        text: &str,
+        stop: &std::sync::atomic::AtomicBool,
+        on_chunk: &mut (dyn FnMut(&[f32]) + Send),
+    ) -> Result<u32> {
+        match &self.engine {
+            Engine::Pocket(p) => {
+                p.speak_stream(text, stop, &mut |c: &[f32]| {
+                    on_chunk(c);
+                    Ok(())
+                })?;
+                Ok(p.sample_rate())
+            }
+            Engine::Supertonic(_) => {
+                let s = self.speak(text)?;
+                on_chunk(&s.samples);
+                Ok(s.sample_rate)
+            }
+        }
     }
 }
