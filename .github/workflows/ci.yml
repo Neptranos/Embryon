@@ -169,7 +169,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw $sortie }
             $exes = [regex]::Matches($sortie, 'TROUVE=(.+)') | ForEach-Object { $_.Groups[1].Value.Trim() } | Select-Object -Unique
             if (-not $exes) { Write-Host 'Python introuvable, comme sur le PC.'; exit 0 }
-            foreach ($e in $exes) { Write-Host "Retiré : $e"; Rename-Item -Force $e "$(Split-Path -Leaf $e).retire" }
+            foreach ($e in $exes) {
+              Write-Host "Retiré : $e"
+              Rename-Item -Force $e "$(Split-Path -Leaf $e).retire"
+              Add-Content "$p\retires.txt" $e
+            }
           }
           throw 'Python est encore visible.'
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
@@ -177,6 +181,12 @@ jobs:
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           ./scripts/windows/installer.ps1 -Etapes embryon
+      - name: Remettre Python (des tests d'apprentissage s'en servent)
+        shell: pwsh
+        run: |
+          $l = "$env:RUNNER_TEMP\sans-python\retires.txt"
+          if (Test-Path $l) { Get-Content $l | ForEach-Object { Rename-Item "$_.retire" (Split-Path -Leaf $_) } }
+          python --version
       - name: Tests (build Vulkan ; mémoire chiffrée SQLCipher + sqlite-vec compilée avec MSVC)
         shell: pwsh
         run: |
@@ -187,7 +197,7 @@ jobs:
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
           # DLL de sherpa-onnx (voix) copiées dans target\release, pas dans deps\ où sont les tests.
           $env:Path = "$PWD\target\release;$env:Path"
-          cargo test --workspace --release
+          cargo test --workspace --release --no-fail-fast
       - name: embryon info (doit voir un périphérique Vulkan)
         shell: pwsh
         run: |
