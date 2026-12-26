@@ -204,7 +204,10 @@ fn stop_arrete_la_reponse_et_la_suivante_repart() {
 fn coeur_illisible_le_petit_modele_repond() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let d = dossier("secours");
-    let e = Essai::ouvrir(config(&d, "absent.gguf"), true);
+    let mut cfg = config(&d, "absent.gguf");
+    // `bref.gguf` tire parfois la fin de réponse en premier : sa réponse serait vide.
+    cfg.reflex.file = "bavard.gguf".into();
+    let e = Essai::ouvrir(cfg, true);
     e.envoyer(7, "Tu es la ?");
     assert!(!e.reponse(7).0.is_empty());
     e.fermer();
