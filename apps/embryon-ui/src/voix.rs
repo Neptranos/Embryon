@@ -195,6 +195,17 @@ impl Voix {
                 self.actualiser();
                 return false;
             }
+            Event::Intervention { texte, voix: true } => {
+                let e = self.etat.lock().unwrap();
+                // Sa demande est déjà partie : la vraie réponse arrive.
+                if e.dire || !e.a_dire.is_empty() {
+                    return true;
+                }
+                if let Some(s) = e.session.clone() {
+                    drop(e);
+                    s.interject(texte);
+                }
+            }
             Event::Debut { id } => {
                 let mut e = self.etat.lock().unwrap();
                 e.dire = e.a_dire.remove(id);
@@ -329,6 +340,18 @@ impl Voix {
             VoiceEvent::Asleep => EvVoix::EnVeille,
             VoiceEvent::Prosody(p) => {
                 self.humeur.ton_entendu(p);
+                return;
+            }
+            VoiceEvent::Unfinished(texte) => {
+                let ferme = self
+                    .app
+                    .try_state::<Arc<crate::verrou::Verrou>>()
+                    .is_some_and(|v| v.est_ferme());
+                if !ferme && embryon_runtime::contexte::assez_dit(&texte) {
+                    if let Some(a) = self.agent() {
+                        a.send(Request::Brouillon { texte, voix: true });
+                    }
+                }
                 return;
             }
             VoiceEvent::Request(texte) => {

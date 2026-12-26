@@ -573,6 +573,8 @@ fn main() {
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
             let humeur = Arc::new(humeur::Humeur::new());
+            let mut cfg_voix = cfg_voix;
+            cfg_voix.en_cours = cfg.fenetre.interventions;
             let voix = Voix::new(
                 cfg_voix,
                 handle.clone(),

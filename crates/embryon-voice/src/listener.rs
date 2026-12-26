@@ -30,6 +30,8 @@ pub enum Heard {
     Reprendre,
     /// L'utilisateur parle pendant qu'Embryon parle : il faut se taire.
     BargeIn { score: Option<f32> },
+    /// Longue phrase pas encore finie : tout ce qui en a été dit.
+    EnCours { text: String },
     /// Extrait complet transcrit.
     Speech {
         text: String,
@@ -55,6 +57,16 @@ struct EnSuspens {
     echeance: usize,
 }
 
+/// Embryon intervient pendant qu'il parle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Intervention {
+    Non,
+    /// Sa voix se prépare ; position où l'on cesse de l'attendre.
+    Annoncee(usize),
+    /// Elle parle depuis cette position.
+    Dite(usize),
+}
+
 /// Écoute en continu.
 pub struct Listener {
     vad: VoiceActivityDetector,
@@ -66,6 +78,12 @@ pub struct Listener {
     /// La parole en cours a commencé pendant qu'elle parlait.
     debut_en_lecture: bool,
     en_suspens: Option<EnSuspens>,
+    /// Transcrire une longue phrase avant sa fin.
+    suivre: bool,
+    /// Son de la phrase en cours, et ce qui en est arrivé depuis la dernière transcription.
+    phrase: Vec<f32>,
+    depuis: usize,
+    intervention: Intervention,
     stt: Transcriber,
     encoder: VoiceEncoder,
     print: Option<VoicePrint>,
@@ -97,7 +115,17 @@ pub fn voiced_frames(samples: &[f32], gate_db: f32) -> Vec<f32> {
         .copied()
         .collect()
 }
-const HISTORY_S: usize = 4;
+/// De quoi retrouver le début du plus long extrait.
+const HISTORY_S: usize = 24;
+/// Le détecteur coupe souvent la première syllabe : ce qui la précède est repris (s).
+const AVANT_S: f32 = 0.3;
+/// Une phrase plus courte n'est pas transcrite avant sa fin (s).
+const PHRASE_LONGUE_S: usize = 4;
+/// Puis elle l'est de nouveau à ce rythme (s).
+const RELIRE_S: usize = 3;
+/// Il parle encore quand elle intervient : le temps qu'il l'entende avant qu'elle ne lui
+/// laisse la parole (s).
+const POLITESSE_S: f32 = 1.5;
 /// Durée maximale d'un extrait ; une phrase plus longue est transcrite en plusieurs fois (s).
 const MAX_S: f32 = 20.0;
 
@@ -132,6 +160,10 @@ impl Listener {
             coupee: false,
             debut_en_lecture: false,
             en_suspens: None,
+            suivre: cfg.en_cours,
+            phrase: Vec::new(),
+            depuis: 0,
+            intervention: Intervention::Non,
             stt: Transcriber::load(cfg)?,
             encoder: VoiceEncoder::load(cfg)?,
             print,
@@ -210,13 +242,24 @@ impl Listener {
             self.debut_en_lecture = joue;
             self.coupee = false;
         }
+        if self.suivre {
+            self.suivre_phrase(samples, det, joue, &mut out);
+        }
         self.in_speech = det;
+        self.suivre_intervention(joue);
 
         self.rapide.accept_waveform(samples);
         while self.rapide.front().is_some() {
             self.rapide.pop();
         }
-        match self.avancer_coupure(samples.len(), joue) {
+        let polie = matches!(self.intervention, Intervention::Dite(d)
+            if self.pos < self.fin_politesse(d));
+        let geste = if polie {
+            Geste::Rien
+        } else {
+            self.avancer_coupure(samples.len(), joue)
+        };
+        match geste {
             Geste::Rien => {}
             Geste::Suspendre => out.push(Heard::Suspendre),
             // Un mot si bref que le détecteur ne l'a pas gardé : c'était peut-être « stop ».
@@ -232,14 +275,14 @@ impl Listener {
             }
         }
 
-        if let Some(score) = self.check_barge_in(samples.len(), joue) {
+        if let Some(score) = self.check_barge_in(samples.len(), joue && !polie) {
             self.coupee = true;
             self.coupure.repartir();
             out.push(Heard::BargeIn { score: Some(score) });
         }
 
         while let Some(seg) = self.vad.front() {
-            let samples = seg.samples().to_vec();
+            let samples = self.avec_debut(seg.start(), seg.samples());
             self.vad.pop();
             self.segment(&samples, joue, &mut out);
         }
@@ -255,6 +298,69 @@ impl Listener {
         out
     }
 
+    /// Embryon va intervenir : lui laisser le temps d'être entendue, et garder ce qu'il
+    /// disait jusqu'à ce qu'elle ait fini.
+    pub fn intervenir(&mut self) {
+        self.intervention = Intervention::Annoncee(self.pos + 5 * SAMPLE_RATE as usize);
+        // Ce qu'il est en train de dire est bien de lui, même s'il l'a commencé en la coupant.
+        self.debut_en_lecture = false;
+        self.coupee = false;
+    }
+
+    fn fin_politesse(&self, debut: usize) -> usize {
+        debut + (POLITESSE_S * SAMPLE_RATE as f32) as usize
+    }
+
+    fn suivre_intervention(&mut self, joue: bool) {
+        self.intervention = match self.intervention {
+            Intervention::Annoncee(_) if joue => Intervention::Dite(self.pos),
+            Intervention::Dite(_) if joue && !self.coupee => return,
+            Intervention::Annoncee(limite) if self.pos < limite => return,
+            Intervention::Non => return,
+            // Elle a fini, ou il a repris la parole : à lui de continuer, ou d'en rester là.
+            Intervention::Annoncee(_) | Intervention::Dite(_) => {
+                if let Some(e) = &mut self.en_suspens {
+                    e.echeance = self.pos + 5 * SAMPLE_RATE as usize / 2;
+                }
+                Intervention::Non
+            }
+        };
+    }
+
+    /// Transcrit de temps en temps une phrase qui dure, sans attendre sa fin.
+    fn suivre_phrase(&mut self, samples: &[f32], det: bool, joue: bool, out: &mut Vec<Heard>) {
+        if !det {
+            self.phrase.clear();
+            self.depuis = 0;
+            return;
+        }
+        if self.in_speech {
+            self.phrase.extend_from_slice(samples);
+        } else {
+            // Le détecteur réagit un peu après le premier mot.
+            let debut = self.history.len().saturating_sub(SAMPLE_RATE as usize / 2);
+            self.phrase = self.history.iter().skip(debut).copied().collect();
+        }
+        self.depuis += samples.len();
+        if joue
+            || self.intervention != Intervention::Non
+            || self.phrase.len() < PHRASE_LONGUE_S * SAMPLE_RATE as usize
+            || self.depuis < RELIRE_S * SAMPLE_RATE as usize
+        {
+            return;
+        }
+        self.depuis = 0;
+        if self.identify(&self.phrase).0 == Speaker::Stranger {
+            return;
+        }
+        let t = self.stt.transcribe(&self.phrase);
+        let text = match &self.en_suspens {
+            Some(e) => tour::joindre(&e.texte, &t),
+            None => t,
+        };
+        out.push(Heard::EnCours { text });
+    }
+
     fn rendre_suspens(&mut self) -> Option<Heard> {
         let e = self.en_suspens.take()?;
         Some(Heard::Speech {
@@ -267,8 +373,24 @@ impl Listener {
         })
     }
 
+    /// L'extrait, précédé de l'instant d'avant.
+    fn avec_debut(&self, debut: i64, extrait: &[f32]) -> Vec<f32> {
+        let premier = self.pos - self.history.len();
+        let debut = usize::try_from(debut).unwrap_or(0);
+        let avant = debut
+            .saturating_sub((AVANT_S * SAMPLE_RATE as f32) as usize)
+            .max(premier);
+        let mut v = Vec::with_capacity(extrait.len() + debut.saturating_sub(avant));
+        if debut + extrait.len() <= self.pos && avant < debut {
+            v.extend(self.history.range(avant - premier..debut - premier));
+        }
+        v.extend_from_slice(extrait);
+        v
+    }
+
     /// Un extrait de parole est complet : le transcrire, et décider si la phrase est finie.
     fn segment(&mut self, samples: &[f32], joue: bool, out: &mut Vec<Heard>) {
+        self.phrase.clear();
         let (speaker, score) = self.identify(samples);
         let secondes = samples.len() as f32 / SAMPLE_RATE as f32;
         let suspendue = joue && self.coupure.est_suspendue();
@@ -309,6 +431,10 @@ impl Listener {
             });
             return;
         }
+        // Son écho pendant qu'elle intervient : la phrase de Jérémie attend toujours.
+        if pendant_lecture && self.intervention != Intervention::Non {
+            return;
+        }
         let mut e = match self.en_suspens.take() {
             Some(mut e) if !pendant_lecture => {
                 e.texte = tour::joindre(&e.texte, &text);
@@ -336,6 +462,12 @@ impl Listener {
         };
         if pendant_lecture {
             attente = 0.0;
+        }
+        if self.intervention != Intervention::Non {
+            // Elle lui répond déjà : cette phrase attend qu'elle ait fini.
+            e.echeance = usize::MAX;
+            self.en_suspens = Some(e);
+            return;
         }
         e.echeance = self.pos + (attente * SAMPLE_RATE as f32) as usize;
         self.en_suspens = Some(e);
@@ -400,7 +532,11 @@ impl Listener {
             return None;
         }
         self.since_check = 0;
-        let take = self.history.len().min(SAMPLE_RATE as usize * 3 / 2);
+        let mut take = self.history.len().min(SAMPLE_RATE as usize * 3 / 2);
+        if let Intervention::Dite(d) = self.intervention {
+            // Il parlait quand elle est intervenue : seul compte ce qu'il dit après coup.
+            take = take.min(self.pos - self.fin_politesse(d));
+        }
         let recent: Vec<f32> = self
             .history
             .iter()
@@ -431,7 +567,7 @@ impl Listener {
         self.vad.flush();
         let mut out = Vec::new();
         while let Some(seg) = self.vad.front() {
-            let samples = seg.samples().to_vec();
+            let samples = self.avec_debut(seg.start(), seg.samples());
             self.vad.pop();
             self.segment(&samples, false, &mut out);
         }

@@ -248,13 +248,25 @@ impl Default for PerceptionConfig {
 }
 
 /// Fenêtre de discussion.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FenetreConfig {
     /// Verrouiller après ce nombre de minutes sans Jérémie (0 : jamais).
     pub verrou_min: u64,
     /// Fermer la fenêtre la range près de l'horloge au lieu de quitter.
     pub rester_active: bool,
+    /// Embryon peut intervenir avant la fin d'un message, si cela rend service.
+    pub interventions: bool,
+}
+
+impl Default for FenetreConfig {
+    fn default() -> Self {
+        Self {
+            verrou_min: 0,
+            rester_active: false,
+            interventions: true,
+        }
+    }
 }
 
 /// Avatar (phase 6) : la lumière qui flotte sur le bureau.

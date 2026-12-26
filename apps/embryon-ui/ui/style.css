@@ -208,3 +208,8 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 .image-creee img, .image-creee video { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 6px; }
 .image-creee a { font-size: 12px; }
 #btn-avatar.actif { background: #5f5530; color: #fff; box-shadow: 0 0 10px #ffe9a8; }
+
+/* Embryon intervient pendant qu'il écrit : discret, au-dessus du champ. */
+#intervention { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; margin: 0 0 8px; padding: 8px 12px; border-left: 3px solid var(--accent2); border-radius: 8px; background: #1b2033; }
+#intervention[hidden] { display: none; }
+#intervention button { padding: 2px 8px; }

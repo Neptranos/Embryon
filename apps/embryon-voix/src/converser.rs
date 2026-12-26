@@ -58,6 +58,7 @@ fn print_voice_event(e: &VoiceEvent) {
             Some(s) => println!("[voix inconnue ignorée, ressemblance {s:.2}]"),
             None => println!("[voix inconnue ignorée]"),
         },
+        VoiceEvent::Unfinished(t) => println!("[pas fini : {t}]"),
         VoiceEvent::Overheard(t) => println!("[en veille, entendu : {t}]"),
         VoiceEvent::Error(e) => eprintln!("[erreur voix : {e}]"),
         VoiceEvent::Silent(true) => println!("[le micro ne capte aucun son]"),

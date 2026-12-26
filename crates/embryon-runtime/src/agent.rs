@@ -115,6 +115,13 @@ pub enum Request {
     /// part (la conversation n'en garde rien). Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     CoupDOeil { image: Vec<u8>, consigne: String },
+    /// Ce que Jérémie a dit ou écrit jusqu'ici d'un message qu'il n'a pas fini : lu
+    /// d'avance, et Embryon peut intervenir ([`Event::Intervention`]). Vide : abandonné.
+    Brouillon {
+        texte: String,
+        #[serde(default)]
+        voix: bool,
+    },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,
 }
@@ -215,6 +222,8 @@ pub enum Event {
     Meta { key: String, value: Option<String> },
     /// Réponse à un coup d'œil de l'avatar (à ne pas transmettre à la page telle quelle).
     CoupDOeil { reponse: String },
+    /// Embryon intervient avant la fin d'un message ; `voix` : à dire, il parle encore.
+    Intervention { texte: String, voix: bool },
     /// Information à afficher.
     Info { message: String },
     /// Erreur (l'agent continue).
@@ -236,6 +245,9 @@ struct Signaux {
     recues: AtomicU64,
     /// « Stop » vaut pour toutes les demandes envoyées jusqu'à celle-ci.
     stop_jusqua: AtomicU64,
+    /// Débuts de message envoyés et reçus : seul le dernier vaut d'être lu.
+    brouillons: AtomicU64,
+    brouillons_recus: AtomicU64,
 }
 
 impl Signaux {
@@ -249,11 +261,15 @@ impl Signaux {
                 | Request::Meta { .. }
                 | Request::SetMeta { .. }
                 | Request::CoupDOeil { .. }
+                | Request::Brouillon { .. }
         )
     }
 
     /// Avant la mise en file.
     fn envoi(&self, req: &Request) {
+        if matches!(req, Request::Brouillon { .. }) {
+            self.brouillons.fetch_add(1, Ordering::SeqCst);
+        }
         if Self::prioritaire(req) {
             self.envoyees.fetch_add(1, Ordering::SeqCst);
             self.arret.store(true, Ordering::SeqCst);
@@ -265,8 +281,13 @@ impl Signaux {
         }
     }
 
-    /// À la réception. Rend vrai si cette demande a déjà été annulée par un « Stop ».
+    /// À la réception. Rend vrai si cette demande a déjà été annulée par un « Stop », ou
+    /// remplacée par un début de message plus complet.
     fn recue(&self, req: &Request) -> bool {
+        if matches!(req, Request::Brouillon { .. }) {
+            let n = self.brouillons_recus.fetch_add(1, Ordering::SeqCst) + 1;
+            return n < self.brouillons.load(Ordering::SeqCst);
+        }
         if !Self::prioritaire(req) {
             return false;
         }
@@ -371,7 +392,10 @@ fn unlock_loop(
                     Memory::open(&v).map(|m| (m, None))
                 }),
             Request::Quit => return None,
-            Request::Journal { .. } | Request::CoupDOeil { .. } | Request::Stop => continue,
+            Request::Journal { .. }
+            | Request::CoupDOeil { .. }
+            | Request::Brouillon { .. }
+            | Request::Stop => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
         match result {
@@ -824,6 +848,9 @@ fn run(
     // Documents scannés en cours de lecture, une page à la fois entre deux messages.
     let mut scans: VecDeque<LectureScan> = VecDeque::new();
     let mut premier = true;
+    // Message en cours d'écriture : son en-tête, déjà lu d'avance, et ce qu'elle en a dit.
+    let mut entete: Option<(String, Instant)> = None;
+    let mut intervenue: Option<String> = None;
     let mut derniere_activite = Instant::now();
     // Dernier échange (question, réponse), en attente de ce que Jérémie dira ensuite.
     let mut dernier_echange: Option<(String, String)> = None;
@@ -1199,11 +1226,22 @@ fn run(
                                 3,
                                 cfg.memory.max_distance,
                             )?;
+                            let intervention = intervenue.take();
                             let mut prompt = format!(
-                                "(Pour toi, pas écrit par Jérémie : nous sommes le {}.)\n\n{}",
-                                chrono::Local::now().format("%d/%m/%Y, il est %H:%M"),
+                                "{}\n\n{}",
+                                entete
+                                    .take()
+                                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
+                                    .map_or_else(note_date, |(e, _)| e),
                                 souvenirs::with_context(&text, &found, &extracts)
                             );
+                            if let Some(i) = &intervention {
+                                prompt.push_str(&format!(
+                                    "\n\n(Pour toi : avant la fin de ce message, tu es \
+                                     intervenue en disant « {i} ». Tiens-en compte, sans te \
+                                     répéter.)"
+                                ));
+                            }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
                                 prompt.push_str("\n\n");
@@ -1332,6 +1370,12 @@ fn run(
                                 format!("{answer}\n[réponse arrêtée par Jérémie]")
                             } else {
                                 answer.clone()
+                            };
+                            let garde = match intervention {
+                                Some(i) => {
+                                    format!("*Avant la fin de ton message : {i}*\n\n{garde}")
+                                }
+                                None => garde,
                             };
                             memory.add_message(conversation, "assistant", &garde)?;
                             memory.set_meta(CLE_EN_COURS, "")?;
@@ -1535,6 +1579,47 @@ fn run(
                             memory.add_avis(&question, &reponse, bon, c)?;
                         }
                         Request::Evoluer => {}
+                        Request::Brouillon { texte, voix } => {
+                            if texte.trim().is_empty() {
+                                // Abandonné : le prochain message sera un autre.
+                                intervenue = None;
+                                return Ok(());
+                            }
+                            // Une fois par message suffit ; un début plus complet suit déjà
+                            // (`annulee`) ; une réponse déléguée manque encore au contexte.
+                            if !cfg.fenetre.interventions
+                                || annulee
+                                || intervenue.is_some()
+                                || !deleguees.is_empty()
+                                || !contexte::assez_dit(&texte)
+                                || !signaux.debut_fond()
+                            {
+                                return Ok(());
+                            }
+                            derniere_activite = Instant::now();
+                            if entete
+                                .as_ref()
+                                .is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(120))
+                            {
+                                entete = Some((note_date(), Instant::now()));
+                            }
+                            let debut = &entete.as_ref().expect("posé juste avant").0;
+                            let t0 = Instant::now();
+                            let avis = session.sonder(
+                                &format!("{debut}\n\n{}", texte.trim()),
+                                CONSIGNE_INTERVENIR,
+                                80,
+                                &signaux.arret,
+                            )?;
+                            tracing::debug!(
+                                "début de message lu en {} ms",
+                                t0.elapsed().as_millis()
+                            );
+                            if let Some(i) = avis.as_deref().and_then(contexte::intervention) {
+                                intervenue = Some(i.clone());
+                                emit(Event::Intervention { texte: i, voix });
+                            }
+                        }
                         Request::CoupDOeil { image, consigne } => {
                             // Un regard de l'avatar ne fait jamais attendre Jérémie.
                             if !signaux.debut_fond() {
@@ -1742,6 +1827,21 @@ fn run(
             message: "Je reprends ma place sur la carte graphique…".into(),
         });
     }
+}
+
+/// Ce qu'Embryon se demande devant un message inachevé.
+const CONSIGNE_INTERVENIR: &str = "(Pour toi, pas écrit par Jérémie : il n'a pas fini, voilà \
+seulement le début de son message. L'interrompre doit lui rendre service tout de suite : il part \
+sur un malentendu ou une erreur importante, ou tu as déjà la réponse exacte à ce qu'il cherche. \
+Si tu hésites, si c'est un détail ou s'il manque la suite pour comprendre, laisse-le finir. \
+Réponds seulement RIEN pour le laisser finir, sinon la seule phrase, courte, à lui dire \
+maintenant.)";
+
+fn note_date() -> String {
+    format!(
+        "(Pour toi, pas écrit par Jérémie : nous sommes le {}.)",
+        chrono::Local::now().format("%d/%m/%Y, il est %H:%M")
+    )
 }
 
 /// Message auquel Embryon est en train de répondre : (conversation, texte).

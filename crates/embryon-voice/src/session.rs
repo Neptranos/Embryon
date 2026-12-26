@@ -43,6 +43,8 @@ pub enum VoiceEvent {
     Asleep,
     /// Ton de la voix de la demande qui suit (émis juste avant `Request`).
     Prosody(crate::prosodie::Prosodie),
+    /// Longue demande qu'il n'a pas finie : tout ce qu'il en a dit.
+    Unfinished(String),
     /// Demande de l'utilisateur, à envoyer à l'agent.
     Request(String),
     /// L'utilisateur a coupé la parole : abandonner la réponse en cours.
@@ -85,6 +87,7 @@ enum EcouteCmd {
     Endormir,
     Enroler,
     AnnulerEnrolement,
+    Intervenir,
 }
 
 /// Session vocale active. S'arrête à sa destruction.
@@ -223,6 +226,7 @@ impl VoiceSession {
                                     demander(&e, false);
                                     enrolement = Some(e);
                                 }
+                                EcouteCmd::Intervenir => listener.intervenir(),
                                 EcouteCmd::AnnulerEnrolement => {
                                     if enrolement.take().is_some() {
                                         listener.set_voiceprint(ancienne.take());
@@ -261,6 +265,13 @@ impl VoiceSession {
                         for h in listener.feed(&samples, joue) {
                             match h {
                                 Heard::SpeechStart => {}
+                                Heard::EnCours { text } => {
+                                    // Endormie, elle n'écoute que la phrase de réveil.
+                                    if dialogue.is_awake() && enrolement.is_none() {
+                                        dialogue.touch(now);
+                                        emit(VoiceEvent::Unfinished(text));
+                                    }
+                                }
                                 Heard::Suspendre => player_handle.suspendre(true),
                                 Heard::Reprendre => player_handle.suspendre(false),
                                 Heard::BargeIn { .. } => {
@@ -411,6 +422,13 @@ impl VoiceSession {
         self.begin_answer();
         self.say(text);
         self.end_answer();
+    }
+
+    /// Dit une phrase alors qu'il parle encore : elle lui laisse la parole s'il continue, et
+    /// ce qu'il disait arrive ensuite.
+    pub fn interject(&self, text: &str) {
+        let _ = self.ecoute_tx.send(EcouteCmd::Intervenir);
+        self.speak(text);
     }
 
     /// Se tait immédiatement.

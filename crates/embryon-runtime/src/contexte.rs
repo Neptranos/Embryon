@@ -366,6 +366,35 @@ pub fn groupes_de_depart(n_ctx: usize) -> BTreeSet<&'static str> {
     }
 }
 
+/// Jérémie en a-t-il dit assez pour qu'Embryon puisse intervenir ? Une quinzaine de mots, ou
+/// trois phrases.
+pub fn assez_dit(debut: &str) -> bool {
+    let mots = debut
+        .split_whitespace()
+        .filter(|m| m.contains(char::is_alphanumeric))
+        .count();
+    let phrases = debut
+        .split_inclusive(['.', '!', '?', '…'])
+        .filter(|p| p.ends_with(['.', '!', '?', '…']) && p.split_whitespace().count() >= 2)
+        .count();
+    mots >= 15 || phrases >= 3
+}
+
+/// Ce qu'Embryon veut dire tout de suite, d'après son avis (`RIEN` : le laisser finir).
+pub fn intervention(avis: &str) -> Option<String> {
+    let phrase = avis
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .trim_matches(['"', '«', '»', ' ', '\u{a0}', '*']);
+    let rien = phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|m| m == "RIEN" || m == "Rien");
+    // Trop long pour une interruption : c'est une réponse, elle attendra la fin.
+    (!rien && phrase.chars().count() <= 260 && phrase.split_whitespace().count() >= 2)
+        .then(|| phrase.to_owned())
+}
+
 /// Le message mérite-t-il qu'Embryon réfléchisse avant de répondre ? Les échanges
 /// courts et simples ont une réponse immédiate.
 pub fn merite_reflexion(message: &str) -> bool {
@@ -558,6 +587,24 @@ mod tests {
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn quand_intervenir() {
+        assert!(!assez_dit("Bonjour. Ça va ?"));
+        assert!(assez_dit("J'ai fini. Il pleut fort. Je rentre à pied."));
+        assert!(assez_dit(
+            "je voudrais installer la carte dans le second port parce que le premier est pris par"
+        ));
+        assert_eq!(intervention("RIEN"), None);
+        assert_eq!(intervention("RIEN."), None);
+        assert_eq!(intervention("Rien, il n'a pas fini."), None);
+        assert_eq!(intervention(""), None);
+        assert_eq!(
+            intervention("« Attends, ce port est quatre fois plus lent. »").as_deref(),
+            Some("Attends, ce port est quatre fois plus lent.")
+        );
+        assert_eq!(intervention(&"mot ".repeat(100)), None);
     }
 
     #[test]

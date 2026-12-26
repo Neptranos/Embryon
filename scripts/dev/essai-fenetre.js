@@ -30,6 +30,14 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.evaluate(a=>{ev(a);ev({type:'debut',id:2**40+1});ev({type:'echec',id:2**40+1,message:'oups'})},an(2,'R2 partiel',true));
  const t=await p.locator('#fil .bulle').allInnerTexts();console.log(t);
  ok(await p.isHidden('#btn-stop')&&await p.locator('.curseur').count()===0,'tout est rendu');
+ // --- Embryon intervient pendant qu'il écrit
+ const lus=()=>p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='brouillon').map(s=>s[1].request.texte));
+ await p.locator('#message').pressSequentially('un deux trois');await p.waitForTimeout(1100);ok((await lus()).length===0,'message court : pas lu');
+ const debut='un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize';
+ await p.fill('#message',debut);await p.waitForTimeout(1100);ok((await lus()).join()===debut,'long message lu avant l\'envoi');
+ await p.evaluate(()=>ev({type:'intervention',texte:'Attends, c\'est l\'inverse.',voix:false}));await photo('intervention');
+ ok(await p.isVisible('#intervention')&&await p.inputValue('#message')===debut,'elle intervient sans toucher au texte');
+ await p.fill('#message','');ok(await p.isHidden('#intervention')&&(await lus()).at(-1)==='','message abandonné');
  ok((await p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='send').map(s=>s[1].request.id))).join()==='1,2','numéros');
  ok(await p.evaluate(async()=>{const c=document.createElement('canvas');c.getContext('2d');const s=c.captureStream(10),m=new MediaRecorder(s),d=[];m.ondataavailable=e=>d.push(e.data);m.start();const x=setInterval(()=>c.getContext('2d').fillRect(0,0,Math.random()*99,9),30);await new Promise(r=>setTimeout(r,600));m.stop();await new Promise(r=>m.onstop=r);clearInterval(x);
   const u=new Uint8Array(await new Blob(d).arrayBuffer());let z='';u.forEach(c=>z+=String.fromCharCode(c));ev({donnees:btoa(z),mime:'video/webm',titre:'t',secondes:1},'creation');await new Promise(r=>setTimeout(r,800));return document.querySelector('video').readyState>=2}),'vidéo affichée');

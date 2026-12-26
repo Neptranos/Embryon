@@ -151,6 +151,56 @@ impl Conversation {
     }
 }
 
+/// Elle prend la parole pendant qu'il parle, dès qu'elle a pu lire quinze mots.
+#[derive(Default)]
+struct Intervention {
+    lue_s: Option<f32>,
+    /// Durée dite avant de se taire, s'il a continué.
+    coupee_s: Option<f32>,
+    phrases: Vec<String>,
+}
+
+impl Intervention {
+    /// `cede` : il s'arrête une seconde après l'avoir entendue commencer.
+    fn jouer(l: &mut Listener, voix: &[f32], mot: &[f32], cede: bool) -> Self {
+        let pas = SAMPLE_RATE as usize / 50;
+        let secondes = |n: usize| n as f32 / SAMPLE_RATE as f32;
+        let mut r = Self::default();
+        // Elle commence une demi-seconde après avoir décidé.
+        let mut debut = None;
+        let mut suspendue = 0;
+        let mut muette = false;
+        for t in (0..voix.len() + 12 * SAMPLE_RATE as usize).step_by(pas) {
+            let dite = debut.map_or(0, |d| t.saturating_sub(d + suspendue));
+            let joue = dite > 0 && dite < mot.len() && r.coupee_s.is_none();
+            if joue && muette {
+                suspendue += pas;
+            }
+            let parle = !cede || dite < SAMPLE_RATE as usize;
+            let son: Vec<f32> = (t..t + pas)
+                .map(|i| voix.get(i).copied().filter(|_| parle).unwrap_or(0.0))
+                .collect();
+            for h in l.feed(&son, joue) {
+                match h {
+                    Heard::EnCours { text } => {
+                        if debut.is_none() && text.split_whitespace().count() >= 15 {
+                            r.lue_s = Some(secondes(t));
+                            l.intervenir();
+                            debut = Some(t + SAMPLE_RATE as usize / 2);
+                        }
+                    }
+                    Heard::Suspendre => muette = true,
+                    Heard::Reprendre => muette = false,
+                    Heard::BargeIn { .. } => r.coupee_s = Some(secondes(dite)),
+                    Heard::Speech { text, .. } => r.phrases.push(text),
+                    Heard::SpeechStart => {}
+                }
+            }
+        }
+        r
+    }
+}
+
 fn silence(s: f32) -> Vec<f32> {
     vec![0.0; (s * SAMPLE_RATE as f32) as usize]
 }
@@ -187,7 +237,13 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
 
     let t = Instant::now();
     let mut tts = Synthesizer::load(v)?;
-    let mut listener = Listener::load(v, None)?;
+    let mut listener = Listener::load(
+        &VoiceConfig {
+            en_cours: true,
+            ..v.clone()
+        },
+        None,
+    )?;
     println!("Modèles chargés en {:.1} s", t.elapsed().as_secs_f32());
 
     let to16 = |s: &embryon_voice::Speech| {
@@ -488,6 +544,50 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
         phrases.len() == 1 && normalize(&phrases[0]).contains("voiture"),
         &format!("une hésitation ne coupe pas la phrase : {phrases:?}"),
     );
+
+    // 7. Elle intervient avant la fin d'une longue phrase (casque) : s'il s'arrête, elle va
+    //    au bout et sa phrase n'est pas perdue ; s'il continue, elle lui laisse la parole.
+    let (mot, _) = synth(
+        v.voice,
+        "Attends, ce port est quatre fois plus lent que le premier.",
+    )?;
+    let debut =
+        "Je voudrais installer la nouvelle carte dans le second port de la machine, parce que le \
+                 premier est déjà pris par la carte son que j'utilise tous les jours";
+    let (longue, _) = synth(
+        a.utilisateur,
+        &format!(
+            "{debut}, et puis il faudrait aussi vérifier que le boîtier se referme bien, que les \
+             câbles passent derrière, et que le ventilateur du bas tourne encore."
+        ),
+    )?;
+    for (nom, cede) in [("il s'arrête", true), ("il continue", false)] {
+        let i = Intervention::jouer(&mut listener, &longue, &mot, cede);
+        rep.check(
+            i.lue_s.is_some(),
+            &format!(
+                "intervention, {nom} : phrase lue avant sa fin ({:?} s)",
+                i.lue_s
+            ),
+        );
+        rep.check(
+            i.phrases.len() == 1 && {
+                let t = normalize(&i.phrases[0]);
+                t.contains("carte") && (cede || t.contains("encore"))
+            },
+            &format!(
+                "intervention, {nom} : sa phrase arrive entière : {:?}",
+                i.phrases
+            ),
+        );
+        match i.coupee_s {
+            None => rep.check(cede, &format!("intervention, {nom} : elle va au bout")),
+            Some(t) => rep.check(
+                !cede && t >= 1.4,
+                &format!("intervention, {nom} : elle se tait après {t:.1} s"),
+            ),
+        }
+    }
 
     let summary = format!("\n{} vérification(s) en échec.\n", rep.failures);
     rep.md.push_str(&summary);

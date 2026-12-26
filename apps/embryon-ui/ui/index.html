@@ -71,6 +71,10 @@
     <main id="fil" aria-label="Discussion" aria-live="polite" aria-relevant="additions" tabindex="-1"></main>
     <footer>
       <div id="piece-jointe" hidden><img id="apercu" alt=""><button id="btn-retirer-image" class="lien">retirer</button></div>
+      <div id="intervention" role="status" hidden>
+        <span id="intervention-texte"></span>
+        <button id="intervention-fermer" type="button" class="secondaire" aria-label="Fermer">✕</button>
+      </div>
       <form id="form-message">
         <label id="btn-image" class="secondaire" title="Joindre une image ou une vidéo">🖼
           <input id="fichier-image" type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.docx,.pptx,.xlsx,.xls,.odt,.odp,.ods,.epub" hidden>

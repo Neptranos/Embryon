@@ -96,6 +96,9 @@ qualite_jpeg = 80
 camera = 0                   # numéro de la caméra
 vision_directe_s = 2         # vision en direct : image de la caméra rafraîchie toutes les N s
 
+# [fenetre]
+# interventions = false  # Embryon attend toujours la fin de mes messages
+
 [avatar]
 actif = true                 # la lumière flotte sur le bureau dès l'ouverture
 peau = "lumiere"             # apparence : dossier apps/embryon-ui/ui/avatar/peaux/<peau>/

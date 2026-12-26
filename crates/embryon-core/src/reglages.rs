@@ -100,6 +100,12 @@ const REGLAGES: &[(&str, &str, &str, Forme)] = &[
         Forme::Oui,
     ),
     (
+        "fenetre.interventions",
+        "Pouvoir intervenir avant la fin de mon message",
+        "Après quelques phrases, seulement si tu pars sur un malentendu ou si elle a déjà la réponse. Elle se tait si tu continues.",
+        Forme::Oui,
+    ),
+    (
         "avatar.actif",
         "Montrer la lumière sur le bureau à l'ouverture",
         "",

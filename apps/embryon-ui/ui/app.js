@@ -303,8 +303,40 @@ function resumeFrappe() {
   return r;
 }
 
+// ------------------------------------------------------- Embryon intervient avant la fin
+// Ce qui est écrit est lu par Embryon ici, sur ce PC, avant l'envoi ; elle peut le dire en
+// un mot au-dessus du champ. Elle ne touche jamais au texte. Réglage : fenetre.interventions.
+let brouillonLu = 0;
+let brouillonMinuteur = 0;
+const nombreDeMots = (t) => t.split(/\s+/).filter((m) => /[\p{L}\p{N}]/u.test(m)).length;
+function ranger() {
+  $("intervention").hidden = true;
+}
+$("intervention-fermer").onclick = ranger;
+function suivreBrouillon() {
+  clearTimeout(brouillonMinuteur);
+  const texte = $("message").value;
+  const mots = nombreDeMots(texte);
+  if (!mots) {
+    if (brouillonLu) invoke("agent_send", { request: { type: "brouillon", texte: "" }, frappe: null });
+    brouillonLu = 0;
+    ranger();
+    return;
+  }
+  const phrases = (texte.match(/\S+\s+\S*[.!?…](?=\s|$)/g) || []).length;
+  if (!pret || (mots < 15 && phrases < 3)) return;
+  // À une respiration, et seulement s'il y a du nouveau.
+  if (Math.abs(mots - brouillonLu) < 8 && brouillonLu) return;
+  brouillonMinuteur = setTimeout(() => {
+    brouillonLu = nombreDeMots($("message").value);
+    invoke("agent_send", { request: { type: "brouillon", texte: $("message").value }, frappe: null });
+  }, 900);
+}
+$("message").addEventListener("input", suivreBrouillon);
+
 $("form-message").addEventListener("submit", (e) => {
   e.preventDefault();
+  clearTimeout(brouillonMinuteur);
   const texte = $("message").value.trim();
   if ((!texte && !imageJointe) || !pret) return;
   const b = bulle("moi");
@@ -320,6 +352,8 @@ $("form-message").addEventListener("submit", (e) => {
     frappe: resumeFrappe(),
   });
   $("message").value = "";
+  brouillonLu = 0;
+  ranger();
   ajusterHauteur();
   retirerImage();
   attendreReponse(id);
@@ -478,6 +512,13 @@ listen("embryon", ({ payload: ev }) => {
       else $("btn-secours-ok").onclick = () => montrer("ecran-chat");
       actualiserSaisie();
       $("message").focus();
+      break;
+    case "intervention":
+      if (ev.voix) bulle("embryon", ev.texte);
+      else if ($("message").value.trim()) {
+        $("intervention-texte").textContent = ev.texte;
+        $("intervention").hidden = false;
+      }
       break;
     case "debut":
       enCours = attendues.get(ev.id) || null;

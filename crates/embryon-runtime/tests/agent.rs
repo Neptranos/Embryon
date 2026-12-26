@@ -133,6 +133,16 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
                 "encore un peu ".repeat(20)
             )
         };
+        // Il l'écrit peu à peu, ou change d'avis en route : cela ne doit rien déranger.
+        if i % 3 == 0 {
+            for fin in [texte.len() / 2, texte.len() * 3 / 4] {
+                e.agent.send(Request::Brouillon {
+                    texte: texte[..fin].into(),
+                    voix: false,
+                });
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
         e.envoyer(i, &texte);
         let (_, occupe, interrompue) = e.reponse(i);
         assert!(occupe <= 8192 && !interrompue);

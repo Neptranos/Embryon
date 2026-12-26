@@ -36,6 +36,10 @@ pub struct VoiceConfig {
     pub barge_in_threshold: f32,
     /// Durée de parole (secondes) nécessaire pour décider d'une interruption.
     pub barge_in_s: f32,
+    /// Transcrire une longue phrase avant sa fin ([`crate::Heard::EnCours`]) : réglé par la
+    /// fenêtre (`[fenetre] interventions`).
+    #[serde(skip)]
+    pub en_cours: bool,
     /// Sensibilité de la détection de parole (0 à 1 ; plus haut = moins sensible).
     pub vad_threshold: f32,
     /// Micro à utiliser (début du nom) ; sinon le micro par défaut de Windows.
@@ -62,6 +66,7 @@ impl Default for VoiceConfig {
             barge_in: true,
             barge_in_threshold: 0.4,
             barge_in_s: 0.5,
+            en_cours: false,
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
