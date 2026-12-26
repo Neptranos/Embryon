@@ -6,6 +6,7 @@
 //! - [`sauvegarde`] : copies datées du coffre, vérifiées, et leur restauration.
 //! - [`Sceau`] : fichiers personnels chiffrés hors de la base (experts appris).
 
+mod rappel;
 pub mod sauvegarde;
 mod sceau;
 mod store;
@@ -14,7 +15,7 @@ mod vault;
 pub use sceau::{est_scelle, FichierOuvert, Sceau, EXTENSION_SCELLEE};
 
 pub use store::{
-    AvisLigne, ChunkHit, DocumentInfo, JournalLine, Memory, MemoryItem, MemoryKind, StoredMessage,
-    DB_FILE,
+    AvisLigne, ChunkHit, ConversationInfo, DocumentInfo, JournalLine, Memory, MemoryItem,
+    MemoryKind, MessageTrouve, StoredMessage, DB_FILE,
 };
 pub use vault::{KdfParams, UnlockError, Vault, HEADER_FILE};

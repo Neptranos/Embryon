@@ -95,6 +95,33 @@ fn serve(interdit: String, recues: Arc<Mutex<Vec<String>>>) -> String {
                         "<script>onmessage=()=>fetch('/cadre-envoi',{method:'POST',body:'k'})\
                          </script><p>Cadre</p>",
                     ),
+                    "/zones" => page(&format!(
+                        "<div style='height:1500px'>Haut</div><x-carte></x-carte>\
+                         <select id=pays aria-label='Pays'><option>France<option>Belgique<option>Suède</select>\
+                         <input type=file id=f style='display:none' onchange=\"t.textContent=this.files[0].name\">\
+                         <p id=t></p><button onmouseover=\"t.textContent='survol'\">Menu</button>\
+                         <input id=k onkeydown=\"t.textContent=event.key\" placeholder='Clavier'>\
+                         <iframe src='/interieur' style='margin:30px'></iframe>\
+                         <iframe src='{autre}/bandeau' style='margin:50px;border:7px solid' height=300 width=500></iframe>\
+                         <div style='position:relative;width:200px;height:40px'>\
+                           <button style='position:absolute;inset:0' onclick=\"t.textContent='le bon'\">Dessous</button>\
+                           <button style='position:absolute;inset:0' onclick=\"t.textContent='le mauvais'\">Dessus</button></div>\
+                         <script>customElements.define('x-carte',class extends HTMLElement{{connectedCallback(){{\
+                           const r=this.attachShadow({{mode:'open'}});\
+                           r.innerHTML='<p>Texte isolé</p><button>Bouton isolé</button>';\
+                           r.querySelector('button').onclick=()=>t.textContent='isolé cliqué'}}}});\
+                           onmessage=e=>t.textContent=e.data</script>"
+                    )),
+                    "/interieur" => page(
+                        "<div style='height:400px'></div><button onclick=\"parent.postMessage('intérieur','*')\">Bouton intérieur</button>",
+                    ),
+                    "/bandeau" => page(
+                        "<p>Nous utilisons des cookies</p><div style='height:600px'></div>\
+                         <button onclick=\"parent.postMessage('refusés','*')\">Tout refuser</button>\
+                         <input placeholder='Prénom' oninput=\"parent.postMessage('écrit '+this.value,'*')\">\
+                         <input name=cardnumber autocomplete=cc-number placeholder='Numéro'>\
+                         <iframe src='/interieur'></iframe>",
+                    ),
                     _ => page("<p>Introuvable</p>"),
                 };
                 let mut s = stream;
@@ -296,6 +323,70 @@ fn navigation_lecture_et_validations() {
         box_vue.lock().unwrap().is_empty(),
         "le service local a été joint : {:?}",
         box_vue.lock().unwrap()
+    );
+
+    // 5 quater. Composants isolés, cadres (même site, autre site, imbriqués) et gestes.
+    nav.naviguer(&format!("{site}/zones")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
+    let lue = nav.lire(1).unwrap();
+    eprintln!("lecture avec cadres : {:?}", t0.elapsed());
+    assert!(lue.texte.contains("Texte isolé"), "{}", lue.texte);
+    assert!(lue.texte.contains("des cookies"), "{}", lue.texte);
+    let id = |l: &str| {
+        let trouve = lue.elements.iter().find(|e| e.label == l);
+        trouve
+            .unwrap_or_else(|| panic!("{l} absent : {:#?}", lue.elements))
+            .id
+    };
+    let attendre = |texte: &str| {
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(nav.essai_eval("t.textContent").unwrap(), texte);
+    };
+    nav.cliquer(id("Bouton isolé")).unwrap();
+    attendre("isolé cliqué");
+    nav.cliquer(id("Bouton intérieur")).unwrap();
+    attendre("intérieur");
+    nav.cliquer(id("Tout refuser")).unwrap();
+    attendre("refusés");
+    nav.ecrire(id("Prénom"), "Ada", false).unwrap();
+    attendre("écrit Ada");
+    let interieurs: Vec<_> = lue
+        .elements
+        .iter()
+        .filter(|e| e.label == "Bouton intérieur")
+        .collect();
+    assert_eq!(interieurs.len(), 2);
+    assert_eq!(interieurs[1].cadre, "localhost");
+    // Recouvert : c'est l'élément voulu qui reçoit le clic.
+    nav.cliquer(id("Dessous")).unwrap();
+    attendre("le bon");
+    nav.survoler(id("Menu")).unwrap();
+    attendre("survol");
+    assert_eq!(nav.choisir(id("Pays"), "suede").unwrap(), "Suède");
+    assert_eq!(nav.essai_eval("pays.value").unwrap(), "Suède");
+    let e = nav.choisir(id("Pays"), "Mars").unwrap_err().to_string();
+    assert!(e.contains("Belgique"), "{e}");
+    nav.ecrire(id("Clavier"), "a", false).unwrap();
+    nav.touche("bas").unwrap();
+    attendre("ArrowDown");
+    // Entrée, numéro de carte et fichier : seulement avec l'accord de Jérémie.
+    assert!(nav.touche("entrée").is_err());
+    assert!(nav.ecrire(id("Numéro"), "4970", false).is_err());
+    let derniere = demandes.lock().unwrap().last().unwrap().clone();
+    assert_eq!(derniere.categorie, "achat");
+    let fichier = profile.join("photo.txt");
+    std::fs::write(&fichier, "x").unwrap();
+    let champ_fichier = lue.elements.iter().find(|e| e.kind == "file").unwrap().id;
+    assert!(nav.joindre(champ_fichier, &fichier).is_err());
+    reponses.lock().unwrap().push(true);
+    nav.joindre(champ_fichier, &fichier).unwrap();
+    attendre("photo.txt");
+    assert_eq!(
+        nav.essai_eval("document.querySelectorAll('[data-embryon]').length + typeof __embryon")
+            .unwrap(),
+        "0undefined",
+        "la page voit les repères d'Embryon"
     );
 
     // 6. Capture.

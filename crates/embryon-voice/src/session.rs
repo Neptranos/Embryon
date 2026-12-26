@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::aec::EchoCanceller;
-use crate::audio::{Microphone, Player};
+use crate::audio::{Microphone, Player, PlayerControl};
 use crate::config::VoiceConfig;
 use crate::dialogue::{Dialogue, Outcome};
+use crate::enrolement::{Enrolement, Lecture, PHRASES};
 use crate::filtered::FilteredResampler as Resampler;
 use crate::listener::{Heard, Listener};
-use crate::text::{clean_for_speech, SentenceSplitter};
+use crate::text::{clean_for_speech, Groupeur, SentenceSplitter};
 use crate::tts::Synthesizer;
 use crate::voiceprint::VoicePrint;
 use crate::SAMPLE_RATE;
@@ -42,6 +43,8 @@ pub enum VoiceEvent {
     Asleep,
     /// Ton de la voix de la demande qui suit (émis juste avant `Request`).
     Prosody(crate::prosodie::Prosodie),
+    /// Longue demande qu'il n'a pas finie : tout ce qu'il en a dit.
+    Unfinished(String),
     /// Demande de l'utilisateur, à envoyer à l'agent.
     Request(String),
     /// L'utilisateur a coupé la parole : abandonner la réponse en cours.
@@ -50,8 +53,22 @@ pub enum VoiceEvent {
     StrangerIgnored { score: Option<f32> },
     /// Entendu en veille, sans phrase de réveil (pour le journal).
     Overheard(String),
-    /// Réponse entièrement dite.
+    /// Elle commence à parler.
+    Speaking,
+    /// Elle ne parle plus : réponse entièrement dite, ou coupée.
     SpokenDone,
+    /// Le micro ne capte aucun son (`true`), ou de nouveau quelque chose (`false`).
+    Silent(bool),
+    /// Empreinte vocale : phrase à lire maintenant. `retry` : la lecture précédente
+    /// n'allait pas.
+    Enrolling {
+        index: usize,
+        total: usize,
+        phrase: &'static str,
+        retry: bool,
+    },
+    /// Empreinte vocale faite (et déjà active) : à ranger dans le coffre.
+    Enrolled(VoicePrint),
     /// Erreur (la session continue).
     Error(String),
 }
@@ -64,13 +81,26 @@ enum SpeakCmd {
     Quit,
 }
 
+/// Demandes au fil d'écoute.
+enum EcouteCmd {
+    Reveiller,
+    Endormir,
+    Enroler,
+    AnnulerEnrolement,
+    Intervenir,
+}
+
 /// Session vocale active. S'arrête à sa destruction.
 pub struct VoiceSession {
     speak_tx: Sender<SpeakCmd>,
+    ecoute_tx: Sender<EcouteCmd>,
     quit: Arc<AtomicBool>,
     turn: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
 }
+
+/// Silence numérique au bout duquel le micro est dit muet (s).
+const MUET_S: f32 = 6.0;
 
 /// Réponses courtes au réveil.
 const ACKS: &[&str] = &["Oui ?", "Je t'écoute.", "Je suis là."];
@@ -88,6 +118,7 @@ impl VoiceSession {
         let turn = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(AtomicU64::new(0));
         let (speak_tx, speak_rx) = channel::<SpeakCmd>();
+        let (ecoute_tx, ecoute_rx) = channel::<EcouteCmd>();
 
         // Chargements (erreurs remontées tout de suite).
         let tts = Synthesizer::load(&cfg)?;
@@ -97,7 +128,7 @@ impl VoiceSession {
         // Fil de parole : il possède le lecteur audio. Ce qu'il joue est copié
         // vers l'écoute pour l'annulation d'écho.
         let (tap_tx, tap_rx) = channel::<Vec<f32>>();
-        let (ready_tx, ready_rx) = channel::<Result<(String, u32, PlayerHandle)>>();
+        let (ready_tx, ready_rx) = channel::<Result<(String, u32, PlayerControl)>>();
         {
             let emit = emit.clone();
             let turn = turn.clone();
@@ -116,7 +147,7 @@ impl VoiceSession {
                     let _ = ready_tx.send(Ok((
                         player.name.clone(),
                         player.sample_rate(),
-                        PlayerHandle::from(&player),
+                        player.control(),
                     )));
                     speak_loop(&tts, &player, &speak_rx, &turn, &generation, &*emit);
                 })?;
@@ -150,6 +181,25 @@ impl VoiceSession {
                         Dialogue::new(&cfg.wake_phrase, cfg.wake_threshold, cfg.idle_timeout_s);
                     let t0 = Instant::now();
                     let mut ack = 0usize;
+                    let mut enrolement: Option<Enrolement> = None;
+                    let mut ancienne: Option<VoicePrint> = None;
+                    // Secondes de silence numérique (micro coupé dans Windows, casque éteint…).
+                    let mut muet = 0.0f32;
+                    // Se taire net, quoi qu'elle soit en train de dire ou de préparer.
+                    let couper = || {
+                        generation.fetch_add(1, Ordering::SeqCst);
+                        player_handle.stop();
+                        let _ = speak_tx.send(SpeakCmd::Stop);
+                        turn.store(false, Ordering::SeqCst);
+                    };
+                    let demander = |e: &Enrolement, retry: bool| {
+                        emit(VoiceEvent::Enrolling {
+                            index: e.numero(),
+                            total: PHRASES.len(),
+                            phrase: e.phrase(),
+                            retry,
+                        });
+                    };
                     while !quit.load(Ordering::SeqCst) {
                         let chunk = match mic_rx.recv_timeout(Duration::from_millis(200)) {
                             Ok(c) => c,
@@ -157,42 +207,128 @@ impl VoiceSession {
                             Err(RecvTimeoutError::Disconnected) => break,
                         };
                         let now = t0.elapsed().as_secs_f64();
-                        let speaking = turn.load(Ordering::SeqCst);
-                        if dialogue.tick(speaking, now) {
+                        while let Ok(c) = ecoute_rx.try_recv() {
+                            match c {
+                                EcouteCmd::Reveiller => {
+                                    dialogue.set_awake(true, now);
+                                    emit(VoiceEvent::Awake);
+                                }
+                                EcouteCmd::Endormir => {
+                                    if dialogue.is_awake() {
+                                        dialogue.set_awake(false, now);
+                                        emit(VoiceEvent::Asleep);
+                                    }
+                                }
+                                EcouteCmd::Enroler => {
+                                    couper();
+                                    ancienne = listener.take_voiceprint().or(ancienne.take());
+                                    let e = Enrolement::default();
+                                    demander(&e, false);
+                                    enrolement = Some(e);
+                                }
+                                EcouteCmd::Intervenir => listener.intervenir(),
+                                EcouteCmd::AnnulerEnrolement => {
+                                    if enrolement.take().is_some() {
+                                        listener.set_voiceprint(ancienne.take());
+                                        emit(if dialogue.is_awake() {
+                                            VoiceEvent::Awake
+                                        } else {
+                                            VoiceEvent::Asleep
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        let joue = player_handle.is_playing();
+                        let actif = turn.load(Ordering::SeqCst) || joue || enrolement.is_some();
+                        if dialogue.tick(actif, now) {
                             emit(VoiceEvent::Asleep);
                         }
                         if chunk.is_empty() {
                             continue;
+                        }
+                        let duree = chunk.len() as f32 / mic.sample_rate as f32;
+                        if chunk.iter().all(|x| x.abs() < 1e-5) {
+                            let avant = muet;
+                            muet += duree;
+                            if avant < MUET_S && muet >= MUET_S {
+                                emit(VoiceEvent::Silent(true));
+                            }
+                        } else if std::mem::take(&mut muet) >= MUET_S {
+                            emit(VoiceEvent::Silent(false));
                         }
                         // Référence d'abord (ce qui a été joué), puis le micro sans l'écho.
                         while let Ok(r) = tap_rx.try_recv() {
                             aec.push_render(&render_rs.process(&r, false));
                         }
                         let samples = aec.process_capture(&resampler.process(&chunk, false));
-                        for h in listener.feed(&samples, speaking) {
+                        for h in listener.feed(&samples, joue) {
                             match h {
                                 Heard::SpeechStart => {}
+                                Heard::EnCours { text } => {
+                                    // Endormie, elle n'écoute que la phrase de réveil.
+                                    if dialogue.is_awake() && enrolement.is_none() {
+                                        dialogue.touch(now);
+                                        emit(VoiceEvent::Unfinished(text));
+                                    }
+                                }
+                                Heard::Suspendre => player_handle.suspendre(true),
+                                Heard::Reprendre => player_handle.suspendre(false),
                                 Heard::BargeIn { .. } => {
-                                    generation.fetch_add(1, Ordering::SeqCst);
-                                    player_handle.stop();
-                                    let _ = speak_tx.send(SpeakCmd::Stop);
-                                    turn.store(false, Ordering::SeqCst);
+                                    couper();
                                     dialogue.touch(now);
                                     emit(VoiceEvent::Interrupted);
+                                }
+                                Heard::Speech {
+                                    text,
+                                    seconds,
+                                    audio,
+                                    ..
+                                } if enrolement.is_some() => {
+                                    let e = enrolement.as_mut().expect("vérifié");
+                                    match e
+                                        .lire(&text, seconds, || listener.encoder().embed(&audio))
+                                    {
+                                        Lecture::ARefaire => demander(e, true),
+                                        Lecture::Suivante(_) => demander(e, false),
+                                        Lecture::Finie(r) => {
+                                            enrolement = None;
+                                            dialogue.touch(now);
+                                            match r {
+                                                Ok(p) => {
+                                                    ancienne = None;
+                                                    listener.set_voiceprint(Some(p.clone()));
+                                                    emit(VoiceEvent::Enrolled(p));
+                                                    // Il est devant le micro : autant l'écouter.
+                                                    dialogue.set_awake(true, now);
+                                                    emit(VoiceEvent::Awake);
+                                                }
+                                                Err(e) => {
+                                                    listener.set_voiceprint(ancienne.take());
+                                                    emit(VoiceEvent::Error(format!("{e:#}")));
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 Heard::Speech {
                                     text,
                                     speaker,
                                     score,
                                     audio,
+                                    pendant_lecture,
                                     ..
                                 } => {
                                     let ton = crate::prosodie::mesurer(&audio, 16_000, &text);
                                     let speaking = turn.load(Ordering::SeqCst);
-                                    match dialogue.on_speech(&text, speaker, speaking, now) {
+                                    match dialogue.on_speech(&text, speaker, pendant_lecture, now) {
                                         Outcome::Ignore => {
                                             if !dialogue.is_awake() && !text.is_empty() {
                                                 emit(VoiceEvent::Overheard(text));
+                                            } else if pendant_lecture {
+                                                tracing::info!(
+                                                    "parole ignorée pendant qu'elle parle"
+                                                );
                                             }
                                         }
                                         Outcome::Stranger => {
@@ -220,14 +356,19 @@ impl VoiceSession {
                                         Outcome::Request(r) => {
                                             // Une nouvelle demande pendant une réponse la remplace.
                                             if speaking {
-                                                generation.fetch_add(1, Ordering::SeqCst);
-                                                player_handle.stop();
-                                                let _ = speak_tx.send(SpeakCmd::Stop);
+                                                couper();
                                                 emit(VoiceEvent::Interrupted);
                                             }
                                             turn.store(true, Ordering::SeqCst);
                                             emit(VoiceEvent::Prosody(ton));
                                             emit(VoiceEvent::Request(r));
+                                        }
+                                        Outcome::Stop => {
+                                            // Elle réfléchissait encore : inutile de finir.
+                                            if speaking {
+                                                couper();
+                                                emit(VoiceEvent::Interrupted);
+                                            }
                                         }
                                         Outcome::Sleep => {
                                             turn.store(true, Ordering::SeqCst);
@@ -253,6 +394,7 @@ impl VoiceSession {
         });
         Ok(Self {
             speak_tx,
+            ecoute_tx,
             quit,
             turn,
             generation,
@@ -282,10 +424,39 @@ impl VoiceSession {
         self.end_answer();
     }
 
+    /// Dit une phrase alors qu'il parle encore : elle lui laisse la parole s'il continue, et
+    /// ce qu'il disait arrive ensuite.
+    pub fn interject(&self, text: &str) {
+        let _ = self.ecoute_tx.send(EcouteCmd::Intervenir);
+        self.speak(text);
+    }
+
     /// Se tait immédiatement.
     pub fn stop_speaking(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let _ = self.speak_tx.send(SpeakCmd::Stop);
+        // Sans cela, elle se croirait encore en train de répondre et n'écouterait plus.
+        self.turn.store(false, Ordering::SeqCst);
+    }
+
+    /// Réveille Embryon sans la phrase (clic dans la fenêtre).
+    pub fn wake(&self) {
+        let _ = self.ecoute_tx.send(EcouteCmd::Reveiller);
+    }
+
+    /// Met l'écoute en veille : il faudra la phrase de réveil, ou un clic.
+    pub fn sleep(&self) {
+        let _ = self.ecoute_tx.send(EcouteCmd::Endormir);
+    }
+
+    /// Fait lire les phrases de l'empreinte vocale ([`VoiceEvent::Enrolling`]).
+    pub fn enroll(&self) {
+        let _ = self.ecoute_tx.send(EcouteCmd::Enroler);
+    }
+
+    /// Abandonne la lecture ; l'empreinte précédente reste active.
+    pub fn cancel_enroll(&self) {
+        let _ = self.ecoute_tx.send(EcouteCmd::AnnulerEnrolement);
     }
 }
 
@@ -293,20 +464,6 @@ impl Drop for VoiceSession {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::SeqCst);
         let _ = self.speak_tx.send(SpeakCmd::Quit);
-    }
-}
-
-/// Commande d'arrêt du lecteur, utilisable depuis le fil d'écoute.
-#[derive(Clone)]
-struct PlayerHandle(Arc<dyn Fn() + Send + Sync>);
-
-impl PlayerHandle {
-    fn from(p: &Player) -> Self {
-        let c = p.control();
-        Self(Arc::new(move || c.stop()))
-    }
-    fn stop(&self) {
-        (self.0)()
     }
 }
 
@@ -319,6 +476,7 @@ fn speak_loop(
     emit: &dyn Fn(VoiceEvent),
 ) {
     let mut splitter = SentenceSplitter::new();
+    let mut groupe = Groupeur::default();
     let mut gen = generation.load(Ordering::SeqCst);
     let mut active = false;
     let mut ending = false;
@@ -329,33 +487,57 @@ fn speak_loop(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let say = |s: &str, gen: u64| {
-            let s = clean_for_speech(s);
-            if s.is_empty() {
-                return;
-            }
-            match tts.speak(&s) {
+            let sortie = player.control();
+            let vers = Resampler::new(tts.sample_rate(), player.sample_rate());
+            // Un peu d'avance avant de jouer : la voix ne doit pas hacher si le calcul traîne.
+            let avance = player.sample_rate() as usize * 3 / 10;
+            let mut attente = Vec::new();
+            let mut lancee = player.is_playing();
+            let stop = AtomicBool::new(false);
+            let r = tts.speak_stream(s, &stop, &mut |bloc| {
                 // Une interruption pendant la synthèse rend la phrase caduque.
-                Ok(sp) if generation.load(Ordering::SeqCst) == gen => player.enqueue(&sp),
-                Ok(_) => {}
-                Err(e) => emit(VoiceEvent::Error(format!("{e:#}"))),
+                if generation.load(Ordering::SeqCst) != gen {
+                    stop.store(true, Ordering::SeqCst);
+                    return;
+                }
+                attente.extend(vers.process(bloc, false));
+                if lancee || attente.len() >= avance {
+                    lancee = true;
+                    sortie.enqueue(std::mem::take(&mut attente));
+                }
+            });
+            if generation.load(Ordering::SeqCst) == gen {
+                attente.extend(vers.process(&[], true));
+                sortie.enqueue(attente);
+            }
+            if let Err(e) = r {
+                emit(VoiceEvent::Error(format!("{e:#}")));
             }
         };
         match cmd {
             Some(SpeakCmd::Begin) => {
                 splitter = SentenceSplitter::new();
+                groupe = Groupeur::default();
                 gen = generation.load(Ordering::SeqCst);
                 active = true;
                 ending = false;
+                emit(VoiceEvent::Speaking);
             }
             Some(SpeakCmd::Piece(p)) if active => {
                 for s in splitter.push(&p) {
-                    say(&s, gen);
+                    groupe.ajouter(&clean_for_speech(&s));
+                    if let Some(s) = groupe.pret(player.reste_s()) {
+                        say(&s, gen);
+                    }
                 }
             }
             Some(SpeakCmd::Piece(_)) => {}
             Some(SpeakCmd::End) if active => {
                 if let Some(rest) = splitter.finish() {
-                    say(&rest, gen);
+                    groupe.ajouter(&clean_for_speech(&rest));
+                }
+                if let Some(s) = groupe.finir() {
+                    say(&s, gen);
                 }
                 ending = true;
             }
@@ -363,16 +545,26 @@ fn speak_loop(
             Some(SpeakCmd::Stop) => {
                 player.stop();
                 splitter = SentenceSplitter::new();
-                active = false;
+                groupe = Groupeur::default();
+                if std::mem::take(&mut active) {
+                    emit(VoiceEvent::SpokenDone);
+                }
                 ending = false;
             }
             Some(SpeakCmd::Quit) => return,
+            // Rien de neuf à lire : dire ce qui attend avant que le son ne s'arrête.
+            None if active => {
+                if let Some(s) = groupe.pret(player.reste_s()) {
+                    say(&s, gen);
+                }
+            }
             None => {}
         }
         if generation.load(Ordering::SeqCst) != gen && active {
             player.stop();
             active = false;
             ending = false;
+            emit(VoiceEvent::SpokenDone);
         }
         if ending && !player.is_playing() {
             ending = false;

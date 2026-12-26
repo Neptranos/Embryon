@@ -75,7 +75,13 @@ pub struct Tache {
     #[serde(default)]
     pub derniere_fois: Option<String>,
     pub creee: String,
+    /// Échecs de suite (site injoignable…).
+    #[serde(default)]
+    pub echecs: u32,
 }
+
+/// Échecs de suite avant de renoncer.
+pub const ECHECS_MAX: u32 = 4;
 
 const FORMAT: &str = "%Y-%m-%d %H:%M";
 
@@ -108,6 +114,7 @@ impl Taches {
             dernier_resultat: String::new(),
             derniere_fois: None,
             creee: maintenant.format(FORMAT).to_string(),
+            echecs: 0,
         });
         id
     }
@@ -139,12 +146,38 @@ impl Taches {
             Some(pas) => {
                 let t = &mut self.liste[i];
                 t.prochaine = (maintenant + pas).format(FORMAT).to_string();
+                t.echecs = 0;
                 t.derniere_fois = Some(maintenant.format(FORMAT).to_string());
                 if !resultat.trim().is_empty() {
                     t.dernier_resultat = resultat.trim().to_owned();
                 }
             }
         }
+    }
+
+    /// Note un échec : nouvel essai après 15 min, puis 1 h, puis 4 h. Au quatrième, rend
+    /// vrai : la tâche « une fois » est abandonnée, les autres attendent leur prochain tour.
+    pub fn echouee(&mut self, id: u32, maintenant: DateTime<Local>) -> bool {
+        let Some(i) = self.liste.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let t = &mut self.liste[i];
+        t.echecs += 1;
+        if t.echecs < ECHECS_MAX {
+            let attente = Duration::minutes(15 * 4i64.pow(t.echecs - 1));
+            t.prochaine = (maintenant + attente).format(FORMAT).to_string();
+            return false;
+        }
+        match t.frequence.pas() {
+            None => {
+                self.liste.remove(i);
+            }
+            Some(pas) => {
+                t.echecs = 0;
+                t.prochaine = (maintenant + pas).format(FORMAT).to_string();
+            }
+        }
+        true
     }
 
     /// Liste lisible.
@@ -224,6 +257,24 @@ mod tests {
         );
         assert_eq!(Frequence::lire("une fois"), Some(Frequence::UneFois));
         assert_eq!(Frequence::lire("parfois"), None);
+    }
+
+    #[test]
+    fn echecs_espaces_puis_abandon() {
+        let mut t = Taches::default();
+        let une = t.ajouter("x", Frequence::UneFois, a("2026-12-16 10:00"));
+        let jour = t.ajouter("y", Frequence::Quotidienne, a("2026-12-16 10:00"));
+        for prochaine in ["10:15", "11:00", "14:00"] {
+            assert!(!t.echouee(une, a("2026-12-16 10:00")));
+            assert!(t.liste[0].prochaine.ends_with(prochaine));
+        }
+        assert!(t.echouee(une, a("2026-12-16 10:00")));
+        assert_eq!(t.liste.len(), 1);
+        for _ in 0..3 {
+            assert!(!t.echouee(jour, a("2026-12-16 10:00")));
+        }
+        assert!(t.echouee(jour, a("2026-12-16 10:00")));
+        assert_eq!(t.liste[0].prochaine, "2026-12-17 10:00");
     }
 
     #[test]

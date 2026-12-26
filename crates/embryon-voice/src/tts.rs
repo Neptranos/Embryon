@@ -167,6 +167,14 @@ impl Synthesizer {
 }
 
 impl Synthesizer {
+    /// Fréquence du son produit.
+    pub fn sample_rate(&self) -> u32 {
+        match &self.engine {
+            Engine::Pocket(p) => p.sample_rate(),
+            Engine::Supertonic(t) => t.sample_rate() as u32,
+        }
+    }
+
     /// Synthétise au fil du calcul : `on_chunk` reçoit chaque bloc de son dès qu'il est prêt
     /// (Pocket TTS : premier bloc en ~0,1 s). Le moteur Supertonic rend tout d'un bloc.
     /// Mettre `stop` à vrai arrête la synthèse au bloc suivant. Renvoie la fréquence du son.

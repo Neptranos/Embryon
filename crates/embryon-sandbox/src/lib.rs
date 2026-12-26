@@ -165,10 +165,7 @@ impl Bac {
         limites: &Limites,
     ) -> Result<Resultat> {
         for (nom, octets) in fichiers {
-            if nom.contains(['/', '\\']) || nom.starts_with('.') {
-                bail!("nom de fichier refusé : {nom}");
-            }
-            std::fs::write(dossier.join(nom), octets)?;
+            deposer(dossier, nom, octets)?;
         }
         let sortie = MemoryOutputPipe::new(limites.sortie);
         let erreurs = MemoryOutputPipe::new(limites.sortie);
@@ -252,6 +249,22 @@ impl Bac {
     }
 }
 
+/// Écrit un fichier de programme dans `dossier`, sous-dossiers compris (`paquet/a.py`),
+/// jamais ailleurs.
+pub fn deposer(dossier: &Path, nom: &str, octets: &[u8]) -> Result<()> {
+    if nom.contains(['\\', ':'])
+        || nom.split('/').count() > 8
+        || nom.split('/').any(|p| p.is_empty() || p.starts_with('.'))
+    {
+        bail!("nom de fichier refusé : {nom}");
+    }
+    let f = dossier.join(nom);
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&f, octets).with_context(|| format!("écriture de {nom}"))
+}
+
 /// Python dans le bac à sable : CPython compilé pour WASI (`python.wasm` et son
 /// dossier `lib/`, rangés ensemble dans `dossier`).
 pub struct Python {
@@ -281,8 +294,8 @@ impl Python {
         })
     }
 
-    /// Exécute un petit projet (plusieurs fichiers à plat dans `/travail`, qui peuvent
-    /// s'importer entre eux) en lançant `entree`.
+    /// Exécute un petit projet (plusieurs fichiers dans `/travail`, sous-dossiers
+    /// compris, qui peuvent s'importer entre eux) en lançant `entree`.
     pub fn executer_projet(
         &self,
         fichiers: &[(&str, &[u8])],

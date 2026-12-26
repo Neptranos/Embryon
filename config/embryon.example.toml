@@ -18,6 +18,7 @@ file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
 n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
+# moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
 mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
@@ -68,15 +69,14 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # Apostrophes simples, pour les barres obliques inverses de Windows.
 # copie_sauvegardes = 'S:\My files'
 
-[voice]
-# Reconnaissance vocale (Qwen3-ASR via llama.cpp). Pour plus de précision :
-# Qwen3-ASR-1.7B-Q8_0.gguf + mmproj-Qwen3-ASR-1.7B-Q8_0.gguf (installateur : -Modeles voix-precise).
-# asr_model = "Qwen3-ASR-0.6B-Q8_0.gguf"
-# asr_mmproj = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
-# language = "French"
+# Voix : tout tourne sur le processeur, hors ligne.
+[voix]
 # wake_phrase = "Réveille-toi Embryon"
-# wake_threshold = 0.75
-# end_silence_ms = 800
+# moteur = "pocket"          # voix Estelle ; "supertonic" = l'ancienne voix
+# idle_timeout_s = 180       # secondes sans parole avant de se rendormir
+# barge_in = true            # tu peux lui couper la parole
+# input_device = "Casque"    # début du nom du micro ; sinon celui de Windows
+# output_device = "Casque"   # début du nom de la sortie ; sinon celle de Windows
 
 # Navigateur d'Embryon : un onglet intégré à la fenêtre (WebView2), protégé par les
 # Shields de Brave (adblock-rust + listes de filtres). Seul composant qui va sur Internet.
@@ -94,6 +94,9 @@ taille_max_image = 1280      # plus grand côté envoyé au modèle
 qualite_jpeg = 80
 camera = 0                   # numéro de la caméra
 vision_directe_s = 2         # vision en direct : image de la caméra rafraîchie toutes les N s
+
+# [fenetre]
+# interventions = false  # Embryon attend toujours la fin de mes messages
 
 [avatar]
 actif = true                 # la lumière flotte sur le bureau dès l'ouverture

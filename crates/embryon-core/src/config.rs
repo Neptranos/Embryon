@@ -4,7 +4,8 @@
 //! 1. le chemin passé avec `--config` ;
 //! 2. la variable d'environnement `EMBRYON_CONFIG` ;
 //! 3. `embryon.toml` dans le dossier courant ;
-//! 4. `%APPDATA%\Embryon\embryon.toml` (Windows).
+//! 4. `embryon.toml` dans le dossier des données (`EMBRYON_HOME`) ;
+//! 5. `%APPDATA%\Embryon\embryon.toml` (Windows).
 //!
 //! Si aucun fichier n'existe, les valeurs par défaut sont utilisées : elles
 //! correspondent aux modèles téléchargés par `scripts/windows/installer.ps1`.
@@ -32,6 +33,9 @@ pub struct ModelSpec {
     /// Garder les poids des experts MoE en RAM plutôt qu'en VRAM
     /// (utile si le modèle ne tient pas entièrement sur la carte).
     pub moe_on_cpu: bool,
+    /// Nombre de couches dont les experts restent en RAM ; absent : choisi selon la place
+    /// libre sur la carte (un navigateur ouvert, par exemple).
+    pub moe_couches_ram: Option<u32>,
     /// Projecteur d'images (`mmproj`) : permet au modèle de lire des images.
     pub mmproj: Option<PathBuf>,
 }
@@ -44,6 +48,7 @@ impl Default for ModelSpec {
             n_ctx: 0,
             reflexion: 2048,
             moe_on_cpu: false,
+            moe_couches_ram: None,
             mmproj: None,
         }
     }
@@ -242,6 +247,28 @@ impl Default for PerceptionConfig {
     }
 }
 
+/// Fenêtre de discussion.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FenetreConfig {
+    /// Verrouiller après ce nombre de minutes sans Jérémie (0 : jamais).
+    pub verrou_min: u64,
+    /// Fermer la fenêtre la range près de l'horloge au lieu de quitter.
+    pub rester_active: bool,
+    /// Embryon peut intervenir avant la fin d'un message, si cela rend service.
+    pub interventions: bool,
+}
+
+impl Default for FenetreConfig {
+    fn default() -> Self {
+        Self {
+            verrou_min: 0,
+            rester_active: false,
+            interventions: true,
+        }
+    }
+}
+
 /// Avatar (phase 6) : la lumière qui flotte sur le bureau.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -310,37 +337,6 @@ impl Default for AvatarConfig {
     }
 }
 
-/// Réglages de la voix (phase 3).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct VoiceConfig {
-    /// Modèle de reconnaissance vocale (Qwen3-ASR, via llama.cpp).
-    pub asr_model: PathBuf,
-    /// Son projecteur audio.
-    pub asr_mmproj: PathBuf,
-    /// Langue imposée à la transcription (nom anglais : « French »), vide = détection automatique.
-    pub language: String,
-    /// Phrase d'éveil.
-    pub wake_phrase: String,
-    /// Seuil de ressemblance (0 à 1) entre ce qui est entendu et la phrase d'éveil.
-    pub wake_threshold: f32,
-    /// Silence (ms) qui termine une phrase.
-    pub end_silence_ms: u32,
-}
-
-impl Default for VoiceConfig {
-    fn default() -> Self {
-        Self {
-            asr_model: PathBuf::from("Qwen3-ASR-0.6B-Q8_0.gguf"),
-            asr_mmproj: PathBuf::from("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"),
-            language: "French".into(),
-            wake_phrase: "Réveille-toi Embryon".into(),
-            wake_threshold: 0.75,
-            end_silence_ms: 800,
-        }
-    }
-}
-
 /// Configuration complète.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -359,8 +355,6 @@ pub struct Config {
     pub evolution: EvolutionConfig,
     /// Mémoire.
     pub memory: MemoryConfig,
-    /// Voix.
-    pub voice: VoiceConfig,
     /// Invite système utilisée sans coffre (`--sans-memoire`) ; avec le coffre, c'est la charte.
     pub system_prompt: String,
     /// Navigateur.
@@ -369,6 +363,8 @@ pub struct Config {
     pub perception: PerceptionConfig,
     /// Avatar (phase 6).
     pub avatar: AvatarConfig,
+    /// Fenêtre de discussion.
+    pub fenetre: FenetreConfig,
 }
 
 impl Default for Config {
@@ -394,7 +390,6 @@ impl Default for Config {
                 ..EvolutionConfig::default()
             },
             memory: MemoryConfig::default(),
-            voice: VoiceConfig::default(),
             system_prompt: crate::DEFAULT_SYSTEM_PROMPT.to_string(),
             navigateur: BrowserConfig {
                 profile_dir: home.join("navigateur").join("profil"),
@@ -403,6 +398,7 @@ impl Default for Config {
             },
             perception: PerceptionConfig::default(),
             avatar: AvatarConfig::default(),
+            fenetre: FenetreConfig::default(),
             home,
         }
     }
@@ -433,6 +429,8 @@ impl Config {
             .into_iter()
             .chain(std::env::var_os("EMBRYON_CONFIG").map(PathBuf::from))
             .chain(std::iter::once(PathBuf::from("embryon.toml")))
+            // À côté des données (mode portable : tout reste dans le dossier d'Embryon).
+            .chain(std::iter::once(Self::default().home.join("embryon.toml")))
             .chain(user_config_file())
             .collect();
 
