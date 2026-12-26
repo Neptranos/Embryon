@@ -2156,6 +2156,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "embryon-bureau"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-future",
+]
+
+[[package]]
 name = "embryon-core"
 version = "0.1.0"
 dependencies = [

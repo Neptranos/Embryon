@@ -3,6 +3,7 @@
 # À chaque envoi :
 # - rust-linux         : format, clippy, tests sans GPU, page de la fenêtre dans Chromium.
 # - windows            : compilation exacte de la cible (Vulkan) et tests ; « embryon info » sur Lavapipe.
+# - bureau-windows     : la main d'Embryon sur une vraie petite application Windows (souris comprise).
 # - perception-windows : navigateur, Shields, capture d'écran, bac à sable, exercices, sons.
 # - voix-windows       : voix de bout en bout, sans micro.
 # À la demande (mot dans le message de commit, ou onglet Actions → CI → Run workflow) :
@@ -225,6 +226,24 @@ jobs:
           path: target/release/embryon.exe
 
   # Phase 4 : navigateur intégré (moteur Chromium, comme WebView2), Shields et perception (capture d'écran réelle).
+  bureau-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    concurrency:
+      group: bureau-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bureau
+      - name: Lire et actionner une application cachée, menu Démarrer, barrières
+        shell: pwsh
+        env:
+          EMBRYON_TEST_BUREAU: "1"
+        run: cargo test -p embryon-bureau -- --nocapture --test-threads=1
+
   perception-windows:
     runs-on: windows-latest
     env:

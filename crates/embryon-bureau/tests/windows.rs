@@ -1,0 +1,195 @@
+//! Essai sur un vrai Windows : une petite application, cachée derrière une autre fenêtre, est
+//! trouvée, lue, actionnée et fermée. `EMBRYON_TEST_BUREAU=1` (la souris bouge pour de vrai).
+#![cfg(windows)]
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use embryon_bureau::win::Windows;
+use embryon_bureau::{fenetres, Bureau, Demande, Garde};
+
+const SOURCE: &str = r#"
+using System; using System.Drawing; using System.Windows.Forms;
+static class Essai {
+  [STAThread] static void Main() {
+    var f = new Form { Text = "Atelier du bureau", StartPosition = FormStartPosition.Manual, Location = new Point(80, 80), Size = new Size(420, 420) };
+    int n = 0;
+    var compte = new Label { Text = "Compte 0", Location = new Point(10, 10), AutoSize = true };
+    var plus = new Button { Text = "Ajouter", Location = new Point(10, 40), Size = new Size(120, 30) };
+    plus.Click += (s, e) => { n++; compte.Text = "Compte " + n; };
+    var suppr = new Button { Text = "Supprimer tout", Location = new Point(150, 40), Size = new Size(120, 30) };
+    suppr.Click += (s, e) => { compte.Text = "Tout supprime"; };
+    var nom = new TextBox { AccessibleName = "Prenom", Location = new Point(10, 90), Width = 200 };
+    var code = new TextBox { AccessibleName = "Code secret", Location = new Point(10, 130), Width = 200, UseSystemPasswordChar = true, Text = "azerty42" };
+    var dessin = new Panel { Location = new Point(10, 180), Size = new Size(200, 100), BackColor = Color.Orange };
+    dessin.MouseClick += (s, e) => { compte.Text = "Dessin touche"; };
+    f.Controls.AddRange(new Control[] { compte, plus, suppr, nom, code, dessin });
+    var g = new Form { Text = "Rideau", StartPosition = FormStartPosition.Manual, Location = new Point(40, 40), Size = new Size(600, 560) };
+    f.Shown += (s, e) => { g.Show(); g.Activate(); };
+    Application.Run(f);
+  }
+}"#;
+
+fn demande(action: &str, element: &str, texte: &str) -> Demande {
+    Demande {
+        application: "atelier du bureau".into(),
+        action: action.into(),
+        element: element.into(),
+        texte: texte.into(),
+        point: None,
+    }
+}
+
+fn construire(dossier: &Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(dossier).unwrap();
+    let (cs, exe) = (dossier.join("atelier.cs"), dossier.join("atelier.exe"));
+    std::fs::write(&cs, SOURCE).unwrap();
+    let r = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command"])
+        .arg(format!(
+            "Add-Type -Path '{}' -OutputAssembly '{}' -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms,System.Drawing",
+            cs.display(),
+            exe.display()
+        ))
+        .status()
+        .unwrap();
+    assert!(r.success());
+    exe
+}
+
+#[test]
+fn une_application_cachee() {
+    if std::env::var_os("EMBRYON_TEST_BUREAU").is_none() {
+        return;
+    }
+    let dossier = std::env::temp_dir().join(format!("atelier-{}", std::process::id()));
+    let exe = construire(&dossier);
+    // Par l'explorateur, comme le menu Démarrer : pas une enfant de ce test.
+    std::process::Command::new("explorer.exe")
+        .arg(&exe)
+        .spawn()
+        .unwrap();
+    let t0 = Instant::now();
+    let f = loop {
+        let v = fenetres::lister().unwrap();
+        if v.iter().any(|f| f.titre == "Rideau") {
+            for f in &v {
+                println!("{f:?}");
+            }
+            break v
+                .into_iter()
+                .find(|f| f.titre == "Atelier du bureau")
+                .unwrap();
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(40),
+            "pas de fenêtre : {v:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(!f.a_moi, "{f:?}");
+    assert_eq!(f.programme, "atelier");
+    assert_eq!(f.visible, 0, "elle doit être cachée : {f:?}");
+
+    let mut b = Bureau::new(Windows::new().unwrap(), Garde::default(), Arc::new(|| true));
+    let questions = AtomicUsize::new(0);
+    let non = |t: &str, d: &str| {
+        println!("question : {t} / {d}");
+        questions.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let texte = |b: &mut Bureau<Windows>| {
+        let t = Instant::now();
+        let r = b.lire("atelier du bureau", "").unwrap();
+        println!("lecture en {:?}\n{}", t.elapsed(), r.reponse);
+        r.reponse["contenu"].as_str().unwrap().to_owned()
+    };
+    println!("{}", b.applications().unwrap().reponse);
+
+    let t = texte(&mut b);
+    assert!(
+        t.contains("Compte 0") && t.contains("Ajouter") && !t.contains("azerty42"),
+        "{t}"
+    );
+
+    // Cliquer et écrire sans la mettre devant.
+    let t = Instant::now();
+    let r = b.agir(&demande("cliquer", "ajouter", ""), &non).unwrap();
+    println!("clic en {:?} : {}", t.elapsed(), r.reponse);
+    assert!(r.reponse.to_string().contains("Compte 1"), "{}", r.reponse);
+    b.agir(&demande("ecrire", "prenom", "Zoé 🌞"), &non)
+        .unwrap();
+    assert!(texte(&mut b).contains("Zoé 🌞"));
+    let v = fenetres::lister().unwrap();
+    assert_eq!(
+        v.iter().find(|x| x.hwnd == f.hwnd).unwrap().visible,
+        0,
+        "restée cachée"
+    );
+    assert_eq!(
+        questions.load(Ordering::SeqCst),
+        0,
+        "rien de sensible jusqu'ici"
+    );
+
+    // Sensible : une question, et rien sans accord. Mot de passe : jamais.
+    assert!(b
+        .agir(&demande("cliquer", "supprimer tout", ""), &non)
+        .is_err());
+    assert_eq!(questions.load(Ordering::SeqCst), 1);
+    assert!(!texte(&mut b).contains("Tout supprime"));
+    assert!(b
+        .agir(&demande("ecrire", "code secret", "x"), &|_, _| true)
+        .is_err());
+
+    // La vraie souris, en dernier recours : un dessin sans nom.
+    b.agir(&demande("afficher", "", ""), &non).unwrap();
+    let z = fenetres::lister()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.hwnd == f.hwnd)
+        .unwrap()
+        .zone;
+    let point = Demande {
+        point: Some((z[0] + 110, z[1] + 260)),
+        ..demande("cliquer", "", "")
+    };
+    assert!(b.agir(&point, &non).is_err(), "à l'aveugle : question");
+    let r = b.agir(&point, &|_, _| true).unwrap();
+    println!("souris : {}", r.reponse);
+    assert!(texte(&mut b).contains("Dessin touche"));
+
+    // Le clavier : Tab ne demande rien.
+    println!(
+        "{}",
+        b.agir(&demande("touche", "", "tab"), &non).unwrap().reponse
+    );
+
+    b.agir(&demande("reduire", "", ""), &non).unwrap();
+    // Réduite, elle se lit et s'actionne encore.
+    let r = b.agir(&demande("cliquer", "ajouter", ""), &non).unwrap();
+    assert!(r.reponse.to_string().contains("Compte 2"), "{}", r.reponse);
+    let r = b.agir(&demande("cliquer", "la croix", ""), &non).unwrap();
+    println!("{}", r.reponse);
+    assert!(!fenetres::lister().unwrap().iter().any(|x| x.hwnd == f.hwnd));
+    let _ = std::fs::remove_dir_all(&dossier);
+}
+
+#[test]
+fn menu_demarrer_et_lecteurs() {
+    if std::env::var_os("EMBRYON_TEST_BUREAU").is_none() {
+        return;
+    }
+    use embryon_bureau::mains::Mains;
+    let mut w = Windows::new().unwrap();
+    let v = w.installees().unwrap();
+    println!(
+        "{} applications, par exemple {:?}",
+        v.len(),
+        v.iter().take(5).collect::<Vec<_>>()
+    );
+    assert!(v.len() > 5);
+    println!("lecteurs : {:?}", w.lecteurs());
+}
