@@ -330,7 +330,18 @@ fn la_musique_d_une_application_chromium() {
         let lu = b.lire("platine", "").unwrap().reponse.to_string();
         println!("cachée, après {action} : {}", lu.contains(attendu));
         assert!(lu.contains(attendu), "{lu}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(etat("Platine").visible, 0, "remise à sa place");
+        assert!(etat("Rideau").active, "le clavier n'a pas bougé");
     }
+    let t = Instant::now();
+    let bouton = Demande {
+        element: "Pause".into(),
+        ..d("platine", "cliquer")
+    };
+    let r = b.agir(&bouton, &jamais).unwrap();
+    println!("clic, cachée, en {:?} : {}", t.elapsed(), r.reponse);
+    assert!(r.reponse.to_string().contains("Musique en pause"));
     b.agir(&d("rideau", "fermer"), &jamais).unwrap();
     let r = b.agir(&d("platine", "fermer"), &jamais).unwrap();
     println!("{}", r.reponse);

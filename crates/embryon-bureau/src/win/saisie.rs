@@ -9,10 +9,11 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WindowFromPoint,
-    GA_ROOT, GA_ROOTOWNER, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow,
+    GetWindowThreadProcessId, IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    ShowWindowAsync, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV, HWND_BOTTOM,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
 };
 
 use super::fenetres::{classe, est_a_moi, pid};
@@ -96,15 +97,29 @@ pub fn sans_deranger<T>(f: &Fenetre, geste: impl FnOnce() -> Result<T>) -> Resul
     r
 }
 
-/// Une fenêtre réduite, rouverte derrière toutes les autres sans prendre le clavier ; réduite à
-/// nouveau à la fin.
-pub struct Derriere(HWND);
+/// Une fenêtre rendue visible le temps d'une demande, sans lui donner le clavier, puis remise
+/// comme elle était.
+pub enum Montree {
+    /// Elle était réduite : rouverte derrière toutes les autres.
+    Reduite(HWND),
+    /// Elle était entièrement couverte : passée au-dessus un instant. La fenêtre qui était juste
+    /// devant elle dit où la remettre.
+    Couverte(HWND, HWND),
+}
 
-impl Derriere {
-    pub fn ouvrir(f: &Fenetre) -> Self {
+const SANS_BOUGER: SET_WINDOW_POS_FLAGS =
+    SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_ASYNCWINDOWPOS.0);
+
+impl Montree {
+    pub fn montrer(f: &Fenetre) -> Self {
         let w = h(f.hwnd);
         // SAFETY: fenêtre de la liste ; une fenêtre disparue est ignorée.
         unsafe {
+            if !f.reduite {
+                let devant = GetWindow(w, GW_HWNDPREV).unwrap_or(HWND_TOP);
+                let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SANS_BOUGER);
+                return Self::Couverte(w, devant);
+            }
             let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
             for _ in 0..20 {
                 pause(20);
@@ -112,26 +127,28 @@ impl Derriere {
                     break;
                 }
             }
-            let _ = SetWindowPos(
-                w,
-                Some(HWND_BOTTOM),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
+            let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SANS_BOUGER);
         }
-        Self(w)
+        Self::Reduite(w)
     }
 }
 
-impl Drop for Derriere {
+impl Drop for Montree {
     fn drop(&mut self) {
-        // SAFETY: comme à l'ouverture. Si Jérémie l'a prise entre-temps, elle lui reste.
+        // SAFETY: comme à l'ouverture. Si elle a maintenant le clavier, elle reste devant.
         unsafe {
-            if GetForegroundWindow() != self.0 {
-                let _ = ShowWindowAsync(self.0, SW_SHOWMINNOACTIVE);
+            let active = GetForegroundWindow();
+            match *self {
+                Self::Reduite(w) if active != w => {
+                    let _ = ShowWindowAsync(w, SW_SHOWMINNOACTIVE);
+                }
+                Self::Couverte(w, devant) => {
+                    let _ = SetWindowPos(w, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SANS_BOUGER);
+                    if active != w {
+                        let _ = SetWindowPos(w, Some(devant), 0, 0, 0, 0, SANS_BOUGER);
+                    }
+                }
+                _ => {}
             }
         }
     }

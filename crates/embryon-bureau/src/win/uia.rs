@@ -60,8 +60,8 @@ pub struct Uia {
     poignees: Vec<IUIAutomationElement>,
     /// Dernier réveil de chaque fenêtre (voir `elements`).
     reveils: HashMap<isize, Instant>,
-    /// Fenêtre réduite, rouverte le temps d'une demande.
-    ouverte: Option<super::saisie::Derriere>,
+    /// Fenêtre rendue visible le temps d'une demande.
+    montree: Option<super::saisie::Montree>,
 }
 
 // SAFETY: les objets client de l'accessibilité vivent dans l'appartement multifil (voir
@@ -192,7 +192,7 @@ impl Uia {
                 filtre,
                 poignees: Vec::new(),
                 reveils: HashMap::new(),
-                ouverte: None,
+                montree: None,
             })
         }
     }
@@ -211,12 +211,12 @@ impl Uia {
             .sous(h(f.hwnd))
             .with_context(|| format!("{} ne répond pas", f.programme))?;
         // Les applications faites avec Chromium (Tidal, Claude, Discord…) ne construisent leur
-        // contenu accessible qu'à la première lecture. Réduites, elles ne le tiennent plus à jour :
-        // les rouvrir derrière toutes les autres, sans clavier, jusqu'à la fin de la demande.
+        // contenu accessible qu'à la première lecture. Réduites ou entièrement couvertes, elles ne
+        // le tiennent plus à jour : les rendre visibles, sans clavier, jusqu'à la fin de la demande.
         if f.classe.starts_with("Chrome_WidgetWin") {
-            let rouvrir = f.reduite && self.ouverte.is_none();
-            if rouvrir {
-                self.ouverte = Some(super::saisie::Derriere::ouvrir(f));
+            let montrer = (f.reduite || f.visible == 0) && self.montree.is_none();
+            if montrer {
+                self.montree = Some(super::saisie::Montree::montrer(f));
             }
             let essai = self.reveils.get(&f.hwnd);
             let reveiller =
@@ -224,7 +224,7 @@ impl Uia {
             if reveiller {
                 self.reveils.insert(f.hwnd, Instant::now());
             }
-            let tours = match (rouvrir, reveiller) {
+            let tours = match (montrer, reveiller) {
                 (_, true) => 15,
                 (true, false) => 3,
                 _ => 0,
@@ -262,7 +262,7 @@ impl Uia {
     }
 
     pub fn finir(&mut self) {
-        self.ouverte = None;
+        self.montree = None;
     }
 
     fn poignee(&self, e: &Element) -> Result<&IUIAutomationElement> {
