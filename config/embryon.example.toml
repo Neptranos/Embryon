@@ -60,6 +60,7 @@ delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand 
 sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) : Gemma d'origine
 licences_nc = false          # sources libres : écarter les licences « pas d'usage commercial » (NC)
 licences_nd = false          # … et « pas de modification » (ND)
+donnees_sans_accord = false  # vrai = données libres sans ton accord (jamais de programme ni de modèle). À changer par toi seul.
 
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]

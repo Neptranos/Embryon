@@ -133,6 +133,9 @@ pub struct EvolutionConfig {
     pub licences_nc: bool,
     /// … et « pas de modification » (ND).
     pub licences_nd: bool,
+    /// Télécharger des DONNÉES libres (texte, exercices ; jamais de programme ni de modèle)
+    /// sans carte d'accord. Faux tant que Jérémie n'a pas dit oui.
+    pub donnees_sans_accord: bool,
 }
 
 impl Default for EvolutionConfig {
@@ -162,6 +165,7 @@ impl Default for EvolutionConfig {
             sans_censure: false,
             licences_nc: false,
             licences_nd: false,
+            donnees_sans_accord: false,
         }
     }
 }

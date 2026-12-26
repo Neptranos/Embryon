@@ -44,9 +44,17 @@ pub fn veiller(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let messages = memory.messages_depuis(depuis)?;
-    let Some(dernier) = messages.last().map(|m| m.0) else {
+    // Sans échange nouveau, elle creuse encore ses objectifs et son programme.
+    let dernier = messages.last().map(|m| m.0);
+    if dernier.is_none()
+        && crate::objectifs::sujets_de_veille(memory).is_empty()
+        && embryon_esprit::programme(memory)
+            .ok()
+            .flatten()
+            .is_none_or(|p| p.sujets.is_empty())
+    {
         return Ok(Vec::new());
-    };
+    }
     let echanges: Vec<(String, String)> = messages
         .iter()
         .map(|(_, _, role, texte)| (role.clone(), texte.clone()))
@@ -61,19 +69,24 @@ pub fn veiller(
     progres("Veille : je relis la journée…");
     let stop = Some(Arc::clone(arret));
     let place = (session.n_ctx() * 2).min(20_000);
-    let (r, stats) = session.a_part(veille::SYSTEME_SUJETS, &[], 0.0, stop.clone(), |s| {
-        s.ask(
-            &format!(
-                "Échanges de la journée :\n\n{}",
-                veille::transcription(&echanges, place)
-            ),
-            700,
-            |_| {},
-        )
-    })?;
-    if stats.interrompue {
-        return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
-    }
+    let r = if echanges.is_empty() {
+        String::new()
+    } else {
+        let (r, stats) = session.a_part(veille::SYSTEME_SUJETS, &[], 0.0, stop.clone(), |s| {
+            s.ask(
+                &format!(
+                    "Échanges de la journée :\n\n{}",
+                    veille::transcription(&echanges, place)
+                ),
+                700,
+                |_| {},
+            )
+        })?;
+        if stats.interrompue {
+            return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
+        }
+        r
+    };
     let sujets = veille::lire_sujets(&r);
     // Pas de nombre imposé : ceux qu'elle a choisis, ou ceux de son programme, bornés seulement
     // par le temps qu'elle s'est donné.
@@ -91,6 +104,16 @@ pub fn veiller(
                 recherche: s.clone(),
             });
         }
+    }
+    // Ses objectifs ouverts qui veulent découvrir ou retenir : n'importe quel sujet.
+    let mut lies: Vec<(String, String)> = Vec::new();
+    for (sujet, pourquoi, recherche, id) in crate::objectifs::sujets_de_veille(memory) {
+        lies.push((sujet.clone(), id));
+        sujets.push(veille::Sujet {
+            sujet,
+            pourquoi,
+            recherche,
+        });
     }
     let sujets = deja.choisir(sujets, max, &jour);
     let fin = programme.filter(|p| p.curiosite_min > 0).map(|p| {
@@ -168,6 +191,10 @@ pub fn veiller(
                     &texte,
                 )?;
                 let _ = memory.journal_add("veille", &format!("fiche « {} »", s.sujet));
+                if let Some((_, id)) = lies.iter().find(|(x, _)| *x == s.sujet) {
+                    let debut: String = fiche.chars().take(200).collect();
+                    let _ = crate::objectifs::fiche_rangee(memory, id, &debut);
+                }
                 faits.push(s.sujet.clone());
             }
             Ok(None) => {
@@ -180,7 +207,9 @@ pub fn veiller(
     }
     if !arret.load(Ordering::SeqCst) {
         // Interrompue : la journée sera relue, sans refaire les sujets déjà vus.
-        memory.set_meta(META_DERNIER, &dernier.to_string())?;
+        if let Some(d) = dernier {
+            memory.set_meta(META_DERNIER, &d.to_string())?;
+        }
     }
     memory.set_meta(META_DEJA, &serde_json::to_string(&deja)?)?;
     memory.set_meta(META_SOURCES, &serde_json::to_string(&registre)?)?;

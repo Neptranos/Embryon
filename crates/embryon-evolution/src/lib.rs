@@ -34,12 +34,14 @@ pub mod compilation;
 pub mod comprehension;
 pub mod concours;
 pub mod decontamination;
+pub mod donnees;
 pub mod entrainement;
 pub mod exemple;
 pub mod experience;
 pub mod langages;
 pub mod modele_base;
 pub mod nuit;
+pub mod objectifs;
 pub mod pratique;
 pub mod registre;
 pub mod rust;
@@ -68,4 +70,34 @@ pub trait Generateur {
     /// Perte moyenne par token (log-vraisemblance négative) de la **dernière** réponse
     /// (`assistant`) de `messages`, sachant ce qui précède.
     fn perte(&mut self, messages: &[Message]) -> Result<f64>;
+}
+
+/// Premier objet JSON équilibré d'une réponse du modèle (texte ou ``` autour, sur plusieurs
+/// lignes).
+pub fn objet_json(texte: &str) -> Option<&str> {
+    let debut = texte.find('{')?;
+    let (mut prof, mut chaine, mut echap) = (0usize, false, false);
+    for (i, c) in texte[debut..].char_indices() {
+        if chaine {
+            match c {
+                _ if echap => echap = false,
+                '\\' => echap = true,
+                '"' => chaine = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => chaine = true,
+            '{' => prof += 1,
+            '}' => {
+                prof -= 1;
+                if prof == 0 {
+                    return Some(&texte[debut..debut + i + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

@@ -397,3 +397,30 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
 - 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).
 - 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans une nouvelle PR.
+
+## Apprendre n'importe quel sujet (26/12, PR 16)
+
+Jérémie : « Tout domaine ou fonctionnement que je cite n'est que principe ». Plutôt qu'un cas de plus,
+un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon-runtime/src/objectifs.rs`) :
+
+- **Objectif** : un sujet libre, une raison (demande de Jérémie, projet, lacune constatée, curiosité) qui
+  pèse dans le partage du temps (4/3/2/1), un plan qu'elle écrit elle-même : découvrir, retenir, pratiquer,
+  entraîner un expert. Pas d'expert sans moyen de vérifier : elle retient en mémoire à la place.
+- **Découvrir n'a pas besoin d'examen** : une fiche de veille suffit, ce qu'elle a lu reste en mémoire.
+- **Recettes de données** (`exercices/donnees/<id>.toml`) écrites par elle : jeu Hugging Face, licence lue,
+  champs question/réponse/choix, contrôle nombre/texte/choix. Lecteur et vérification génériques : aucun jeu
+  codé à la main. Un cinquième de chaque jeu, tiré par empreinte, est son examen à elle (jamais pratiqué) ;
+  les questions proches de `exercices/examen/` sont écartées ; les jeux d'examen connus sont refusés.
+- **Garder ou abandonner** : atteint à 85 % (10 questions au moins) ; abandon après 3 mesures sans gain de
+  5 points, sauf une demande de Jérémie, où elle le lui dit au lieu d'abandonner.
+- **Nuit** : un quart de la séance va à ses objectifs ouverts ; la veille creuse aussi ses objectifs, même
+  sans échange nouveau dans la journée.
+- **Barrière** (décision de Jérémie du 26/12 : « au départ, je dois tout valider ») : tout téléchargement,
+  données comprises, attend son accord, sur une carte qui dit quoi, pourquoi, d'où, licence, taille, risque ;
+  les demandes d'un même objectif sont regroupées, et l'objectif continue avec ce qu'elle a déjà. Lui seul
+  peut lever la barrière pour les données (`[evolution] donnees_sans_accord` dans `embryon.toml`) ; programmes
+  et modèles restent soumis à son accord. Un test vérifie que ses outils ne peuvent pas écrire ce fichier et
+  qu'aucun code n'écrit ce réglage. Téléchargement par `scripts/windows/donnees.ps1` (API des lignes de
+  Hugging Face, données seulement, SHA-256 relevée à côté).
+- Reste à brancher dans la conversation (fil de l'audit) : outil « apprendre » (`objectifs::proposer`),
+  écrire une recette (`enregistrer_recette`), carte d'accord (`cartes_a_montrer`, `carte`, `repondre`).
