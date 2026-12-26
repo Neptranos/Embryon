@@ -17,10 +17,10 @@ pub struct VoiceConfig {
     pub wake_phrase: String,
     /// Similarité phonétique minimale (0 à 1) pour accepter la phrase de réveil.
     pub wake_threshold: f32,
-    /// Voix de synthèse (Supertonic 3 : 0-4 voix féminines F1-F5, 5-9 masculines M1-M5).
-    /// Par défaut F5 : douce, calme, posée.
+    /// Voix de l'ancien moteur Supertonic 3 (0-4 voix féminines F1-F5, 5-9 masculines M1-M5).
+    /// Par défaut F5 : douce, calme, posée. Pocket TTS n'a qu'une voix, Estelle.
     pub voice: i32,
-    /// Vitesse de parole (1 = normale ; un peu moins pour une voix plus calme).
+    /// Vitesse de parole de Supertonic (1 = normale ; un peu moins pour une voix plus calme).
     pub speed: f32,
     /// Étapes de synthèse (plus = meilleure qualité, plus lent).
     pub tts_steps: i32,
@@ -46,6 +46,11 @@ pub struct VoiceConfig {
     pub input_device: Option<String>,
     /// Sortie audio à utiliser (début du nom) ; sinon la sortie par défaut.
     pub output_device: Option<String>,
+    /// Moteur de synthèse : « pocket » (Pocket TTS de Kyutai, voix française Estelle, choisie par
+    /// Jérémie le 2026-12-25) ou « supertonic » (l'ancienne voix, gardée en secours).
+    pub moteur: String,
+    /// Pocket TTS en poids compressés (int8) : un peu plus rapide, un peu moins fidèle.
+    pub pocket_int8: bool,
 }
 
 impl Default for VoiceConfig {
@@ -70,6 +75,8 @@ impl Default for VoiceConfig {
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
+            moteur: "pocket".into(),
+            pocket_int8: false,
         }
     }
 }
@@ -110,7 +117,7 @@ fn toml_lite<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
 pub struct Download {
     /// Nom affiché.
     pub label: &'static str,
-    /// Adresse (versions publiées de sherpa-onnx sur GitHub).
+    /// Adresse (versions publiées de sherpa-onnx sur GitHub, ou Hugging Face pour Pocket TTS).
     pub url: &'static str,
     /// Fichier ou dossier attendu dans le dossier des modèles vocaux.
     pub target: &'static str,
@@ -122,12 +129,14 @@ pub struct Download {
 pub const STT_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 /// Dossier de Supertonic 3 (synthèse vocale, 31 langues dont le français ; licence MIT).
 pub const TTS_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+/// Dossier de Pocket TTS en français (Kyutai ; poids CC BY 4.0, voix « estelle » CC0).
+pub const POCKET_DIR: &str = "pocket-tts-fr";
 /// Détecteur de parole Silero VAD.
 pub const VAD_FILE: &str = "silero_vad.onnx";
 /// Empreinte vocale (WeSpeaker ResNet34, VoxCeleb ; indépendant de la langue).
 pub const SPEAKER_FILE: &str = "wespeaker_en_voxceleb_resnet34_LM.onnx";
 
-/// Modèles vocaux nécessaires (≈ 800 Mo au total).
+/// Modèles vocaux nécessaires (≈ 850 Mo au total).
 pub const DOWNLOADS: &[Download] = &[
     Download {
         label: "détection de parole (Silero VAD)",
@@ -165,6 +174,33 @@ pub const DOWNLOADS: &[Download] = &[
         target: STT_DIR,
         size_mb: 460,
     },
+    Download {
+        label: "voix d'Embryon (Pocket TTS, modèle français)",
+        url: concat!(
+            "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve",
+            "/1e08e6a23401048648a9fdcfde2f89348215c2a7/languages/french/model.safetensors"
+        ),
+        target: "pocket-tts-fr/model.safetensors",
+        size_mb: 219,
+    },
+    Download {
+        label: "voix d'Embryon (Pocket TTS, vocabulaire)",
+        url: concat!(
+            "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve",
+            "/8843db76457a91db32077edf8dfcd1c0e3e755fd/languages/french/tokenizer.json"
+        ),
+        target: "pocket-tts-fr/tokenizer.json",
+        size_mb: 1,
+    },
+    Download {
+        label: "voix d'Embryon (Pocket TTS, voix Estelle)",
+        url: concat!(
+            "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve",
+            "/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/french/embeddings/estelle.safetensors"
+        ),
+        target: "pocket-tts-fr/estelle.safetensors",
+        size_mb: 8,
+    },
 ];
 
 /// Chemins complets des modèles vocaux.
@@ -190,6 +226,9 @@ impl ModelPaths {
     }
     pub fn tts(&self, file: &str) -> PathBuf {
         self.dir.join(TTS_DIR).join(file)
+    }
+    pub fn pocket(&self, file: &str) -> PathBuf {
+        self.dir.join(POCKET_DIR).join(file)
     }
 
     /// Modèles absents.
@@ -234,7 +273,11 @@ impl ModelPaths {
                 .with_context(|| format!("décompression de {file}"))?;
                 std::fs::remove_file(&dest).ok();
             } else {
-                std::fs::rename(&dest, self.dir.join(d.target))?;
+                let target = self.dir.join(d.target);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(&dest, target)?;
             }
             if !self.dir.join(d.target).exists() {
                 bail!("{} introuvable après téléchargement", d.target);
@@ -287,10 +330,23 @@ mod tests {
     #[test]
     fn adresses_coherentes() {
         for d in DOWNLOADS {
+            let file = d.url.rsplit('/').next().unwrap();
+            if let Some(rest) = d.target.strip_prefix("pocket-tts-fr/") {
+                // Hugging Face, à une version figée (40 caractères hexadécimaux).
+                assert!(d.url.starts_with(
+                    "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/"
+                ));
+                let rev = d.url.split('/').nth(6).unwrap();
+                assert!(
+                    rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{rev}"
+                );
+                assert_eq!(file, rest);
+                continue;
+            }
             assert!(d
                 .url
                 .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
-            let file = d.url.rsplit('/').next().unwrap();
             assert!(file.starts_with(d.target), "{file} / {}", d.target);
         }
     }

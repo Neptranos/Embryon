@@ -487,11 +487,31 @@ fn speak_loop(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let say = |s: &str, gen: u64| {
-            match tts.speak(s) {
+            let sortie = player.control();
+            let vers = Resampler::new(tts.sample_rate(), player.sample_rate());
+            // Un peu d'avance avant de jouer : la voix ne doit pas hacher si le calcul traîne.
+            let avance = player.sample_rate() as usize * 3 / 10;
+            let mut attente = Vec::new();
+            let mut lancee = player.is_playing();
+            let stop = AtomicBool::new(false);
+            let r = tts.speak_stream(s, &stop, &mut |bloc| {
                 // Une interruption pendant la synthèse rend la phrase caduque.
-                Ok(sp) if generation.load(Ordering::SeqCst) == gen => player.enqueue(&sp),
-                Ok(_) => {}
-                Err(e) => emit(VoiceEvent::Error(format!("{e:#}"))),
+                if generation.load(Ordering::SeqCst) != gen {
+                    stop.store(true, Ordering::SeqCst);
+                    return;
+                }
+                attente.extend(vers.process(bloc, false));
+                if lancee || attente.len() >= avance {
+                    lancee = true;
+                    sortie.enqueue(std::mem::take(&mut attente));
+                }
+            });
+            if generation.load(Ordering::SeqCst) == gen {
+                attente.extend(vers.process(&[], true));
+                sortie.enqueue(attente);
+            }
+            if let Err(e) = r {
+                emit(VoiceEvent::Error(format!("{e:#}")));
             }
         };
         match cmd {

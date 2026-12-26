@@ -169,9 +169,7 @@ impl Player {
         } else {
             Resampler::new(speech.sample_rate, self.sample_rate).process(&speech.samples, true)
         };
-        let mut st = self.state.lock().unwrap();
-        st.queue.extend(samples);
-        self.playing.store(true, Ordering::SeqCst);
+        self.control().enqueue(samples);
     }
 
     /// Coupe la parole immédiatement et vide la file.
@@ -223,6 +221,16 @@ pub struct PlayerControl {
 }
 
 impl PlayerControl {
+    /// Ajoute du son déjà à la fréquence de la sortie.
+    pub fn enqueue(&self, samples: Vec<f32>) {
+        if samples.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        st.queue.extend(samples);
+        self.playing.store(true, Ordering::SeqCst);
+    }
+
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         st.queue.clear();
