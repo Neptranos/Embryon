@@ -6,7 +6,8 @@ les heures creuses. Tout reste sur le PC, chiffré ; Internet passe uniquement p
 intégré (moteur WebView2 + bloqueur des Shields de Brave, phase 4).
 
 Plan complet : [architecture et feuille de route](https://claude.ai/artifact/WVuvHjCLNhpube29VQg4Jf).
-Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
+Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md). Historique, mesures et choix techniques :
+[HISTORIQUE](docs/HISTORIQUE.md), [MESURES](docs/MESURES.md), [TECHNIQUE](docs/TECHNIQUE.md). Guide pour Claude : [CLAUDE.md](CLAUDE.md).
 
 ## Démarrer (Windows 11)
 
@@ -50,12 +51,16 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | `crates/embryon-memory` | Rust → C | coffre chiffré (Argon2id + XChaCha20-Poly1305), mémoire SQLCipher, recherche plein texte et vectorielle (sqlite-vec) |
 | `crates/embryon-runtime` | Rust | l'agent : conversation, contexte, souvenirs, outils, travail de fond |
 | `crates/embryon-evolution` | Rust | experts LoRA : exercices, banc, registre, aiguilleur |
+| `crates/embryon-epreuves` | Rust | tests exigeants : pièges, journée, endurance, examen, duel de modèles |
 | `crates/embryon-voice` | Rust → C++ | voix (sherpa-onnx) : réveil, reconnaissance, synthèse, empreinte |
+| `crates/embryon-pocket` | Rust | voix « Estelle » (Pocket TTS de Kyutai), sans réseau |
 | `crates/embryon-perception`, `-browser`, `-sandbox`, `-images`, `-medias`, `-avatar` | Rust | capteurs et appareils, navigateur, bac à sable WASM, images et vidéos, lecture de documents, avatar |
 | `apps/embryon-ui` | Rust + JS | la fenêtre (`embryon-fenetre`, Tauri 2) et l'avatar |
 | `apps/embryon-voix` | Rust | conversation vocale en console |
 | `apps/embryon` | Rust | l'exécutable `embryon` en ligne de commande |
 | `scripts/windows` | PowerShell | installation en un clic, tests |
+| `scripts/dev` | JS, Python | essai de la fenêtre dans Chromium, modèle minuscule pour tester l'agent |
+| `scripts/correctifs` | patch | corrections appliquées à QVAC Fabric à la compilation |
 | `data/lora-test` | JSONL | jeu de données du test LoRA (généré par `tools/generer_lora_test.py`) |
 | QVAC Fabric (téléchargé) | C++/Vulkan | fork de llama.cpp qui entraîne les LoRA en Vulkan, lancé par Embryon |
 
