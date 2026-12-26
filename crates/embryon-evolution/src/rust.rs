@@ -161,6 +161,7 @@ impl RustWasi {
             Ok(Issue {
                 reussi: false,
                 erreur,
+                ..Issue::default()
             })
         };
         // 1. Qu'est-ce que ce programme fait lire à rustc ?
@@ -217,6 +218,7 @@ impl RustWasi {
         )?;
         Ok(Issue {
             reussi: r.code == Some(0) && !r.temps_depasse,
+            sortie: r.sortie.clone(),
             erreur: if r.temps_depasse {
                 "temps dépassé".into()
             } else {
@@ -265,6 +267,13 @@ impl Verificateur for Executeurs {
             Some(v) => v.executer(langage, programme, limite),
             None => bail!("aucun bac à sable pour {langage:?}"),
         }
+    }
+
+    fn afficher(&self, langage: Langage, texte: &str) -> Option<String> {
+        self.liste
+            .iter()
+            .find(|v| v.langages().contains(&langage))
+            .and_then(|v| v.afficher(langage, texte))
     }
 }
 
