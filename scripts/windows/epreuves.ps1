@@ -6,7 +6,8 @@
     Sans argument : pièges, journée complète, puis examen. Interrompu (Ctrl+C, coupure), il
     suffit de relancer la même commande : l'examen reprend où il en était.
     Autres essais : EPREUVES.cmd duel A.gguf B.gguf, EPREUVES.cmd endurance --heures 6,
-    EPREUVES.cmd examen --rapide. Les rapports vont dans mesures\epreuves.
+    EPREUVES.cmd examen --rapide. Pour un duel complet, ajouter les lecteurs d'images :
+    --images mmprojA.gguf,mmprojB.gguf. Les rapports vont dans mesures\epreuves.
     La fenêtre d'Embryon doit être fermée : la carte ne peut pas tenir deux fois le modèle.
 #>
 $ErrorActionPreference = 'Stop'

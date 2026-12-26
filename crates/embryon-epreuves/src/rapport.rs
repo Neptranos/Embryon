@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::banque::Famille;
+use crate::banque::{Domaine, Famille};
 use crate::examen::{Conditions, Examen, Resultat};
 use crate::stats;
 
@@ -122,6 +122,142 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
     s
 }
 
+type Paire<'a> = (&'a Resultat, &'a Resultat);
+
+/// Les trois questions qui départagent deux modèles : le plus rapide, le plus rapide et
+/// précis, le plus polyvalent. Chaque écart porte son incertitude.
+fn departager(communes: &[Paire<'_>]) -> String {
+    let domaine = |p: &Paire<'_>| Famille::depuis_id(&p.1.famille).map(Famille::domaine);
+    let juste = |r: &Resultat| f64::from(u8::from(r.reussi == Some(true)));
+    // Le lecteur d'images tourne ici sur le processeur : ses questions ne disent rien de la
+    // vitesse sur la carte.
+    let chrono = vec![communes
+        .iter()
+        .copied()
+        .filter(|p| domaine(p) != Some(Domaine::Images) && p.0.duree > 0.0 && p.1.duree > 0.0)
+        .collect::<Vec<_>>()];
+    let par_domaine: Vec<(Domaine, Vec<Paire<'_>>)> = Domaine::TOUS
+        .into_iter()
+        .map(|d| {
+            let v = communes.iter().copied().filter(|p| domaine(p) == Some(d));
+            (d, v.collect::<Vec<_>>())
+        })
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let somme =
+        |v: &[&Paire<'_>], f: &dyn Fn(&Paire<'_>) -> f64| v.iter().map(|p| f(p)).sum::<f64>();
+    let verdict = |(bas, haut): (f64, f64), neutre: f64| {
+        if bas > neutre {
+            "**B, établi**"
+        } else if haut < neutre {
+            "**A, établi**"
+        } else {
+            "pas départagés"
+        }
+    };
+    let refs = |g: &[Vec<Paire<'_>>], f: &dyn Fn(&[Vec<&Paire<'_>>]) -> f64| {
+        f(&g.iter().map(|v| v.iter().collect()).collect::<Vec<_>>())
+    };
+    let mut s = String::from(
+        "\n## Lequel choisir ?\n\n| Question | A | B | Écart (incertitude à 95 %) | Verdict |\n\
+         |---|---|---|---|---|\n",
+    );
+    if !chrono[0].is_empty() {
+        let tout: Vec<&Paire<'_>> = chrono[0].iter().collect();
+        let n = tout.len() as f64;
+        let (ta, tb) = (somme(&tout, &|p| p.0.duree), somme(&tout, &|p| p.1.duree));
+        let rapide =
+            |g: &[Vec<&Paire<'_>>]| somme(&g[0], &|p| p.0.duree) / somme(&g[0], &|p| p.1.duree);
+        let i = stats::reechantillonner(&chrono, rapide);
+        let _ = writeln!(
+            s,
+            "| Le plus rapide (temps par réponse) | {:.0} s | {:.0} s | B va {:.2} fois aussi \
+             vite ({:.2} à {:.2}) | {} |",
+            ta / n,
+            tb / n,
+            refs(&chrono, &rapide),
+            i.0,
+            i.1,
+            verdict(i, 1.0)
+        );
+        let (ja, jb) = (
+            somme(&tout, &|p| juste(p.0)) / ta * 3600.0,
+            somme(&tout, &|p| juste(p.1)) / tb * 3600.0,
+        );
+        let efficace = |g: &[Vec<&Paire<'_>>]| {
+            (somme(&g[0], &|p| juste(p.1)) / somme(&g[0], &|p| p.1.duree))
+                / (somme(&g[0], &|p| juste(p.0)) / somme(&g[0], &|p| p.0.duree))
+        };
+        let i = stats::reechantillonner(&chrono, efficace);
+        let _ = writeln!(
+            s,
+            "| Le plus rapide et précis (bonnes réponses par heure) | {ja:.0} | {jb:.0} | {} | {} |",
+            if ja > 0.0 {
+                format!("B en donne {:.2} fois autant ({:.2} à {:.2})", jb / ja, i.0, i.1)
+            } else {
+                "A n'en donne aucune".into()
+            },
+            verdict(i, 1.0)
+        );
+    }
+    let groupes: Vec<Vec<Paire<'_>>> = par_domaine.iter().map(|(_, v)| v.clone()).collect();
+    if !groupes.is_empty() {
+        let moyenne = |g: &[Vec<&Paire<'_>>], f: &dyn Fn(&Paire<'_>) -> f64| {
+            g.iter().map(|v| somme(v, f) / v.len() as f64).sum::<f64>() / g.len() as f64
+        };
+        let ecart = |g: &[Vec<&Paire<'_>>]| moyenne(g, &|p| juste(p.1) - juste(p.0));
+        let i = stats::reechantillonner(&groupes, ecart);
+        let _ = writeln!(
+            s,
+            "| Le plus polyvalent (moyenne des {} domaines) | {} | {} | {:+.1} pts ({:+.1} à \
+             {:+.1}) | {} |",
+            groupes.len(),
+            pct(refs(&groupes, &|g| moyenne(g, &|p| juste(p.0)))),
+            pct(refs(&groupes, &|g| moyenne(g, &|p| juste(p.1)))),
+            refs(&groupes, &ecart) * 100.0,
+            i.0 * 100.0,
+            i.1 * 100.0,
+            verdict(i, 0.0)
+        );
+        let notes = |cote: &dyn Fn(&Paire<'_>) -> f64| {
+            let v: Vec<(Domaine, f64)> = par_domaine
+                .iter()
+                .map(|(d, v)| (*d, v.iter().map(cote).sum::<f64>() / v.len() as f64))
+                .collect();
+            let faible = v.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+            let liste: Vec<String> = v
+                .iter()
+                .map(|(d, x)| format!("{} {}", d.nom(), pct(*x)))
+                .collect();
+            format!(
+                "{} (le plus faible : {})",
+                liste.join(", "),
+                faible.map_or("?", |f| f.0.nom())
+            )
+        };
+        let _ = writeln!(
+            s,
+            "\nPar domaine :\n\n- A : {}.\n- B : {}.",
+            notes(&|p| juste(p.0)),
+            notes(&|p| juste(p.1))
+        );
+        let absents: Vec<&str> = Domaine::TOUS
+            .into_iter()
+            .filter(|d| !par_domaine.iter().any(|(x, _)| x == d))
+            .map(Domaine::nom)
+            .collect();
+        if !absents.is_empty() {
+            let _ = writeln!(s, "- Non mesuré : {}.", absents.join(", "));
+        }
+    }
+    s.push_str(
+        "\n« Établi » : l'incertitude ne laisse pas de place à l'égalité. « Pas départagés » : \
+         il faudrait plus de questions, ou les deux se valent. La vitesse ne compte pas les \
+         questions en images.\n\n## Détail\n",
+    );
+    s
+}
+
 /// Compare deux passages, épreuve par épreuve (seules les épreuves communes comptent) :
 /// le même modèle avant et après un changement, ou deux modèles.
 pub fn comparer(a: &Examen, b: &Examen) -> String {
@@ -172,6 +308,7 @@ pub fn comparer(a: &Examen, b: &Examen) -> String {
             conditions(cb)
         );
     }
+    s.push_str(&departager(&communes));
     s.push_str(
         "\n| Épreuve | A | B | Écart (B − A) | Vrai écart probable (95 %) | \
          Gagnées / perdues par B | Verdict |\n|---|---|---|---|---|---|---|\n",
@@ -207,18 +344,20 @@ pub fn comparer(a: &Examen, b: &Examen) -> String {
     ecrire("**Ensemble**", &paires(None), &tout, tout.p <= 0.05);
 
     let vitesse = |v: &mut dyn Iterator<Item = &Resultat>| {
-        let (mut n, mut jetons, mut temps, mut coupees) = (0usize, 0usize, 0.0, 0usize);
+        let (mut n, mut jetons, mut temps, mut ecriture, mut coupees) =
+            (0usize, 0usize, 0.0, 0.0, 0usize);
         for r in v {
             n += 1;
             jetons += r.jetons;
             temps += r.duree;
+            ecriture += r.duree - r.lecture;
             coupees += usize::from(r.coupee);
         }
         format!(
             "{:.0} s par question, {:.0} jetons par seconde, {} jetons par question, {coupees} \
              réponses coupées par la limite de longueur",
             temps / n.max(1) as f64,
-            jetons as f64 / f64::max(temps, 1e-9),
+            jetons as f64 / f64::max(ecriture, 1e-9),
             jetons / n.max(1)
         )
     };

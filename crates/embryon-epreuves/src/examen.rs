@@ -19,8 +19,10 @@ pub struct Reponse {
     pub texte: String,
     /// Jetons écrits, réflexion comprise.
     pub jetons: usize,
-    /// Secondes de calcul.
+    /// Secondes de calcul, lecture de la question comprise.
     pub duree: f64,
+    /// Dont lecture de la question (et de son image) ; 0 si le moteur ne le dit pas.
+    pub lecture: f64,
     /// Arrêtée par la limite de longueur.
     pub coupee: bool,
 }
@@ -57,7 +59,8 @@ pub trait Modele {
     /// Nom écrit dans le rapport (fichier du modèle, experts actifs).
     fn nom(&self) -> String;
     fn conditions(&self) -> Conditions;
-    fn repondre(&mut self, famille: Famille, consigne: &str) -> Result<Reponse>;
+    /// Une réponse à des outils s'écrit avec [`juge::ecrire_appels`].
+    fn repondre(&mut self, e: &Epreuve) -> Result<Reponse>;
 }
 
 /// Composition d'un examen. Deux examens de même composition sont comparables.
@@ -98,6 +101,8 @@ pub struct Resultat {
     pub coupee: bool,
     pub jetons: usize,
     pub duree: f64,
+    #[serde(default)]
+    pub lecture: f64,
     pub reponse: String,
 }
 
@@ -127,6 +132,25 @@ impl Examen {
             entete,
             resultats: v.into_values().collect(),
         })
+    }
+
+    /// Réunit plusieurs passages d'un même modèle (familles posées en plusieurs fois).
+    pub fn reunir(passages: Vec<Examen>) -> Result<Self> {
+        let mut v = passages.into_iter();
+        let mut e = v.next().context("aucun examen")?;
+        for p in v {
+            if p.entete.modele != e.entete.modele || p.entete.conditions != e.entete.conditions {
+                bail!(
+                    "{} et {} ne sont pas le même modèle dans les mêmes conditions",
+                    e.entete.modele,
+                    p.entete.modele
+                );
+            }
+            let deja: HashSet<String> = e.resultats.iter().map(|r| r.id.clone()).collect();
+            e.resultats
+                .extend(p.resultats.into_iter().filter(|r| !deja.contains(&r.id)));
+        }
+        Ok(e)
     }
 
     /// Résultats d'une famille.
@@ -287,13 +311,15 @@ pub fn passer(
             coupee: false,
             jetons: 0,
             duree: 0.0,
+            lecture: 0.0,
             reponse: String::new(),
         };
-        match modele.repondre(e.famille, &e.consigne) {
+        match modele.repondre(e) {
             Ok(rep) => {
                 r.coupee = rep.coupee;
                 r.jetons = rep.jetons;
                 r.duree = rep.duree;
+                r.lecture = rep.lecture;
                 if !matches!(e.correction, Correction::Neuf { .. }) {
                     match juge.juger(e, &rep.texte)? {
                         Avis::Juste => r.reussi = Some(true),

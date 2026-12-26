@@ -142,13 +142,14 @@ pub fn fabriquer(
         .questions
         .into_iter()
         .map(|q| Epreuve {
-            id: format!("neuf-{}", q.id),
-            famille: Famille::Neufs,
             niveau: q.niveau,
-            consigne: q.question,
-            correction: Correction::Neuf { jeton: q.jeton },
             solution: q.reponse,
-            fausses: Vec::new(),
+            ..Epreuve::nouvelle(
+                format!("neuf-{}", q.id),
+                Famille::Neufs,
+                q.question,
+                Correction::Neuf { jeton: q.jeton },
+            )
         })
         .collect();
     // Un genre après l'autre dans chaque tour : un échantillon garde tous les genres.

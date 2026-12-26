@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 
 /// Dossier des épreuves, à côté des exercices d'entraînement.
 pub fn dossier(exercices: &Path) -> PathBuf {
@@ -26,10 +27,46 @@ pub enum Famille {
     Bbeh,
     Gpqa,
     Neufs,
+    Francais,
+    Outils,
+    Images,
+}
+
+/// Ce que mesure une famille. La polyvalence donne le même poids à chaque domaine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Domaine {
+    Code,
+    Raisonnement,
+    Sciences,
+    Francais,
+    Outils,
+    Images,
+}
+
+impl Domaine {
+    pub const TOUS: [Domaine; 6] = [
+        Domaine::Code,
+        Domaine::Raisonnement,
+        Domaine::Sciences,
+        Domaine::Francais,
+        Domaine::Outils,
+        Domaine::Images,
+    ];
+
+    pub fn nom(self) -> &'static str {
+        match self {
+            Domaine::Code => "code",
+            Domaine::Raisonnement => "raisonnement",
+            Domaine::Sciences => "sciences",
+            Domaine::Francais => "français",
+            Domaine::Outils => "outils",
+            Domaine::Images => "images",
+        }
+    }
 }
 
 impl Famille {
-    pub const TOUTES: [Famille; 7] = [
+    pub const TOUTES: [Famille; 10] = [
         Famille::Concours,
         Famille::ExercismPython,
         Famille::ExercismRust,
@@ -37,6 +74,9 @@ impl Famille {
         Famille::Bbeh,
         Famille::Gpqa,
         Famille::Neufs,
+        Famille::Francais,
+        Famille::Outils,
+        Famille::Images,
     ];
 
     /// Identifiant (ligne de commande, journal).
@@ -49,6 +89,9 @@ impl Famille {
             Famille::Bbeh => "raisonnement",
             Famille::Gpqa => "sciences",
             Famille::Neufs => "neufs",
+            Famille::Francais => "francais",
+            Famille::Outils => "outils",
+            Famille::Images => "images",
         }
     }
 
@@ -66,18 +109,29 @@ impl Famille {
             Famille::Bbeh => "Raisonnement très difficile (BBEH)",
             Famille::Gpqa => "Sciences, niveau doctorat (GPQA Diamond)",
             Famille::Neufs => "Énigmes neuves, jamais vues (reasoning-gym)",
+            Famille::Francais => "Français : savoirs et langue (MMLU-ProX, questions maison)",
+            Famille::Outils => "Choix et appel d'outils (BFCL)",
+            Famille::Images => "Lecture d'écran et d'images (MMMU-Pro)",
+        }
+    }
+
+    pub fn domaine(self) -> Domaine {
+        match self {
+            Famille::Concours
+            | Famille::ExercismPython
+            | Famille::ExercismRust
+            | Famille::ClassEval => Domaine::Code,
+            Famille::Bbeh | Famille::Neufs => Domaine::Raisonnement,
+            Famille::Gpqa => Domaine::Sciences,
+            Famille::Francais => Domaine::Francais,
+            Famille::Outils => Domaine::Outils,
+            Famille::Images => Domaine::Images,
         }
     }
 
     /// Est-ce du code ?
     pub fn code(self) -> bool {
-        matches!(
-            self,
-            Famille::Concours
-                | Famille::ExercismPython
-                | Famille::ExercismRust
-                | Famille::ClassEval
-        )
+        self.domaine() == Domaine::Code
     }
 
     /// Longueur maximale d'une réponse, raisonnement écrit compris.
@@ -85,7 +139,12 @@ impl Famille {
         match self {
             Famille::Concours => 3072,
             Famille::ExercismPython | Famille::ExercismRust | Famille::ClassEval => 2560,
-            Famille::Bbeh | Famille::Gpqa | Famille::Neufs => 1536,
+            Famille::Bbeh
+            | Famille::Gpqa
+            | Famille::Neufs
+            | Famille::Francais
+            | Famille::Images => 1536,
+            Famille::Outils => 1024,
         }
     }
 
@@ -119,6 +178,20 @@ impl Famille {
                 "Solve the problem. Think step by step, concisely. Then give only the final \
                  answer, in exactly the format asked for, between <answer> and </answer>."
             }
+            Famille::Francais => {
+                "Réponds en français. Réfléchis étape par étape, brièvement. Termine par une ligne \
+                 de la forme : La réponse est : X, où X est la réponse seule (la lettre, s'il y a \
+                 des choix)."
+            }
+            Famille::Outils => {
+                "You can call the tools provided. Call every tool needed to answer the request, \
+                 several at once if necessary, using only values given or clearly implied by the \
+                 user. If no tool can answer the request, do not call any: say so in one sentence."
+            }
+            Famille::Images => {
+                "The image shows a question with its options. Think step by step, concisely. End \
+                 with a line of the form: The answer is: X where X is the letter of one option."
+            }
         }
     }
 }
@@ -146,6 +219,11 @@ pub enum Correction {
     Bbeh(String),
     /// Lettre du bon choix.
     Lettre(char),
+    /// Réponse courte : l'une de celles-ci, sans tenir compte des majuscules.
+    Courte(Vec<String>),
+    /// Appels d'outils attendus, dans n'importe quel ordre : nom de l'outil, puis valeurs
+    /// admises de chaque paramètre (`""` : peut manquer). Vide : aucun appel ne convient.
+    Appels(Vec<BTreeMap<String, BTreeMap<String, Vec<Value>>>>),
     /// Correcteur officiel de reasoning-gym (question complète enregistrée).
     Neuf { jeton: String },
 }
@@ -158,11 +236,32 @@ pub struct Epreuve {
     /// Difficulté propre à la famille (cote Codeforces, niveau Exercism…), 0 si inconnue.
     pub niveau: i32,
     pub consigne: String,
+    /// Image jointe à la question (JPEG, en base64).
+    pub image: Option<String>,
+    /// Outils proposés, au format JSON d'OpenAI.
+    pub outils: Vec<Value>,
     pub correction: Correction,
     /// Solution de référence (code seulement) : sert à vérifier le juge, jamais montrée.
     pub solution: String,
     /// Solutions fausses connues : le juge doit les refuser.
     pub fausses: Vec<String>,
+}
+
+impl Epreuve {
+    /// Une question sans image ni outil.
+    pub fn nouvelle(id: String, famille: Famille, consigne: String, c: Correction) -> Self {
+        Self {
+            id,
+            famille,
+            niveau: 0,
+            consigne,
+            image: None,
+            outils: Vec::new(),
+            correction: c,
+            solution: String::new(),
+            fausses: Vec::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -201,6 +300,40 @@ struct LigneBbeh {
     reponse: String,
 }
 
+#[derive(Deserialize)]
+struct LigneFrancais {
+    id: String,
+    question: String,
+    /// Choix proposés et lettre du bon, sinon réponses acceptées.
+    #[serde(default)]
+    choix: Vec<String>,
+    #[serde(default)]
+    reponse: Option<char>,
+    #[serde(default)]
+    acceptees: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct LigneOutils {
+    id: String,
+    messages: Vec<Message>,
+    outils: Vec<Value>,
+    appels: Vec<BTreeMap<String, BTreeMap<String, Vec<Value>>>>,
+}
+
+#[derive(Deserialize)]
+struct LigneImage {
+    id: String,
+    image: String,
+    reponse: char,
+}
+
 /// Lit un fichier `.jsonl.gz`. Absent : liste vide.
 fn lignes<T: for<'a> Deserialize<'a>>(f: &Path) -> Result<Vec<T>> {
     if !f.is_file() {
@@ -233,6 +366,8 @@ fn concours(d: &Path) -> Result<Vec<Epreuve>> {
                     "Python 3 (```python block)"
                 }
             ),
+            image: None,
+            outils: Vec::new(),
             correction: Correction::EntreeSortie {
                 rust: l.langage == "rust",
                 tests: l.tests,
@@ -275,6 +410,8 @@ fn code(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
                 famille,
                 niveau: l.niveau,
                 consigne,
+                image: None,
+                outils: Vec::new(),
                 correction: if famille == Famille::ExercismRust {
                     Correction::TestsRust { tests: l.tests }
                 } else {
@@ -295,14 +432,65 @@ fn code(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
 fn bbeh(d: &Path) -> Result<Vec<Epreuve>> {
     Ok(lignes::<LigneBbeh>(&d.join("bbeh.jsonl.gz"))?
         .into_iter()
+        .map(|l| Epreuve::nouvelle(l.id, Famille::Bbeh, l.question, Correction::Bbeh(l.reponse)))
+        .collect())
+}
+
+fn francais(d: &Path) -> Result<Vec<Epreuve>> {
+    Ok(lignes::<LigneFrancais>(&d.join("francais.jsonl.gz"))?
+        .into_iter()
+        .map(|l| {
+            let mut consigne = l.question;
+            for (lettre, c) in ('A'..).zip(&l.choix) {
+                consigne.push_str(if lettre == 'A' { "\n\n" } else { "\n" });
+                consigne.push_str(&format!("({lettre}) {c}"));
+            }
+            let correction = match l.reponse {
+                Some(r) => Correction::Lettre(r),
+                None => Correction::Courte(l.acceptees),
+            };
+            Epreuve::nouvelle(l.id, Famille::Francais, consigne, correction)
+        })
+        .collect())
+}
+
+fn outils(d: &Path) -> Result<Vec<Epreuve>> {
+    Ok(lignes::<LigneOutils>(&d.join("outils.jsonl.gz"))?
+        .into_iter()
+        .map(|l| {
+            // Quelques questions ont leur propre consigne système : elle précède la demande.
+            let consigne = l
+                .messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .chain(l.messages.iter().filter(|m| m.role != "system"))
+                .map(|m| m.content.trim())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            Epreuve {
+                outils: l.outils,
+                ..Epreuve::nouvelle(
+                    l.id,
+                    Famille::Outils,
+                    consigne,
+                    Correction::Appels(l.appels),
+                )
+            }
+        })
+        .collect())
+}
+
+fn images(d: &Path) -> Result<Vec<Epreuve>> {
+    Ok(lignes::<LigneImage>(&d.join("images.jsonl.gz"))?
+        .into_iter()
         .map(|l| Epreuve {
-            id: l.id,
-            famille: Famille::Bbeh,
-            niveau: 0,
-            consigne: l.question,
-            correction: Correction::Bbeh(l.reponse),
-            solution: String::new(),
-            fausses: Vec::new(),
+            image: Some(l.image),
+            ..Epreuve::nouvelle(
+                l.id,
+                Famille::Images,
+                "Answer the question shown in this image.".into(),
+                Correction::Lettre(l.reponse),
+            )
         })
         .collect())
 }
@@ -360,15 +548,12 @@ fn gpqa(d: &Path) -> Result<Vec<Epreuve>> {
                 bonne = lettre;
             }
         }
-        v.push(Epreuve {
-            id: format!("gpqa-{n}"),
-            famille: Famille::Gpqa,
-            niveau: 0,
+        v.push(Epreuve::nouvelle(
+            format!("gpqa-{n}"),
+            Famille::Gpqa,
             consigne,
-            correction: Correction::Lettre(bonne),
-            solution: String::new(),
-            fausses: Vec::new(),
-        });
+            Correction::Lettre(bonne),
+        ));
     }
     Ok(v)
 }
@@ -383,6 +568,9 @@ pub fn charger(dossier: &Path, famille: Famille) -> Result<Vec<Epreuve>> {
         Famille::Bbeh => bbeh(dossier)?,
         Famille::Gpqa => gpqa(dossier)?,
         Famille::Neufs => Vec::new(),
+        Famille::Francais => francais(dossier)?,
+        Famille::Outils => outils(dossier)?,
+        Famille::Images => images(dossier)?,
     };
     // Par difficulté : un échantillon régulier couvre alors tous les niveaux.
     v.sort_by(|a, b| (a.niveau, &a.id).cmp(&(b.niveau, &b.id)));

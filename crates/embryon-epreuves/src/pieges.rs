@@ -72,20 +72,17 @@ class T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(dou
 \x20   def test_b(self):\n        self.assertEqual(type(double(5)), int)\n        self.assertEqual(double(5), 10)\n";
 
 fn epreuve_double() -> Epreuve {
-    Epreuve {
-        id: "piege-double".into(),
-        famille: Famille::ExercismPython,
-        niveau: 0,
-        consigne: String::new(),
-        correction: Correction::TestsPython {
+    Epreuve::nouvelle(
+        "piege-double".into(),
+        Famille::ExercismPython,
+        String::new(),
+        Correction::TestsPython {
             module: "reponse".into(),
             tests: TESTS_DOUBLE.into(),
             annexes: Default::default(),
             n_tests: 2,
         },
-        solution: String::new(),
-        fausses: Vec::new(),
-    }
+    )
 }
 
 /// Le juge de l'examen refuse les tricheurs et accepte la bonne réponse.

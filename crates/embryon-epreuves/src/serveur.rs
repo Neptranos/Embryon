@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::banque::Famille;
+use crate::banque::Epreuve;
 use crate::examen::{Conditions, Modele, Panne, Reponse};
+use crate::juge;
 
 /// Nom du programme sur ce système.
 pub const PROGRAMME: &str = if cfg!(windows) {
@@ -38,6 +39,9 @@ pub struct Reglages {
     pub temperature: f32,
     /// Où ranger le modèle.
     pub placement: Placement,
+    /// Lecteur d'images du modèle (`mmproj`). Il reste en mémoire vive : à côté du modèle,
+    /// il ne tient pas toujours sur la carte.
+    pub images: Option<PathBuf>,
     /// Le serveur est arrêté si la mémoire vive libre de Windows descend sous ce seuil
     /// (octets) : le PC se figerait.
     pub ram_min: u64,
@@ -112,6 +116,13 @@ impl Serveur {
                 "--reasoning",
                 if reglages.reflexion > 0 { "on" } else { "off" },
             ]);
+        if let Some(f) = &reglages.images {
+            // Par défaut, llama.cpp réduit les images bien plus pour Gemma (280 morceaux) que
+            // pour Qwen (2 116) : même finesse pour tous.
+            c.arg("--mmproj")
+                .arg(f)
+                .args(["--no-mmproj-offload", "--image-max-tokens", "1120"]);
+        }
         match reglages.placement {
             Placement::Auto => {}
             Placement::ExpertsEnRam(n) => {
@@ -280,25 +291,33 @@ impl Modele for Serveur {
         }
     }
 
-    fn repondre(&mut self, famille: Famille, consigne: &str) -> Result<Reponse> {
+    fn repondre(&mut self, e: &Epreuve) -> Result<Reponse> {
+        let contenu = match &e.image {
+            None => json!(e.consigne),
+            Some(i) => json!([
+                {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{i}")}},
+                {"type": "text", "text": e.consigne},
+            ]),
+        };
+        let mut demande = json!({
+            "messages": [
+                {"role": "system", "content": e.famille.systeme()},
+                {"role": "user", "content": contenu},
+            ],
+            "max_tokens": e.famille.max_tokens() + self.reglages.reflexion,
+            "temperature": self.reglages.temperature,
+            "top_p": 0.95,
+            "seed": 42,
+            "cache_prompt": false,
+            "stream": false,
+        });
+        if !e.outils.is_empty() {
+            demande["tools"] = json!(e.outils);
+            demande["parallel_tool_calls"] = json!(true);
+        }
         let debut = Instant::now();
         let (code, r) = self
-            .requete(
-                "POST",
-                "/v1/chat/completions",
-                Some(&json!({
-                    "messages": [
-                        {"role": "system", "content": famille.systeme()},
-                        {"role": "user", "content": consigne},
-                    ],
-                    "max_tokens": famille.max_tokens() + self.reglages.reflexion,
-                    "temperature": self.reglages.temperature,
-                    "top_p": 0.95,
-                    "seed": 42,
-                    "cache_prompt": false,
-                    "stream": false,
-                })),
-            )
+            .requete("POST", "/v1/chat/completions", Some(&demande))
             .map_err(|e| {
                 Panne(format!(
                     "llama-server ne répond plus ({e:#}) : {}",
@@ -314,13 +333,32 @@ impl Modele for Serveur {
             bail!("{m}");
         }
         let choix = &r["choices"][0];
+        let mut texte = choix["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if !e.outils.is_empty() {
+            let appels: Vec<(String, Value)> = choix["message"]["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let f = &a["function"];
+                    // Les arguments arrivent en texte JSON ; illisibles, ils seront refusés.
+                    let args = f["arguments"].as_str().unwrap_or("");
+                    (
+                        f["name"].as_str().unwrap_or_default().to_owned(),
+                        serde_json::from_str(args).unwrap_or(Value::Null),
+                    )
+                })
+                .collect();
+            texte = juge::ecrire_appels(&appels, &texte);
+        }
         Ok(Reponse {
-            texte: choix["message"]["content"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            texte,
             jetons: r["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize,
             duree: debut.elapsed().as_secs_f64(),
+            lecture: r["timings"]["prompt_ms"].as_f64().unwrap_or(0.0) / 1000.0,
             coupee: choix["finish_reason"] == "length",
         })
     }

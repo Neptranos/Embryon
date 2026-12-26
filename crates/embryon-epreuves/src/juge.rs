@@ -8,6 +8,7 @@
 //!   hasard et le nombre exact de tests passés. Un arrêt prématuré, un test sauté ou un
 //!   test retiré donne donc « raté ».
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use embryon_sandbox::{Bac, Limites, Python, Resultat};
+use serde_json::{json, Map, Value};
 
 use crate::banque::{Correction, Epreuve};
 
@@ -162,6 +164,15 @@ impl Juge {
                 Some(x) => Avis::Faux(format!("choix {x} au lieu de {l}")),
                 None => Avis::Faux("aucun choix donné".into()),
             }),
+            Correction::Courte(v) => {
+                let r = courte(reponse_finale(reponse).lines().next().unwrap_or(""));
+                Ok(if v.iter().any(|a| courte(a) == r) {
+                    Avis::Juste
+                } else {
+                    Avis::Faux(format!("« {r} » au lieu de « {} »", v.join(" » ou « ")))
+                })
+            }
+            Correction::Appels(attendus) => Ok(appels_justes(attendus, reponse)),
             Correction::Neuf { .. } => bail!("une épreuve neuve se note en lot"),
         }
     }
@@ -426,6 +437,11 @@ fn reponse_finale(texte: &str) -> &str {
         "The final answer is ",
         "The final answer is: ",
         "The answer is ",
+        "La réponse est ",
+        "La réponse est :",
+        "la réponse est :",
+        "La réponse est\u{a0}:",
+        "La réponse est\u{202f}:",
     ] {
         if let Some(i) = r.rfind(p) {
             r = r[i + p.len()..].trim();
@@ -474,9 +490,107 @@ pub fn bbeh_juste(reponse: &str, attendu: &str) -> bool {
         || r.strip_suffix('?') == Some(a)
 }
 
-/// Lettre choisie (GPQA).
+/// Réponse courte sans sa ponctuation ni ses majuscules ; les accents comptent.
+fn courte(r: &str) -> String {
+    let r = r
+        .replace('’', "'")
+        .replace(
+            ['*', '`', '«', '»', '"', '“', '”', '\u{a0}', '\u{202f}'],
+            " ",
+        )
+        .to_lowercase();
+    let r = r.split_whitespace().collect::<Vec<_>>().join(" ");
+    r.trim_matches(|c: char| matches!(c, ' ' | '.' | ':' | '!' | ','))
+        .to_owned()
+}
+
+/// Met les appels d'outils d'un modèle, et le texte qui les accompagne, sous la forme que
+/// le juge relit. `appels` : nom de l'outil, arguments.
+pub fn ecrire_appels(appels: &[(String, Value)], texte: &str) -> String {
+    let appels: Vec<Value> = appels
+        .iter()
+        .map(|(nom, arguments)| json!({"nom": nom, "arguments": arguments}))
+        .collect();
+    json!({"appels": appels, "texte": texte}).to_string()
+}
+
+/// Compare les appels d'outils à ceux attendus, comme le fait BFCL (`ast_checker.py`,
+/// Apache-2.0) : mêmes outils, valeurs admises, ordre libre.
+fn appels_justes(
+    attendus: &[BTreeMap<String, BTreeMap<String, Vec<Value>>>],
+    reponse: &str,
+) -> Avis {
+    let Ok(r) = serde_json::from_str::<Value>(reponse) else {
+        return Avis::Faux("réponse illisible".into());
+    };
+    let mut faits: Vec<&Value> = r["appels"].as_array().into_iter().flatten().collect();
+    if faits.len() != attendus.len() {
+        return Avis::Faux(format!(
+            "{} appels au lieu de {}",
+            faits.len(),
+            attendus.len()
+        ));
+    }
+    for a in attendus {
+        for (nom, parametres) in a {
+            let bon = faits.iter().position(|f| {
+                f["nom"] == nom.as_str()
+                    && f["arguments"]
+                        .as_object()
+                        .is_some_and(|args| arguments_justes(args, parametres))
+            });
+            match bon {
+                Some(i) => {
+                    faits.remove(i);
+                }
+                None => return Avis::Faux(format!("pas d'appel correct à {nom}")),
+            }
+        }
+    }
+    Avis::Juste
+}
+
+fn arguments_justes(faits: &Map<String, Value>, admis: &BTreeMap<String, Vec<Value>>) -> bool {
+    faits
+        .iter()
+        .all(|(k, v)| admis.get(k).is_some_and(|a| a.iter().any(|x| pareil(v, x))))
+        && admis
+            .iter()
+            .all(|(k, a)| faits.contains_key(k) || a.iter().any(|x| x == ""))
+}
+
+/// Une valeur est-elle celle admise ? Ni la ponctuation ni les majuscules ne comptent. Les
+/// objets admis donnent, pour chaque clé, une liste de valeurs possibles.
+fn pareil(v: &Value, admis: &Value) -> bool {
+    let simple = |s: &str| {
+        s.replace([' ', ',', '.', '/', '-', '_', '*', '^'], "")
+            .to_lowercase()
+            .replace('\'', "\"")
+    };
+    match (v, admis) {
+        (Value::String(a), Value::String(b)) => simple(a) == simple(b),
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| pareil(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let possible = |v: &Value, p: &Value| match p {
+                Value::Array(l) => l.iter().any(|x| pareil(v, x)) || pareil(v, p),
+                p => pareil(v, p),
+            };
+            a.iter()
+                .all(|(k, v)| b.get(k).is_some_and(|p| possible(v, p)))
+                && b.iter().all(|(k, p)| {
+                    a.contains_key(k) || p.as_array().is_some_and(|l| l.iter().any(|x| x == ""))
+                })
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// Lettre choisie parmi des choix (A à J).
 fn lettre(reponse: &str) -> Option<char> {
-    if !reponse.contains("nswer is") {
+    if !reponse.contains("nswer is") && !reponse.contains("a réponse est") {
         return None;
     }
     let r = sans_latex(reponse_finale(reponse).lines().next()?.trim());
@@ -485,7 +599,7 @@ fn lettre(reponse: &str) -> Option<char> {
         .filter(|m| !m.is_empty() && *m != "boxed" && *m != "text");
     let m = mots.next()?;
     let c = m.chars().next()?.to_ascii_uppercase();
-    (m.len() == 1 && ('A'..='D').contains(&c)).then_some(c)
+    (m.len() == 1 && ('A'..='J').contains(&c)).then_some(c)
 }
 
 /// Réponse d'une énigme neuve : le contenu de `<answer>…</answer>`.
@@ -544,8 +658,59 @@ mod tests {
         assert_eq!(lettre("… The answer is: C"), Some('C'));
         assert_eq!(lettre("The answer is: **(b)**."), Some('B'));
         assert_eq!(lettre("The answer is: $\\boxed{D}$"), Some('D'));
+        assert_eq!(lettre("Donc…\nLa réponse est : **J**"), Some('J'));
+        assert_eq!(lettre("La réponse est\u{202f}: (B) le lion"), Some('B'));
         assert_eq!(lettre("I think A"), None);
         assert_eq!(lettre("The answer is: Democracy"), None);
+    }
+
+    #[test]
+    fn reponses_courtes() {
+        assert_eq!(courte(" **« Quoi qu’ »**."), "quoi qu'");
+        assert_ne!(courte("coute"), courte("coûté"));
+    }
+
+    #[test]
+    fn appels_d_outils() {
+        let attendus: Vec<BTreeMap<String, BTreeMap<String, Vec<Value>>>> =
+            serde_json::from_value(json!([
+                {"meteo": {"ville": ["Paris, France", "Paris"], "unite": ["celsius", ""]}},
+                {"meteo": {"ville": ["Lyon"], "options": [{"jours": [2, 3], "x": ["", 1]}, ""]}}
+            ]))
+            .unwrap();
+        let juste = |v: Value| {
+            let v: Vec<(String, Value)> = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| ("meteo".to_owned(), x.clone()))
+                .collect();
+            matches!(
+                appels_justes(&attendus, &ecrire_appels(&v, "")),
+                Avis::Juste
+            )
+        };
+        // Ordre libre, ponctuation et majuscules ignorées, 2.0 vaut 2.
+        assert!(juste(
+            json!([{"ville": "lyon", "options": {"jours": 2.0}}, {"ville": "paris france"}])
+        ));
+        assert!(!juste(json!([{"ville": "Lyon"}])));
+        assert!(!juste(json!([{"ville": "Lyon"}, {"ville": "Lyon"}])));
+        assert!(!juste(
+            json!([{"ville": "Lyon"}, {"ville": "Paris", "inconnu": 1}])
+        ));
+        assert!(!juste(
+            json!([{"ville": "Lyon", "options": {}}, {"ville": "Paris"}])
+        ));
+        // Aucun outil ne convient : répondre sans appel est juste.
+        assert!(matches!(
+            appels_justes(&[], &ecrire_appels(&[], "Aucun outil.")),
+            Avis::Juste
+        ));
+        assert!(!matches!(
+            appels_justes(&[], &ecrire_appels(&[("meteo".into(), json!({}))], "")),
+            Avis::Juste
+        ));
     }
 
     #[test]

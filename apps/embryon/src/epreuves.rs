@@ -4,7 +4,8 @@
 //! embryon epreuves tout               pièges, journée complète, puis examen
 //! embryon epreuves examen             mesurer l'intelligence (reprend après une coupure)
 //! embryon epreuves duel A.gguf B.gguf départager deux modèles à conditions égales
-//! embryon epreuves comparer A B       comparer deux examens déjà passés
+//! embryon epreuves comparer A B       comparer deux examens déjà passés (A : un fichier
+//!                                     .jsonl, ou plusieurs séparés par des virgules)
 //! embryon epreuves pieges             essayer de tromper Embryon (sans carte graphique)
 //! embryon epreuves journee            une journée complète, en accéléré
 //! embryon epreuves endurance          la faire tourner des heures
@@ -47,8 +48,14 @@ enum Action {
     Examen(ArgsExamen),
     /// Départage deux modèles GGUF : même programme, mêmes questions, mêmes limites.
     Duel(ArgsDuel),
-    /// Compare deux examens déjà passés (fichiers .jsonl).
-    Comparer { a: PathBuf, b: PathBuf },
+    /// Compare deux examens déjà passés (fichiers .jsonl). Un examen passé en plusieurs fois
+    /// se donne en plusieurs fichiers, séparés par des virgules.
+    Comparer {
+        #[arg(value_parser = fichiers)]
+        a: Fichiers,
+        #[arg(value_parser = fichiers)]
+        b: Fichiers,
+    },
     /// Essaie de tromper le bac à sable, le banc de la nuit et le coffre.
     Pieges,
     /// Une journée complète en accéléré : longue conversation, images, voix, apprentissage,
@@ -64,6 +71,25 @@ enum Action {
     EnfantAgent { dossier: PathBuf },
 }
 
+/// Fichiers séparés par des virgules.
+#[derive(Clone)]
+struct Fichiers(Vec<PathBuf>);
+
+fn fichiers(s: &str) -> Result<Fichiers, std::convert::Infallible> {
+    Ok(Fichiers(s.split(',').map(PathBuf::from).collect()))
+}
+
+impl Fichiers {
+    fn lire(&self) -> Result<Examen> {
+        Examen::reunir(
+            self.0
+                .iter()
+                .map(|f| Examen::lire(f))
+                .collect::<Result<_>>()?,
+        )
+    }
+}
+
 #[derive(clap::Args, Clone)]
 struct Choix {
     /// Réflexion permise par question, en tokens (0 = réponse directe).
@@ -76,7 +102,8 @@ struct Choix {
     #[arg(long)]
     rapide: bool,
     /// Familles, séparées par des virgules : concours, python, rust, classes, raisonnement,
-    /// sciences, neufs (défaut : toutes).
+    /// sciences, neufs, francais, outils, images (défaut : toutes). Les outils et les images
+    /// demandent llama-server.
     #[arg(long, value_delimiter = ',')]
     familles: Vec<String>,
     /// Graine des énigmes neuves : la même pour comparer, une autre pour des questions neuves.
@@ -110,6 +137,10 @@ struct ArgsExamen {
     /// répartit seul).
     #[arg(long, requires = "serveur")]
     experts_ram: Option<u32>,
+    /// Avec --serveur : lecteur d'images du modèle (fichier mmproj), pour les questions en
+    /// images.
+    #[arg(long, requires = "serveur")]
+    images: Option<PathBuf>,
     /// Ne pas activer les experts créés la nuit.
     #[arg(long)]
     sans_experts: bool,
@@ -125,6 +156,10 @@ struct ArgsDuel {
     /// llama.cpp répartit seul.
     #[arg(long, value_delimiter = ',')]
     experts_ram: Vec<u32>,
+    /// Lecteurs d'images (fichiers mmproj) de A puis B, séparés par une virgule. Sans eux, les
+    /// questions en images sont laissées de côté.
+    #[arg(long, value_delimiter = ',')]
+    images: Vec<PathBuf>,
     #[command(flatten)]
     choix: Choix,
 }
@@ -160,7 +195,7 @@ pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) 
         Action::Examen(a) => lancer_examen(cfg, &a, verbose).map(drop),
         Action::Duel(a) => duel(cfg, &a),
         Action::Comparer { a, b } => {
-            let t = rapport::comparer(&Examen::lire(&a)?, &Examen::lire(&b)?);
+            let t = rapport::comparer(&a.lire()?, &b.lire()?);
             enregistrer(cfg, "comparaison", &t)
         }
         Action::Pieges => lancer_pieges(cfg),
@@ -236,14 +271,29 @@ fn lancer_pieges(cfg: &Config) -> Result<()> {
 }
 
 impl Choix {
-    fn composition(&self) -> Result<Composition> {
-        let familles: Vec<String> = if self.familles.is_empty() {
-            Famille::TOUTES.iter().map(|f| f.id().to_owned()).collect()
-        } else {
-            self.familles.clone()
-        };
+    /// `possible` : ce que le moteur sait passer, sinon la raison. Une famille impossible est
+    /// notée parmi les absences, ou refusée si elle a été demandée.
+    fn composition(
+        &self,
+        possible: &dyn Fn(Famille) -> Result<(), &'static str>,
+        absences: &mut Vec<String>,
+    ) -> Result<Composition> {
+        let mut familles = self.familles.clone();
+        if familles.is_empty() {
+            for f in Famille::TOUTES {
+                match possible(f) {
+                    Ok(()) => familles.push(f.id().to_owned()),
+                    Err(r) => absences.push(format!("{} : {r}", f.nom())),
+                }
+            }
+        }
         if let Some(f) = familles.iter().find(|f| Famille::depuis_id(f).is_none()) {
             bail!("famille inconnue : {f}");
+        }
+        for f in familles.iter().filter_map(|f| Famille::depuis_id(f)) {
+            if let Err(r) = possible(f) {
+                bail!("{} : {r}", f.nom());
+            }
         }
         Ok(Composition {
             par_famille: if self.rapide { 25 } else { self.par_famille },
@@ -270,12 +320,16 @@ struct Salle {
 }
 
 impl Salle {
-    fn ouvrir(cfg: &Config, choix: &Choix) -> Result<Self> {
+    fn ouvrir(
+        cfg: &Config,
+        choix: &Choix,
+        possible: &dyn Fn(Famille) -> Result<(), &'static str>,
+    ) -> Result<Self> {
         let tmp = Temporaire::nouveau(cfg, "examen")?;
         let juge = ouvrir_juge(cfg, &tmp.0)?;
         let dossier = banque::dossier(&cfg.evolution.exercices_dir);
-        let composition = choix.composition()?;
         let mut absences = Vec::new();
+        let composition = choix.composition(possible, &mut absences)?;
         eprintln!("… préparation des questions");
         let epreuves = examen::composer(&juge, &dossier, &composition, &mut absences)?;
         for a in &absences {
@@ -360,7 +414,11 @@ impl Salle {
 }
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
-    let salle = Salle::ouvrir(cfg, &a.choix)?;
+    let salle = Salle::ouvrir(cfg, &a.choix, &|f| match f {
+        Famille::Images if a.serveur && a.images.is_none() => Err(SANS_IMAGES),
+        Famille::Images | Famille::Outils if !a.serveur => Err("demande --serveur"),
+        _ => Ok(()),
+    })?;
     let spec = ModelSpec {
         file: a.modele.clone().unwrap_or_else(|| cfg.core.file.clone()),
         ..cfg.core.clone()
@@ -372,6 +430,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
             &spec.file,
             a.experts_ram
                 .map_or(Placement::Auto, Placement::ExpertsEnRam),
+            a.images.as_deref(),
             reflexion,
         )?;
         return salle.passer(cfg, &mut s, a.choix.limite(1.0));
@@ -448,7 +507,8 @@ impl Modele for Local<'_> {
         }
     }
 
-    fn repondre(&mut self, famille: Famille, consigne: &str) -> Result<Reponse> {
+    fn repondre(&mut self, e: &banque::Epreuve) -> Result<Reponse> {
+        let (famille, consigne) = (e.famille, e.consigne.as_str());
         let voulu = Aiguilleur::default()
             .choisir(self.experts.iter().map(|(e, _)| e), consigne, None)
             .and_then(|c| self.experts.iter().position(|(e, _)| e.id == c.expert));
@@ -471,6 +531,7 @@ impl Modele for Local<'_> {
             texte,
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
+            lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
             coupee: s.tronquee,
         })
     }
@@ -479,7 +540,16 @@ impl Modele for Local<'_> {
 /// Mémoire vive toujours laissée à Windows.
 pub(crate) const RAM_MIN: u64 = 1536 << 20;
 
-fn servir(cfg: &Config, modele: &Path, placement: Placement, reflexion: usize) -> Result<Serveur> {
+/// Pourquoi les questions en images manquent.
+const SANS_IMAGES: &str = "lecteur d'images non donné (--images)";
+
+fn servir(
+    cfg: &Config,
+    modele: &Path,
+    placement: Placement,
+    images: Option<&Path>,
+    reflexion: usize,
+) -> Result<Serveur> {
     let programme = cfg
         .home
         .join("outils")
@@ -501,6 +571,7 @@ fn servir(cfg: &Config, modele: &Path, placement: Placement, reflexion: usize) -
             reflexion,
             temperature: 0.0,
             placement,
+            images: images.map(|f| cfg.model_path(f)),
             ram_min: RAM_MIN,
             chargement: Duration::from_secs(15 * 60),
         },
@@ -512,10 +583,19 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
     if !matches!(a.experts_ram.len(), 0 | 2) {
         bail!("--experts-ram attend deux nombres, pour A puis B (ex. 4,8)");
     }
-    let salle = Salle::ouvrir(cfg, &a.choix)?;
+    if !matches!(a.images.len(), 0 | 2) {
+        bail!("--images attend deux fichiers mmproj, pour A puis B, séparés par une virgule");
+    }
+    let salle = Salle::ouvrir(cfg, &a.choix, &|f| {
+        if f == Famille::Images && a.images.is_empty() {
+            Err(SANS_IMAGES)
+        } else {
+            Ok(())
+        }
+    })?;
     let reflexion = a.choix.reflexion.unwrap_or(cfg.core.reflexion as usize);
     // Les deux fichiers sont vérifiés avant des heures de calcul.
-    for m in [&a.a, &a.b] {
+    for m in [&a.a, &a.b].into_iter().chain(&a.images) {
         let f = cfg.model_path(m);
         if !f.is_file() {
             bail!("modèle introuvable : {}", f.display());
@@ -527,7 +607,13 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
             .experts_ram
             .get(i)
             .map_or(Placement::Auto, |n| Placement::ExpertsEnRam(*n));
-        let mut s = servir(cfg, m, placement, reflexion)?;
+        let mut s = servir(
+            cfg,
+            m,
+            placement,
+            a.images.get(i).map(PathBuf::as_path),
+            reflexion,
+        )?;
         examens.push(salle.passer(cfg, &mut s, a.choix.limite(0.5))?);
     }
     enregistrer(cfg, "duel", &rapport::comparer(&examens[0], &examens[1]))

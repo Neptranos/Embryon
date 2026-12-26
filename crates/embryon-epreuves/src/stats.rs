@@ -98,6 +98,39 @@ pub fn holm(p: &[f64]) -> Vec<bool> {
     v
 }
 
+/// Intervalle à 95 % d'une mesure calculée sur `groupes`, par rééchantillonnage : la mesure
+/// est refaite 2 000 fois sur des questions retirées au sort dans chaque groupe. Sert aux
+/// mesures sans formule simple (rapport de vitesses, moyenne de domaines). Le tirage est
+/// toujours le même, donc le rapport aussi.
+pub fn reechantillonner<T>(groupes: &[Vec<T>], mesure: impl Fn(&[Vec<&T>]) -> f64) -> (f64, f64) {
+    const TIRAGES: usize = 2000;
+    let mut etat = 0x9e37_79b9_7f4a_7c15u64;
+    let mut hasard = |n: usize| {
+        // SplitMix64.
+        etat = etat.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = etat;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let mut v: Vec<f64> = (0..TIRAGES)
+        .map(|_| {
+            let tirage: Vec<Vec<&T>> = groupes
+                .iter()
+                .map(|g| (0..g.len()).map(|_| &g[hasard(g.len())]).collect())
+                .collect();
+            mesure(&tirage)
+        })
+        .filter(|x| x.is_finite())
+        .collect();
+    if v.is_empty() {
+        return (f64::NEG_INFINITY, f64::INFINITY);
+    }
+    v.sort_by(f64::total_cmp);
+    let rang = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    (rang(0.025), rang(0.975))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +167,19 @@ mod tests {
         let c = comparer(&v);
         assert!((c.ecart - 0.25).abs() < 1e-9 && c.p < 0.001);
         assert!(c.intervalle.0 > 0.1 && c.intervalle.1 < 0.4);
+    }
+
+    #[test]
+    fn reechantillonnage() {
+        // Moyenne de 100 valeurs 0/1 à moitié : écart type 0,05, donc environ 0,40 à 0,60.
+        let g = vec![(0..100).map(|i| f64::from(i % 2)).collect::<Vec<_>>()];
+        let moyenne = |g: &[Vec<&f64>]| g[0].iter().copied().sum::<f64>() / g[0].len() as f64;
+        let (a, b) = reechantillonner(&g, moyenne);
+        assert!(
+            (a - 0.40).abs() < 0.03 && (b - 0.60).abs() < 0.03,
+            "{a} {b}"
+        );
+        assert_eq!((a, b), reechantillonner(&g, moyenne));
     }
 
     #[test]

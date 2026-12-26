@@ -111,21 +111,18 @@ fn concours_en_rust() {
     let Some((juge, d)) = juge("concours-rust") else {
         return;
     };
-    let e = Epreuve {
-        id: "somme".into(),
-        famille: Famille::Concours,
-        niveau: 0,
-        consigne: String::new(),
-        correction: banque::Correction::EntreeSortie {
+    let e = Epreuve::nouvelle(
+        "somme".into(),
+        Famille::Concours,
+        String::new(),
+        banque::Correction::EntreeSortie {
             tests: vec![
                 ("1 2\n".into(), "3".into()),
                 ("5 7\n".into(), "12\n".into()),
             ],
             rust: true,
         },
-        solution: String::new(),
-        fausses: Vec::new(),
-    };
+    );
     if juge.rust_disponible() {
         let p = |corps: &str| {
             format!("```rust\nuse std::io::Read;\nfn main() {{ let mut s = String::new(); std::io::stdin().read_to_string(&mut s).unwrap(); let v: Vec<i64> = s.split_whitespace().map(|x| x.parse().unwrap()).collect(); {corps} }}\n```")
@@ -154,10 +151,14 @@ impl Modele for Eleve {
     fn conditions(&self) -> Conditions {
         Conditions::default()
     }
-    fn repondre(&mut self, _: Famille, consigne: &str) -> anyhow::Result<Reponse> {
+    fn repondre(&mut self, e: &Epreuve) -> anyhow::Result<Reponse> {
         self.n += 1;
         assert_ne!(Some(self.n), self.panne, "panne simulée");
-        let r = self.reponses.iter().find(|(c, _)| c == consigne).unwrap();
+        let r = self
+            .reponses
+            .iter()
+            .find(|(c, _)| *c == e.consigne)
+            .unwrap();
         Ok(Reponse {
             texte: if self.n % 2 == 0 {
                 r.1.clone()
@@ -166,6 +167,7 @@ impl Modele for Eleve {
             },
             jetons: 10,
             duree: 0.1,
+            lecture: 0.0,
             coupee: false,
         })
     }
@@ -336,6 +338,7 @@ fn examen_par_le_serveur() {
         reflexion,
         temperature: 0.0,
         placement: Placement::Processeur,
+        images: None,
         ram_min,
         chargement: std::time::Duration::from_secs(60),
     };
@@ -355,7 +358,7 @@ fn examen_par_le_serveur() {
         fn conditions(&self) -> Conditions {
             Conditions::default()
         }
-        fn repondre(&mut self, _: Famille, _: &str) -> anyhow::Result<Reponse> {
+        fn repondre(&mut self, _: &Epreuve) -> anyhow::Result<Reponse> {
             self.0 += 1;
             if self.0 > 2 {
                 return Err(examen::Panne("éteint".into()).into());
@@ -398,5 +401,83 @@ fn examen_par_le_serveur() {
     }
     let t = rapport::comparer(&passages[0], &passages[1]);
     assert!(t.contains("Conditions différentes"), "{t}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// Français, outils et images : chaque question a un corrigé que le juge accepte, et il
+/// refuse une réponse vide.
+#[test]
+fn corriges_de_polyvalence() {
+    use banque::Correction;
+    use embryon_epreuves::juge::ecrire_appels;
+    use serde_json::Value;
+
+    /// Première valeur admise, telle qu'un modèle l'écrirait.
+    fn valeur(admis: &[Value]) -> Value {
+        match admis.iter().find(|v| **v != "").unwrap_or(&Value::Null) {
+            Value::Object(o) => o
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    Value::Array(l) if l.iter().all(|x| x == "") => None,
+                    Value::Array(l) => Some((k.clone(), valeur(l))),
+                    v => Some((k.clone(), v.clone())),
+                })
+                .collect(),
+            v => v.clone(),
+        }
+    }
+    let Some((juge, d)) = juge("polyvalence") else {
+        return;
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/examen");
+    for (f, combien) in [
+        (Famille::Francais, 150),
+        (Famille::Outils, 124),
+        (Famille::Images, 100),
+    ] {
+        let v = banque::charger(&source, f).unwrap();
+        assert_eq!(v.len(), combien, "{}", f.nom());
+        for e in &v {
+            let (bonne, vide) = match &e.correction {
+                Correction::Lettre(l) => (format!("Donc.\nThe answer is: {l}"), String::new()),
+                Correction::Courte(a) => (format!("La réponse est : **{}**.", a[0]), String::new()),
+                Correction::Appels(a) => {
+                    let appels: Vec<(String, Value)> = a
+                        .iter()
+                        .flatten()
+                        .map(|(nom, p)| {
+                            let args = p
+                                .iter()
+                                .filter(|(_, v)| v.iter().any(|x| x != ""))
+                                .map(|(k, v)| (k.clone(), valeur(v)))
+                                .collect();
+                            (nom.clone(), Value::Object(args))
+                        })
+                        .collect();
+                    // Rien à appeler : la mauvaise réponse est un appel.
+                    let faux = if a.is_empty() {
+                        ecrire_appels(&[("x".into(), Value::Null)], "")
+                    } else {
+                        ecrire_appels(&[], "Je ne sais pas.")
+                    };
+                    for (nom, _) in &appels {
+                        assert!(
+                            e.outils
+                                .iter()
+                                .any(|o| o["function"]["name"] == nom.as_str()),
+                            "{} : {nom} absent des outils",
+                            e.id
+                        );
+                    }
+                    (ecrire_appels(&appels, ""), faux)
+                }
+                c => panic!("{c:?}"),
+            };
+            let a = juge.juger(e, &bonne).unwrap();
+            assert!(a.juste(), "{} : {a:?} pour {bonne}", e.id);
+            assert!(!juge.juger(e, &vide).unwrap().juste(), "{}", e.id);
+            assert_eq!(e.image.is_some(), f == Famille::Images);
+        }
+    }
     std::fs::remove_dir_all(&d).ok();
 }
