@@ -339,7 +339,7 @@ impl Default for AvatarConfig {
 }
 
 /// État d'esprit et curiosité : Embryon choisit elle-même les facteurs qui comptent et se
-/// renseigne d'elle-même quand le PC est libre (lecture seule, plafond par jour).
+/// renseigne d'elle-même quand le PC est libre (lecture seule, bornée par le matériel).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct EspritConfig {
