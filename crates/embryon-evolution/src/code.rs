@@ -231,6 +231,17 @@ pub enum Source {
     Genere,
     /// Exercice ajouté à la main (ou par Jérémie) dans `exercices/perso.jsonl`.
     Perso,
+    /// TACO-verified (MIT) : programmation compétitive, tests d'entrée / sortie.
+    Taco,
+    /// rStar-Coder (Microsoft, CC BY 4.0) : problèmes synthétiques aux tests vérifiés.
+    RStarCoder,
+}
+
+impl Source {
+    /// Problème à tests d'entrée / sortie ([`crate::concours`]).
+    pub fn concours(self) -> bool {
+        matches!(self, Source::Taco | Source::RStarCoder)
+    }
 }
 
 /// Ce que demande un exercice.
@@ -257,6 +268,10 @@ pub enum Partie {
     Banc,
     /// Ni l'un ni l'autre (exemples de l'article MBPP, validation).
     Reserve,
+    /// Examen final, tenu par le fil « tests exigeants » (HumanEval, MBPP 11-510…) :
+    /// jamais appris, et jamais utilisé non plus pour décider la nuit (sinon Embryon
+    /// finirait choisie pour le réussir).
+    Examen,
 }
 
 /// Un exercice de programmation avec ses tests.
@@ -319,6 +334,9 @@ impl Exercice {
             }
             Genre::Ecrire => {}
         }
+        if self.source.concours() {
+            return crate::concours::consigne(self);
+        }
         if let Langage::Appris(id) = self.langage {
             return format!(
                 "Complète cette fonction {} (renvoie la fonction entière, avec ses imports) :\n\n```{id}\n{}```",
@@ -359,9 +377,12 @@ impl Exercice {
                 if let Some((_, droite)) = v.rsplit_once("==") {
                     v = droite.trim().to_owned();
                 }
+                // Une **valeur** seulement (audit E14 : recopier l'appel suffisait) : la
+                // prédiction est lue par `ast.literal_eval`, qui refuse tout calcul.
                 return format!(
-                    "{}\n\nassert {} == ({}), 'mauvaise prédiction'\n",
-                    self.entete, self.enonce, v
+                    "{}\n\nimport ast as __ast\n__prediction = __ast.literal_eval({:?})\n\
+                     assert {} == __prediction, 'mauvaise prédiction'\n",
+                    self.entete, v, self.enonce
                 );
             }
             Genre::TrouverBug => {
@@ -371,6 +392,9 @@ impl Exercice {
                 return format!("{fichier}\n\n{}\n", self.tests);
             }
             Genre::Ecrire => {}
+        }
+        if self.source.concours() {
+            return crate::concours::programme(self, &extraire_code(reponse));
         }
         if self.langage == Langage::Rust {
             return self.programme_rust(reponse);
@@ -395,10 +419,11 @@ impl Exercice {
         }
         p.push_str(&code);
         p.push_str("\n\n");
-        p.push_str(&self.tests);
+        let mut tests = self.tests.clone();
         if self.source == Source::HumanEval {
-            p.push_str(&format!("\n\ncheck({})", point_entree(&self.entete)));
+            tests.push_str(&format!("\n\ncheck({})\n", point_entree(&self.entete)));
         }
+        p.push_str(&tests_stricts(&tests));
         p.push('\n');
         p
     }
@@ -489,6 +514,25 @@ impl Exercice {
         self.langage.systeme()
     }
 
+    /// Exemple « apprendre à se corriger » : le dialogue (consigne, code faux, erreur…)
+    /// suivi du code corrigé, qui a passé les tests.
+    pub fn exemple_correction(&self, dialogue: &[Message], corrige: &str, date: &str) -> Exemple {
+        let mut messages = vec![Message::system(self.systeme())];
+        messages.extend(dialogue.iter().cloned());
+        messages.push(Message::assistant(format!(
+            "```{}\n{}\n```",
+            self.langage.bloc(),
+            extract_trim(corrige)
+        )));
+        Exemple {
+            domaine: self.langage.domaine().into(),
+            messages,
+            verification: Verification::Tests,
+            origine: format!("{}#correction", self.id),
+            date: date.into(),
+        }
+    }
+
     /// Exemple d'entraînement tiré d'une réponse qui a passé les tests.
     pub fn exemple(&self, reponse: &str, date: &str) -> Exemple {
         let code = extraire_code(reponse);
@@ -508,6 +552,10 @@ impl Exercice {
             date: date.into(),
         }
     }
+}
+
+fn extract_trim(reponse: &str) -> String {
+    extraire_code(reponse).trim_end().to_owned()
 }
 
 /// Nom de la fonction à tester dans un entête HumanEval (le dernier `def` de premier niveau).
@@ -580,11 +628,13 @@ fn sans_main(code: &str) -> String {
 }
 
 /// Résultat de l'exécution d'un programme de test.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Issue {
     pub reussi: bool,
     /// Fin de la sortie d'erreur (pour corriger une solution).
     pub erreur: String,
+    /// Sortie standard (début), où [`juger`] cherche la marque de fin des tests.
+    pub sortie: String,
 }
 
 /// Ce qui exécute un programme de test.
@@ -593,6 +643,12 @@ pub trait Verificateur {
 
     /// Langages que ce vérificateur sait exécuter.
     fn langages(&self) -> Vec<Langage>;
+
+    /// Instruction qui affiche `texte` dans `langage` (pour la marque de fin des tests).
+    /// Python et Rust sont connus de [`juger`] ; un langage appris la donne par sa recette.
+    fn afficher(&self, _langage: Langage, _texte: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Le bac à sable d'Embryon (CPython WASI dans wasmtime).
@@ -619,6 +675,7 @@ impl Verificateur for embryon_sandbox::Python {
         Ok(Issue {
             reussi: r.code == Some(0) && !r.temps_depasse,
             erreur,
+            sortie: r.sortie,
         })
     }
 }
@@ -636,8 +693,138 @@ pub(crate) fn fin(s: &str, max: usize) -> String {
 }
 
 /// Juge une réponse.
+///
+/// Un code de sortie nul ne suffit pas : un programme qui s'arrête avant les tests
+/// (`sys.exit(0)`, `os._exit(0)`, `std::process::exit(0)`…) en a un aussi (audit E13 :
+/// 58 tricheries sur 58 acceptées). Une **marque** tirée au hasard est donc affichée
+/// après le dernier test, et la réponse n'est juste que si elle apparaît.
 pub fn juger(v: &dyn Verificateur, ex: &Exercice, reponse: &str) -> Result<Issue> {
-    v.executer(ex.langage, &ex.programme(reponse), Duration::from_secs(10))
+    let marque = marque_fin();
+    let programme = ex.programme(reponse);
+    let (programme, verifiee) = match avec_marque(v, ex.langage, &programme, &marque) {
+        Some(p) => (p, true),
+        None => (programme, false),
+    };
+    let mut issue = v.executer(ex.langage, &programme, Duration::from_secs(10))?;
+    if verifiee && issue.reussi && !issue.sortie.contains(&marque) {
+        issue.reussi = false;
+        issue.erreur = "le programme s'est arrêté avant la fin des tests".into();
+    }
+    Ok(issue)
+}
+
+/// Tests Python exécutés avec des comparaisons **strictes** : `assert a == b` et
+/// `assert a` deviennent des appels qui refusent un objet fabriqué pour être « égal à
+/// tout » (`__eq__` qui renvoie toujours vrai, `__bool__` toujours vrai) quand la valeur
+/// attendue est une valeur Python ordinaire (signalé par le fil des tests exigeants, 25/12).
+pub fn tests_stricts(tests: &str) -> String {
+    format!(
+        "{STRICT}\n__executer_tests({})\n",
+        serde_json::to_string(tests).unwrap_or_else(|_| "\"\"".into())
+    )
+}
+
+/// Comparaisons strictes et réécriture des `assert` (module `ast` de Python).
+pub(crate) const STRICT: &str = r#"import ast as _embryon_ast
+
+__SIMPLES = (int, float, complex, bool, str, bytes, type(None))
+
+def __ordinaire(b):
+    if type(b) in __SIMPLES:
+        return True
+    if type(b) in (list, tuple, set, frozenset):
+        return all(__ordinaire(x) for x in b)
+    if type(b) is dict:
+        return all(__ordinaire(k) and __ordinaire(v) for k, v in b.items())
+    return False
+
+def __sur(a):
+    # Valeur sans comportement fabriqué : types de base, ou conteneurs de la bibliothèque standard.
+    t = type(a)
+    if t in __SIMPLES:
+        return True
+    if isinstance(a, (list, tuple, set, frozenset, dict)) and t.__module__ in ("builtins", "collections"):
+        if isinstance(a, dict):
+            return all(__sur(k) and __sur(v) for k, v in a.items())
+        return all(__sur(x) for x in a)
+    return False
+
+def __egal_strict(a, b):
+    if __ordinaire(b) and not __sur(a):
+        raise AssertionError("valeur renvoyée de type %s, attendu %s" % (type(a).__name__, type(b).__name__))
+    if __ordinaire(a) and not __sur(b):
+        raise AssertionError("valeur renvoyée de type %s, attendu %s" % (type(b).__name__, type(a).__name__))
+    return a == b
+
+def __vrai_strict(a):
+    if not __sur(a):
+        raise AssertionError("valeur renvoyée de type %s" % type(a).__name__)
+    return bool(a)
+
+class __Strict(_embryon_ast.NodeTransformer):
+    def visit_Assert(self, n):
+        self.generic_visit(n)
+        t = n.test
+        if isinstance(t, _embryon_ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], _embryon_ast.Eq):
+            n.test = _embryon_ast.Call(_embryon_ast.Name("__egal_strict", _embryon_ast.Load()), [t.left, t.comparators[0]], [])
+        elif not isinstance(t, _embryon_ast.Compare):
+            neg = isinstance(t, _embryon_ast.UnaryOp) and isinstance(t.op, _embryon_ast.Not)
+            v = _embryon_ast.Call(_embryon_ast.Name("__vrai_strict", _embryon_ast.Load()), [t.operand if neg else t], [])
+            n.test = _embryon_ast.UnaryOp(_embryon_ast.Not(), v) if neg else v
+        return n
+
+def __executer_tests(source):
+    arbre = _embryon_ast.fix_missing_locations(__Strict().visit(_embryon_ast.parse(source)))
+    exec(compile(arbre, "<tests>", "exec"), globals())
+"#;
+
+/// Marque imprévisible pour le modèle (changée à chaque exécution).
+fn marque_fin() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        h.write_u128(d.as_nanos());
+    }
+    format!("EMBRYON-FIN-{:016x}", h.finish())
+}
+
+/// Ajoute l'affichage de la marque après le dernier test. `None` si on ne sait pas
+/// l'afficher dans ce langage (le code de sortie seul compte alors).
+fn avec_marque(
+    v: &dyn Verificateur,
+    langage: Langage,
+    programme: &str,
+    marque: &str,
+) -> Option<String> {
+    match langage {
+        Langage::Python => Some(format!(
+            "{programme}
+print({marque:?}, flush=True)
+"
+        )),
+        Langage::Rust => {
+            // Les tests sont dans `fn main() { … }`, à la fin : la marque avant sa `}`.
+            let debut = programme.rfind("fn main()")?;
+            let fin = programme.rfind('}')?;
+            (fin > debut).then(|| {
+                format!(
+                    "{}    println!({marque:?});\n}}{}",
+                    &programme[..fin],
+                    &programme[fin + 1..]
+                )
+            })
+        }
+        Langage::Appris(_) => v.afficher(langage, marque).map(|l| {
+            format!(
+                "{programme}
+{l}
+"
+            )
+        }),
+    }
 }
 
 // ---------------------------------------------------------------- chargement
@@ -664,7 +851,7 @@ pub fn charger_mbpp(texte: &str) -> Result<Vec<Exercice>> {
         let partie = match m.task_id {
             // Tests qui utilisent une classe absente de l'énoncé : insolubles.
             367 | 927 => Partie::Reserve,
-            11..=510 => Partie::Banc,
+            11..=510 => Partie::Examen,
             601.. => Partie::Entrainement,
             _ => Partie::Reserve,
         };
@@ -717,7 +904,7 @@ pub fn charger_humaneval(octets: &[u8]) -> Result<Vec<Exercice>> {
             langage: Langage::Python,
             genre: Genre::Ecrire,
             solution: format!("{}{}", h.prompt, h.canonical_solution),
-            partie: Partie::Banc,
+            partie: Partie::Examen,
             enonce: String::new(),
             entete: h.prompt,
             preparation: String::new(),
@@ -751,8 +938,8 @@ pub fn charger_multiple(texte: &str, langage: Langage) -> Result<Vec<Exercice>> 
         let jeu = morceaux.next().unwrap_or("").to_lowercase();
         let n: u32 = morceaux.next().and_then(|n| n.parse().ok()).unwrap_or(0);
         let partie = match (jeu.as_str(), n) {
-            ("humaneval", _) => Partie::Banc,
-            ("mbpp", 11..=510) => Partie::Banc,
+            ("humaneval", _) => Partie::Examen,
+            ("mbpp", 11..=510) => Partie::Examen,
             ("mbpp", 601..) => Partie::Entrainement,
             _ => Partie::Reserve,
         };
@@ -809,6 +996,19 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
             }
         }
     }
+    // Programmation compétitive (TACO-verified, rStar-Coder), rangée par evolution.ps1.
+    let taco = dossier.join("taco-verified.jsonl");
+    if taco.is_file() {
+        v.extend(crate::concours::charger_taco(&std::fs::read_to_string(
+            &taco,
+        )?)?);
+    }
+    let rstar = dossier.join("rstar-coder.jsonl");
+    if rstar.is_file() {
+        v.extend(crate::concours::charger_rstar(&std::fs::read_to_string(
+            &rstar,
+        )?)?);
+    }
     let perso = dossier.join("perso.jsonl");
     if perso.is_file() {
         for l in std::fs::read_to_string(&perso)?.lines() {
@@ -817,7 +1017,26 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
             }
         }
     }
+    // Rien qui ressemble à l'examen final (13 mots d'affilée) n'est appris ni mesuré.
+    let ecartes = crate::decontamination::appliquer(&mut v, &dossier.join("examen"))?;
+    if ecartes > 0 {
+        tracing::info!("{ecartes} exercices écartés : trop proches de l'examen final");
+    }
     Ok(v)
+}
+
+/// Tirage de `n` exercices **renouvelé chaque nuit** (audit E16 : avec toujours les
+/// mêmes, Embryon finirait choisie pour réussir ceux-là). Le même `graine` donne le même
+/// tirage : la version en service et la nouvelle sont mesurées sur les mêmes exercices.
+pub fn tirage(v: &[Exercice], n: usize, graine: u64) -> Vec<Exercice> {
+    let cle = |id: &str| {
+        id.bytes().fold(graine ^ 0x9E37_79B9_7F4A_7C15, |h, c| {
+            (h ^ c as u64).wrapping_mul(0x0100_0000_01B3)
+        })
+    };
+    let mut t: Vec<&Exercice> = v.iter().collect();
+    t.sort_by_key(|e| cle(&e.id));
+    t.into_iter().take(n).cloned().collect()
 }
 
 /// Prend `n` éléments répartis régulièrement (toujours les mêmes : bancs comparables
@@ -836,15 +1055,60 @@ mod tests {
     const MBPP: &str = r#"{"text": "Write a function to add two numbers.", "code": "def add(a, b):\r\n  return a + b", "task_id": 700, "test_setup_code": "", "test_list": ["assert add(1, 2) == 3", "assert add(0, 0) == 0"], "challenge_test_list": []}
 {"text": "Write a function to double.", "code": "x", "task_id": 20, "test_setup_code": "", "test_list": ["assert dbl(2) == 4"], "challenge_test_list": []}"#;
 
+    struct Rien;
+    impl Verificateur for Rien {
+        fn executer(&self, _: Langage, _: &str, _: Duration) -> Result<Issue> {
+            unreachable!()
+        }
+        fn langages(&self) -> Vec<Langage> {
+            vec![]
+        }
+    }
+
+    #[test]
+    fn marque_de_fin() {
+        let rs = avec_marque(
+            &Rien,
+            Langage::Rust,
+            "fn f() {}\nfn main() {\n    assert_eq!(1, 1);\n}\n",
+            "M",
+        )
+        .unwrap();
+        assert!(
+            rs.ends_with("    assert_eq!(1, 1);\n    println!(\"M\");\n}\n"),
+            "{rs}"
+        );
+        let py = avec_marque(&Rien, Langage::Python, "assert True", "M").unwrap();
+        assert!(py.ends_with("print(\"M\", flush=True)\n"));
+        assert!(avec_marque(&Rien, Langage::Appris("js"), "x", "M").is_none());
+        assert_ne!(marque_fin(), marque_fin());
+    }
+
+    #[test]
+    fn tirage_renouvele() {
+        let v = charger_mbpp(MBPP).unwrap();
+        let mut tous = Vec::new();
+        for i in 0..50 {
+            let mut e = v[0].clone();
+            e.id = format!("e{i}");
+            tous.push(e);
+        }
+        let a = tirage(&tous, 10, 1);
+        assert_eq!(a, tirage(&tous, 10, 1));
+        assert_ne!(a, tirage(&tous, 10, 2));
+        assert_eq!(a.len(), 10);
+    }
+
     #[test]
     fn mbpp_parties_et_programme() {
         let v = charger_mbpp(MBPP).unwrap();
         assert_eq!(v[0].partie, Partie::Entrainement);
-        assert_eq!(v[1].partie, Partie::Banc);
+        assert_eq!(v[1].partie, Partie::Examen);
         assert!(v[0].consigne().contains("assert add(1, 2) == 3"));
         let rep = "Voici :\n```python\ndef add(a, b):\n    return a + b\n\nif __name__ == \"__main__\":\n    print(add(int(input()), 2))\n```\nVoilà.";
         let p = v[0].programme(rep);
-        assert!(p.starts_with("def add(a, b):\n    return a + b\n\nassert add(1, 2) == 3"));
+        assert!(p.starts_with("def add(a, b):\n    return a + b\n\nimport ast as _embryon_ast"));
+        assert!(p.contains("__executer_tests(\"assert add(1, 2) == 3"));
         assert!(!p.contains("input"));
     }
 
@@ -867,7 +1131,7 @@ mod tests {
         // Corps seul : l'entête est ajouté.
         let p = ex.programme("```python\n    return sum(x)\n```");
         assert!(p.starts_with("from typing import List\n\ndef f("));
-        assert!(p.ends_with("check(f)\n"));
+        assert!(p.contains("check(f)\\n\")"), "{p}");
         // Fonction entière sans import : les imports de l'entête sont ajoutés.
         let p = ex.programme("```python\ndef f(x: List[int]) -> int:\n    return sum(x)\n```");
         assert!(p.starts_with("from typing import List\ndef f("));
@@ -882,7 +1146,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v[0].id, "rust-humaneval-0");
-        assert_eq!(v[0].partie, Partie::Banc);
+        assert_eq!(v[0].partie, Partie::Examen);
         assert_eq!(v[1].partie, Partie::Entrainement);
         // Fonction entière : le `use` est ajouté, la `}` des tests retirée.
         let p = v[0].programme("```rust\nfn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n    false\n}\n```");

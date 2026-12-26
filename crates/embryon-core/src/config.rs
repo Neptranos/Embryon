@@ -182,7 +182,7 @@ impl Default for EvolutionConfig {
             inactivite_min: 30,
             duree_max_min: 240,
             exercices: 120,
-            banc_code: 80,
+            banc_code: 150,
             seuil_creation: 40,
             seuil_affinage: 20,
             entrainements_max: 3,

@@ -497,10 +497,15 @@ impl Listener {
             let recent: Vec<f32> = self.history.iter().copied().collect();
             let debut = recent.len().saturating_sub(SAMPLE_RATE as usize * 3 / 2);
             let sonores = voiced_frames(&recent[debut..], BARGE_GATE_DB);
-            match self.encoder.embed(&sonores) {
-                None => Voix::TropCourte,
-                Some(e) if p.score(&e) >= self.barge_in_threshold => Voix::Jeremie,
-                Some(_) => Voix::Autre,
+            let Some(e) = self.encoder.embed(&sonores) else {
+                return Voix::TropCourte;
+            };
+            let score = p.score(&e);
+            tracing::debug!("voix entendue haut-parleur muet : ressemblance {score:.2}");
+            if score >= self.barge_in_threshold {
+                Voix::Jeremie
+            } else {
+                Voix::Autre
             }
         });
         self.coupure = c;
