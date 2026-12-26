@@ -760,8 +760,8 @@ impl Cerveau {
                 voulu[10 + k] = *x;
             }
         }
-        // Sa voix joue : forte, elle se réchauffe (or orangé), ses rayons portent loin et
-        // les étincelles fusent ; discrète, elle pâlit vers un lilas doux, rayons courts.
+        // Sa voix joue : forte, bleu canard pastel, rayons qui portent loin et étincelles
+        // qui fusent ; discrète, vert pastel, anneau calme et rayons courts.
         if expression == Expression::Parle && parle_voix {
             let f = (self.voix_moy / 0.1).clamp(0.0, 1.0);
             voulu[3] = 0.55 + 0.85 * f;
@@ -849,9 +849,10 @@ fn appliquer(voulu: &mut [f32; 13], a: &Apparence, dort: bool) {
 
 /// Couleur quand elle réfléchit : un indigo franc, visible sur tous les fonds.
 const REFLEXION: [f32; 3] = [118.0, 92.0, 255.0];
-/// Couleurs de sa voix : forte (or orangé) et discrète (lilas pâle).
-const PARLE_FORT: [f32; 3] = [255.0, 140.0, 40.0];
-const PARLE_BAS: [f32; 3] = [196.0, 188.0, 255.0];
+/// Couleurs de départ de sa voix (choix de Jérémie, 26/12) : forte en bleu canard
+/// pastel, discrète en vert pastel. Embryon reste libre de les faire varier.
+const PARLE_FORT: [f32; 3] = [110.0, 200.0, 205.0];
+const PARLE_BAS: [f32; 3] = [165.0, 230.0, 160.0];
 
 fn couleur_de_chaleur(chaleur: f32) -> [f32; 3] {
     const FROID: [f32; 3] = [150.0, 196.0, 255.0];

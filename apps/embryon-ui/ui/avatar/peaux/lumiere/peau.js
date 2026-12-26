@@ -28,6 +28,14 @@
     const [a, b, k] = c < 0 ? [NEUTRE, FROID, -c] : [NEUTRE, CHAUD, c];
     return a.map((v, i) => Math.round(v + (b[i] - v) * k));
   }
+  // Version soutenue d'une couleur (plus foncée, plus saturée) : pour ce qui est
+  // posé en couleur et doit rester lisible sur fond blanc, même quand la lumière est
+  // pastel. Jamais grise : la teinte est gardée.
+  function soutenu(c) {
+    const m = Math.max(...c), n = Math.min(...c);
+    if (m === n) return c.map((v) => Math.round(v * 0.6));
+    return c.map((v) => Math.round(((v - n) / (m - n)) * 0.62 * m * 0.85 + 0.25 * n * 0.6));
+  }
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a))})`;
 
   // Disque à dégradé radial (arrêts : [position 0-1, couleur, opacité]).
@@ -121,6 +129,7 @@
         e.eclat * (1 + 0.22 * pulsation * battement) * (parle ? 0.78 + 0.22 * (1 - ampleur) : 1)
         + 0.38 * voix * ampleur));
       const c = Array.isArray(e.couleur) ? e.couleur : teinte(e.chaleur);
+      const cs = soutenu(c);
 
       // Le cœur penche (très peu) vers ce qu'elle regarde.
       const k = Math.min(1, dt * 4);
@@ -176,15 +185,15 @@
       // 2 bis. Voix forte : les rayons se voient aussi sur fond clair (teinte posée).
       if (parle && force > 0.3 && voix > 0.05) {
         ctx.globalCompositeOperation = "source-over";
-        const a0 = 0.22 * voix * force;
+        const a0 = 0.32 * voix * force;
         for (let i = 0; i < nb; i++) {
           const a = rotation + (i / nb) * Math.PI * 2 + 0.25 * Math.sin(t * 0.3 + i);
           const jet = 1 + 1.2 * voix * force * (0.6 + 0.4 * Math.sin(i * 2.3 + t * 3));
           const long = Math.min(bord, r * longueur * jet * (1.6 + 0.5 * Math.sin(t * 0.7 * vivacite + i * 1.7)));
           const large = (0.07 + 0.02 * Math.sin(t + i)) / finesse;
           const g = ctx.createRadialGradient(px, py, r * 0.4, px, py, long);
-          g.addColorStop(0, rgba(c, a0));
-          g.addColorStop(1, rgba(c, 0));
+          g.addColorStop(0, rgba(cs, a0));
+          g.addColorStop(1, rgba(cs, 0));
           ctx.fillStyle = g;
           ctx.beginPath();
           ctx.moveTo(px, py);
@@ -227,6 +236,24 @@
         }
       }
 
+      // 6 quater. Voix discrète : un anneau calme, posé en couleur (lisible sur blanc),
+      // qui se gonfle doucement à chaque syllabe ; ni rayons qui jaillissent ni ondes.
+      if (parle && force <= 0.5) {
+        ctx.globalCompositeOperation = "source-over";
+        const rr = Math.min(bord * 0.9, r * (0.95 + 0.18 * voix));
+        // Teinte entre la couleur et sa version soutenue : lisible sur blanc, douce sur sombre.
+        const cm = c.map((v, i) => Math.round((v + cs[i]) / 2));
+        const g = ctx.createRadialGradient(px, py, rr * 0.8, px, py, rr * 1.18);
+        g.addColorStop(0, rgba(cm, 0));
+        g.addColorStop(0.5, rgba(cm, 0.3 + 0.25 * voix));
+        g.addColorStop(1, rgba(cm, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, Math.min(bord, rr * 1.18), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalCompositeOperation = "lighter";
+      }
+
       // 6 bis. Ondes de voix : anneaux qui partent d'elle à chaque syllabe.
       for (let i = ondes.length - 1; i >= 0; i--) {
         const o = ondes[i];
@@ -236,7 +263,7 @@
           continue;
         }
         ctx.globalCompositeOperation = "source-over";
-        ctx.strokeStyle = rgba(c, 0.5 * o.force * (1 - o.age) ** 2);
+        ctx.strokeStyle = rgba(cs, 0.55 * o.force * (1 - o.age) ** 2);
         ctx.lineWidth = (1 + 1.2 * o.force) * dpr;
         ctx.beginPath();
         ctx.arc(px, py, Math.min(bord, r * (0.6 + 0.9 * o.age)), 0, Math.PI * 2);
@@ -256,7 +283,7 @@
           ctx.lineCap = "round";
           for (let k = 0; k < 8; k++) {
             const a1 = a - k * 0.12, a2 = a - (k + 1) * 0.12;
-            ctx.strokeStyle = rgba(c, 0.55 * (1 - k / 8));
+            ctx.strokeStyle = rgba(cs, 0.55 * (1 - k / 8));
             ctx.lineWidth = r * 0.07 * (1 - k / 10);
             ctx.beginPath();
             ctx.arc(px, py, d, a2, a1);
