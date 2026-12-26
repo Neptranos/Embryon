@@ -45,7 +45,7 @@ node scripts/dev/essai-fenetre.js <dossier de captures>         # page de la fen
   `rust-linux` de `.github/workflows/ci.yml`.
 - Tout `.ps1` garde son BOM UTF-8 : Windows PowerShell 5.1 abîme les accents sinon.
 - La CI met 40 à 60 min : regrouper les commits avant de pousser. Elle ne tourne pas si seule la documentation change.
-- À la demande, dans le message de commit : `[essai]` (agent complet, ~2 h), `[lora]`, `[gpu]` (carte de Jérémie).
+- À la demande, dans le message de commit : `[paquet]` (ZIP à partager, `paquet/`), `[essai]` (agent complet, ~2 h), `[lora]`, `[gpu]` (carte de Jérémie).
 
 ## Branches et PR
 

@@ -81,6 +81,13 @@ elle affiche un **code de secours** (25 caractères) : note-le sur papier, il ne
 Ensuite, à chaque lancement, elle demande le mot de passe. En quittant (`/quitter`), elle relit la
 conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souvenirs` ou `embryon memoire`.
 
+## Version à partager
+
+Un commit dont le message contient `[paquet]` fabrique `Embryon.zip` (onglet Actions, « embryon-paquet ») : programmes
+déjà compilés, sans prénom ni donnée personnelle. La personne extrait le ZIP, lance `INSTALLER.cmd` (le modèle est
+choisi selon sa carte), puis `EMBRYON.cmd`. Pas d'apprentissage de nuit dans cette version. Mode d'emploi :
+`paquet/LISEZMOI.txt`.
+
 ## Où sont les fichiers
 
 | Quoi | Où |

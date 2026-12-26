@@ -1,0 +1,58 @@
+EMBRYON - version d'essai
+=========================
+
+Embryon est une IA personnelle qui tourne sur ton PC. Tu lui parles en
+français, par écrit ou à voix haute. Tes conversations restent chez toi,
+dans un coffre chiffré.
+
+
+CE QU'IL FAUT
+- Windows 11, 16 Go de mémoire vive.
+- Une carte graphique récente avec son pilote à jour. 16 Go de mémoire pour
+  le grand modèle, 8 Go pour le petit. En dessous, ça marche, mais lentement.
+- 10 à 20 Go libres sur le disque, et Internet pour l'installation.
+
+
+INSTALLER
+1. Clic droit sur le fichier ZIP, puis « Extraire tout », dans un dossier à
+   toi (par exemple C:\Embryon). Pas dans « Program Files ».
+2. Double-clic sur INSTALLER.cmd. Il choisit le modèle qui convient à ta
+   carte et télécharge 7 à 16 Go. Si ça coupe, relance-le : il reprend.
+3. Double-clic sur EMBRYON.cmd.
+
+Windows peut afficher « Windows a protégé votre ordinateur », parce que le
+programme n'est pas signé par un éditeur connu. Si tu fais confiance à la
+personne qui te l'a envoyé : « Informations complémentaires », puis
+« Exécuter quand même ».
+
+
+PREMIER LANCEMENT
+- Choisis un mot de passe. Embryon affiche un code de secours : note-le sur
+  papier, il ne sera plus montré. Sans l'un des deux, tes conversations sont
+  perdues.
+- Le premier chargement du modèle peut prendre une minute ou deux.
+- Présente-toi : elle ne sait rien de toi au départ.
+- Pour parler, allume le micro dans la fenêtre et laisse-la enregistrer ta
+  voix, puis dis « Réveille-toi Embryon ».
+
+
+À SAVOIR
+- C'est une version d'essai, encore en travaux : elle peut être lente, se
+  tromper ou se fermer. Vérifie ce qui est important.
+- Elle a surtout été essayée sur une carte AMD de 16 Go. Les autres cartes
+  n'ont pas été testées.
+- Le micro, la caméra et l'écran ont chacun leur interrupteur.
+- L'apprentissage de nuit et la création de vidéos ne sont pas inclus.
+
+
+DÉSINSTALLER
+Ferme Embryon, puis supprime son dossier. Tout est dedans.
+
+
+EN CAS DE PROBLÈME
+Le journal est dans donnees\journaux\embryon.log. Il ne contient pas tes
+messages.
+
+
+Modèles téléchargés chez leurs auteurs : Gemma 4 (Google), bge-m3 (BAAI),
+Pocket TTS (Kyutai). Les licences des composants sont dans « licences ».
