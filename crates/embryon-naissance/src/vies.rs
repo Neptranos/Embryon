@@ -1,5 +1,5 @@
-//! Les vies d'Embryon : une nouvelle naissance met la précédente de côté, entière, et ne
-//! l'efface jamais. On peut y revenir.
+//! Les vies d'Embryon : une nouvelle naissance met la précédente de côté, entière, et on peut
+//! y revenir. Elle n'est effacée que si Jérémie le demande ([`oublier`]).
 //!
 //! ```text
 //! <home>/vies/2026-12-27_10-00-00/
@@ -159,6 +159,30 @@ fn copier_ailleurs(source: &Path, destination: &Path, nom: &str) -> Result<()> {
     Ok(())
 }
 
+/// Efface pour de bon les souvenirs d'une vie mise de côté : son coffre et ses sauvegardes. Ses
+/// experts et ses projets restent dans son dossier, rendu s'il existe encore. Refuse tant
+/// qu'une autre vie n'est pas en place, et tout ce qui n'est pas une vie mise de côté.
+pub fn oublier(cfg: &Config, vie: &Path) -> Result<Option<PathBuf>> {
+    if !Vault::exists(&cfg.vault_dir()) {
+        bail!("aucune autre mémoire en place : rien n'est effacé");
+    }
+    if !lister(cfg).iter().any(|p| p == vie) {
+        bail!("{} n'est pas une vie mise de côté", vie.display());
+    }
+    // Les sauvegardes d'abord : tant que le coffre est là, la vie reste dans la liste et
+    // l'effacement peut être repris.
+    for nom in ["sauvegardes", "coffre"] {
+        let d = vie.join(nom);
+        if d.exists() {
+            std::fs::remove_dir_all(&d)
+                .with_context(|| format!("{} n'est pas entièrement effacé", d.display()))?;
+        }
+    }
+    // N'efface qu'un dossier vide.
+    let _ = std::fs::remove_dir(vie);
+    Ok(vie.exists().then(|| vie.to_path_buf()))
+}
+
 /// Revient à une vie mise de côté. La vie actuelle doit déjà avoir laissé la place
 /// ([`mettre_de_cote`]) : rien n'est jamais écrasé.
 pub fn reprendre(cfg: &Config, vie: &Path) -> Result<()> {
@@ -252,6 +276,29 @@ mod tests {
         assert_eq!(souvenir(&cfg), "première vie");
         assert!(cfg.training.adapters_dir.join("registre.json").is_file());
         assert_eq!(lister(&cfg), [deux.dossier]);
+    }
+
+    #[test]
+    fn oublier_n_efface_que_les_souvenirs() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = config(d.path());
+        let modeles = d.path().join("modeles");
+        std::fs::create_dir_all(&modeles).unwrap();
+        std::fs::create_dir_all(cfg.home.join("projets/jeu")).unwrap();
+        let (v, m) = creer(&cfg, "essais");
+        let vie = mettre_de_cote(&cfg, v, m).unwrap().dossier;
+        assert!(oublier(&cfg, &vie).is_err(), "aucune autre vie en place");
+        assert_eq!(lister(&cfg), std::slice::from_ref(&vie));
+
+        drop(creer(&cfg, "neuve"));
+        for autre in [cfg.home.clone(), modeles.clone(), cfg.vault_dir()] {
+            assert!(oublier(&cfg, &autre).is_err());
+        }
+        assert_eq!(oublier(&cfg, &vie).unwrap(), Some(vie.clone()));
+        assert!(!vie.join("coffre").exists() && !vie.join("sauvegardes").exists());
+        assert!(vie.join("projets/jeu").is_dir() && modeles.is_dir());
+        assert!(lister(&cfg).is_empty());
+        assert_eq!(souvenir(&cfg), "neuve");
     }
 
     #[test]

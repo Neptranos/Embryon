@@ -12,12 +12,18 @@ l'a réveillée.
 - Apprendre son empreinte vocale pendant la naissance.
 - « Comme un humain », sans règles figées (principe général d'Embryon).
 - La naissance ne se déclenche qu'avec lui.
+- La première se fait avec une mémoire neuve ; les souvenirs des essais peuvent être effacés (26/12). Pour
+  les suivantes, l'ancienne vie est mise de côté par défaut.
 
 ## Déroulement
 
-1. **Faire la place.** L'ancienne vie part, entière et chiffrée, dans `vies/<date>/` : coffre, sauvegardes,
-   experts, projets. Une sauvegarde relue en entier est faite avant ; si elle échoue, rien ne bouge. Rien
-   n'est effacé, et on peut revenir à cette vie.
+1. **Faire la place.** Écran du mot de passe, « Nouvelle naissance ». L'ancienne vie part, entière et
+   chiffrée, dans `vies/<date>/` : coffre, sauvegardes, experts, projets. Une sauvegarde relue en entier est
+   faite avant ; si elle échoue, rien ne bouge. On peut revenir à cette vie (`embryon naissance --reprendre`).
+   Case « Effacer pour toujours ses souvenirs actuels », jamais cochée d'avance : le coffre et les sauvegardes
+   mis de côté sont effacés, mais seulement après avoir rouvert et relu le coffre neuf. Experts, projets,
+   modèles et réglages restent. Les copies déjà faites sur l'autre disque aussi : elles s'effacent avec le temps,
+   au rythme habituel, ou à la main. Sans ancien coffre, le premier lancement suffit.
 2. **Coffre neuf**, marqué « à naître ». Elle dort encore.
 3. **Le premier « Réveille-toi Embryon »** (ou le premier message écrit) la fait naître.
 4. **Elle découvre.** À chaque message elle reçoit des faits, pas un rôle : depuis quand elle est éveillée, ce
@@ -33,40 +39,36 @@ Découvrir n'autorise rien : interrupteurs, cartes d'accord et filtres restent c
 **Restent en place** (ils font partie du monde qu'elle découvre) : modèles, langages installés, profil du
 navigateur, configuration.
 
-**À décider par Jérémie** : la première naissance part-elle d'un coffre neuf, l'ancien étant mis de côté ?
-
 ## Dans le code
 
 Crate `embryon-naissance`, sans dépendance au modèle, à la voix ni à la fenêtre :
 
 | Module | Rôle |
 |---|---|
-| `lib.rs` | état gardé dans le coffre (`naissance`), réveil, note de contexte, découvertes, premier souvenir |
+| `lib.rs` | état gardé dans le coffre (`naissance`), réveil, section de l'invite, découvertes, premier souvenir |
 | `pas.rs` | ce qu'elle choisit de faire (JSON) ; un prénom que personne n'a dit est ignoré |
 | `inventaire.rs` | ce qui l'entoure, rempli avec ce qui existe vraiment |
-| `voix.rs` | regroupe les extraits d'une même voix pour `VoicePrint::enroll` |
-| `vies.rs` | mettre une vie de côté, lister, y revenir |
+| `vies.rs` | mettre une vie de côté, lister, y revenir, l'effacer |
 
 Une fenêtre fermée au milieu ne perd rien : l'état est dans le coffre.
 
-## Branchement restant (après la fusion des PR 6 à 9)
+## Le branchement
 
-1. **Agent** (`embryon-runtime/src/agent.rs`)
-   - `unlock_loop` : `Request::NouvelleNaissance { password }` ouvre l'ancien coffre, appelle
-     `vies::mettre_de_cote`, crée le coffre neuf, puis `annoncer`. Aucun autre `Create` n'annonce de naissance.
-   - `Send` : `eveiller` au premier message ; `note` ajoutée au contexte de la réponse.
-   - temps mort : `prochain_pas` dans une session à part, puis `veille::chercher` avec les seuls outils de
-     lecture ; `decouvrir` ; ce qu'elle veut dire part en `Event::Info` et à voix haute. Le délai de 60 s de la
-     boucle est trop long pour une naissance.
-   - avant la séance de nuit, ou si `Pas::finie` : `raconter`, puis calcul du vecteur de ce souvenir.
-   - `consigne` appliquée à l'invite système, aux descriptions d'outils et aux notes : elles contiennent
-     « Jérémie » en dur.
-2. **Esprit** (`embryon-esprit`) : poser le facteur `naissance` avec `age` ; ses envies et ses initiatives
-   restent son affaire, la naissance n'en refait pas une mécanique.
-3. **Voix** (`embryon-voice/src/session.rs`) : sans empreinte, donner chaque extrait (`encoder().embed`) à
-   `VoixApprise` quand Embryon ne parle pas ; `Prete` → `VoicePrint::enroll`, `set_voiceprint`, coffre. Seuil de
-   ressemblance entre extraits (0,55) à mesurer avec sa vraie voix.
-4. **Fenêtre** : « Nouvelle naissance » sur l'écran du mot de passe, avec confirmation ; affichage du nouveau
-   code de secours, à noter avant le réveil.
-5. **Ligne de commande** : `embryon naissance` (état, vies mises de côté, retour à une vie).
-6. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
+| Où | Quoi |
+|---|---|
+| `embryon-runtime/src/naissance.rs` | `Eveil` : invite, prénom, moments de silence (20 s, puis la pause qu'elle choisit), premier souvenir ; `renaitre` : place, coffre neuf, effacement |
+| `embryon-runtime/src/agent.rs` | `Create { naissance }`, `NouvelleNaissance`, `Event::Naissance` ; son envie devient une `Suite`, donc avec ses vrais outils et les mêmes cartes d'accord |
+| `embryon-voice/src/apprise.rs` | regroupe les extraits d'une même voix pour `VoicePrint::enroll` |
+| `embryon-voice/src/session.rs` | `premier_reveil` : c'est elle qui répond au premier « Réveille-toi » ; `retenir_voix` : seule une demande acceptée par la fenêtre déverrouillée sert à apprendre sa voix |
+| `apps/embryon-ui` | écran du mot de passe, ce qui l'entoure (`environnement`), ce qu'elle dit d'elle-même lu à voix haute si l'écoute est éveillée |
+| `embryon naissance` | état, vies mises de côté, `--reprendre NOM` |
+
+Un coffre créé autrement (ligne de commande, essais) n'a pas de naissance : rien n'y change.
+
+## Reste à faire
+
+1. **Esprit** (`embryon-esprit`) : poser le facteur `naissance` avec `age`, une fois la PR 13 dans `main`.
+2. Apprentissage de la voix : réglé sur 13 lecteurs français enregistrés (MLS), à vérifier avec la vraie voix de
+   Jérémie, son micro et sa pièce.
+3. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
+   Seul un modèle minuscule, qui n'écrit rien de sensé, a servi jusqu'ici.

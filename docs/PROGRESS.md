@@ -17,7 +17,7 @@ renforcé (PR 6) et la voix « Estelle » (PR 9). Presque tout reste **à essaye
 | `cwl5c5` (PR 13) puis `lytwp4` | état d'esprit, initiatives, limites choisies par elle ; branchement dans l'agent | PR 13 acceptée par Jérémie ; `lytwp4` contient la PR 13, PR à ouvrir |
 | `vbtash` (PR 8) | tests exigeants, duel de modèles, journée complète, endurance | tests automatiques en cours |
 | `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4, moteur llama.cpp récent | tests au vert, attend l'accord de Jérémie |
-| `t7z5f8` (PR 10) | naissance | branchement écrit, à compiler et à essayer |
+| `t7z5f8` (PR 10) | naissance ([NAISSANCE.md](NAISSANCE.md)) | branchée, testée avec le modèle minuscule ; passe après `lytwp4` ; à essayer avec le vrai modèle |
 | `52s7mx` (sans PR) | avatar : lumière redessinée, voix, gestes, météo | attend le choix de couleur de Jérémie |
 
 Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`) ; avatar dans `main.rs`,

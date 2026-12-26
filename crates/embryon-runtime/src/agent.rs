@@ -43,7 +43,12 @@ pub enum Request {
     },
     /// Nouvelle naissance : la vie actuelle est mise de côté, entière, et un coffre neuf
     /// prend sa place avec le même mot de passe.
-    NouvelleNaissance { password: String },
+    NouvelleNaissance {
+        password: String,
+        /// Une fois le coffre neuf vérifié, effacer les souvenirs de l'ancien pour de bon.
+        #[serde(default)]
+        oublier: bool,
+    },
     /// Mot de passe oublié : code de secours + nouveau mot de passe.
     Recover { code: String, new_password: String },
     /// Message de l'utilisateur, avec éventuellement une image (octets PNG/JPEG…).
@@ -375,17 +380,6 @@ pub fn spawn_with_tools(
     AgentHandle { tx, signaux }
 }
 
-/// Un coffre neuf et son code de secours.
-fn creer_coffre(dir: &Path, password: &str, naissance: bool) -> Result<(Memory, Option<String>)> {
-    let (v, code) = Vault::create(dir, password, KdfParams::default())?;
-    let m = Memory::open(&v)?;
-    m.set_meta("charte", embryon_core::DEFAULT_CHARTER)?;
-    if naissance {
-        embryon_naissance::annoncer(&m)?;
-    }
-    Ok((m, Some(code)))
-}
-
 fn unlock_loop(
     cfg: &Config,
     rx: &Receiver<Request>,
@@ -407,30 +401,12 @@ fn unlock_loop(
             Request::Create {
                 password,
                 naissance,
-            } => creer_coffre(&dir, &password, naissance),
-            Request::NouvelleNaissance { password } => match Vault::open(&dir, &password) {
-                Ok(v) => Memory::open(&v)
-                    .and_then(|m| embryon_naissance::vies::mettre_de_cote(cfg, v, m))
-                    .and_then(|vie| {
-                        if let Some(e) = vie.copie_manquante {
-                            emit(Event::Info {
-                                message: format!(
-                                    "Ma vie précédente est gardée dans {}, mais pas sa deuxième \
-                                     copie : {e}",
-                                    vie.dossier.display()
-                                ),
-                            });
-                        }
-                        creer_coffre(&dir, &password, true).inspect_err(|_| {
-                            // Pas de coffre neuf : elle retrouve sa vie.
-                            if let Err(e) = embryon_naissance::vies::reprendre(cfg, &vie.dossier) {
-                                tracing::error!("vie à reprendre à la main : {e:#}");
-                            }
-                        })
-                    }),
-                Err(UnlockError::WrongSecret) => Err(anyhow::anyhow!("mot de passe incorrect")),
-                Err(e) => Err(e.into()),
-            },
+            } => crate::naissance::creer_coffre(&dir, &password, naissance),
+            Request::NouvelleNaissance { password, oublier } => {
+                crate::naissance::renaitre(cfg, &password, oublier, &|message| {
+                    emit(Event::Info { message })
+                })
+            }
             Request::Recover { code, new_password } => Vault::open_with_recovery(&dir, &code)
                 .map_err(anyhow::Error::from)
                 .and_then(|mut v| {

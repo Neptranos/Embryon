@@ -333,12 +333,14 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     });
     agent.send(Request::NouvelleNaissance {
         password: "autre".into(),
+        oublier: true,
     });
     let e = Essai { agent, rx };
     while !matches!(e.suivant(), Event::Error { .. }) {}
     assert!(vies::lister(&cfg).is_empty());
     e.agent.send(Request::NouvelleNaissance {
         password: MDP.into(),
+        oublier: false,
     });
     let v = e.jusqu_a(|e| phase(e).is_some());
     assert!(v.iter().any(|e| matches!(
@@ -365,5 +367,19 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     vies::mettre_de_cote(&cfg, v, m).unwrap();
     vies::reprendre(&cfg, &vies[0]).unwrap();
     assert!(messages() >= 4);
+
+    // S'il demande de les effacer : seulement ces souvenirs-là, l'autre vie reste.
+    let gardee = vies::lister(&cfg);
+    std::thread::sleep(Duration::from_millis(1100));
+    let dits = std::cell::RefCell::new(Vec::new());
+    let (m, code) = embryon_runtime::naissance::renaitre(&cfg, MDP, true, &|t| {
+        dits.borrow_mut().push(t);
+    })
+    .unwrap();
+    assert!(code.is_some() && embryon_naissance::a_naitre(&m));
+    drop(m);
+    assert_eq!(messages(), 0);
+    assert_eq!(vies::lister(&cfg), gardee);
+    assert!(dits.borrow().iter().any(|t| t.contains("sont effacés")));
     let _ = std::fs::remove_dir_all(d);
 }

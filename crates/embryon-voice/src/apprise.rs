@@ -8,13 +8,16 @@
 //! sans empreinte, sa propre voix dans le haut-parleur passerait pour la sienne.
 
 /// Un extrait plus court est trop imprécis (secondes).
-pub const EXTRAIT_MIN_S: f32 = 1.5;
+pub const EXTRAIT_MIN_S: f32 = 2.0;
 /// Extraits de la même voix nécessaires.
 pub const EXTRAITS: usize = 6;
 /// Durée totale nécessaire (secondes).
 pub const DUREE_S: f32 = 20.0;
-/// Deux extraits se ressemblent assez pour être de la même personne.
-const MEME_VOIX: f32 = 0.55;
+/// Un extrait ressemble assez à la moyenne d'un groupe, ou deux groupes l'un à l'autre, pour
+/// être de la même personne. Mesuré sur 13 lecteurs français de MLS, extraits de 2 à 5 s : une
+/// personne seule est toujours apprise ; à deux qui parlent autant, une fois sur 50 environ
+/// l'empreinte garde un extrait de l'autre.
+const MEME_VOIX: f32 = 0.5;
 /// Extraits gardés au plus.
 const GARDES: usize = 60;
 
@@ -37,9 +40,19 @@ struct Groupe {
 }
 
 impl Groupe {
-    /// Ressemblance moyenne d'un vecteur avec le groupe.
+    /// Vecteur moyen : bien plus sûr qu'un extrait seul.
+    fn moyenne(&self) -> Vec<f32> {
+        let mut m = vec![0.0; self.vecteurs[0].len()];
+        for v in &self.vecteurs {
+            let n = norme(v);
+            m.iter_mut().zip(v).for_each(|(m, x)| *m += x / n);
+        }
+        m
+    }
+
+    /// Ressemblance d'un vecteur avec le groupe.
     fn proche(&self, v: &[f32]) -> f32 {
-        self.vecteurs.iter().map(|x| cosinus(x, v)).sum::<f32>() / self.vecteurs.len() as f32
+        cosinus(&self.moyenne(), v)
     }
 
     fn avancee(&self) -> f32 {
@@ -91,8 +104,25 @@ impl VoixApprise {
                     duree: secondes,
                 }),
             }
+            self.reunir();
         }
         self.avancee()
+    }
+
+    /// Un extrait bref ou bruité a pu ouvrir un groupe à part : le réunir au bon dès que les
+    /// moyennes se ressemblent.
+    fn reunir(&mut self) {
+        while let Some((i, j)) = (0..self.groupes.len())
+            .flat_map(|i| (i + 1..self.groupes.len()).map(move |j| (i, j)))
+            .map(|(i, j)| (self.groupes[i].proche(&self.groupes[j].moyenne()), i, j))
+            .filter(|(s, ..)| *s >= MEME_VOIX)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, i, j)| (i, j))
+        {
+            let g = self.groupes.remove(j);
+            self.groupes[i].vecteurs.extend(g.vecteurs);
+            self.groupes[i].duree += g.duree;
+        }
     }
 
     /// Où on en est.
@@ -121,12 +151,14 @@ impl VoixApprise {
     }
 }
 
+fn norme(v: &[f32]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
 fn cosinus(a: &[f32], b: &[f32]) -> f32 {
-    let p: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-    let n = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let d = n(a) * n(b);
+    let d = norme(a) * norme(b);
     if d > 0.0 {
-        p / d
+        a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>() / d
     } else {
         0.0
     }
@@ -172,6 +204,18 @@ mod tests {
         assert_eq!(v.avancee(), Avancee::PlusieursVoix);
         v.recommencer();
         assert_eq!(v.avancee(), Avancee::Ecoute(0.0));
+    }
+
+    #[test]
+    fn un_extrait_bruite_rejoint_sa_voix() {
+        let mut v = VoixApprise::default();
+        // Même personne, deux extraits qui se ressemblent peu ; le troisième fait le lien.
+        v.entendre(vec![1.0, 0.0, 0.0], 3.0);
+        v.entendre(vec![0.4, 1.0, 0.0], 3.0);
+        assert_eq!(v.groupes.len(), 2);
+        v.entendre(vec![1.0, 0.6, 0.0], 3.0);
+        assert_eq!(v.groupes.len(), 1);
+        assert_eq!(v.groupes[0].vecteurs.len(), 3);
     }
 
     #[test]

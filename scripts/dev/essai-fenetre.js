@@ -22,9 +22,10 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.evaluate(()=>ev({type:'status',vault_exists:false}));ok(await p.isHidden('#lien-naissance'),'premier lancement : pas de nouvelle naissance');
  await p.fill('#mdp','motdepasse');await p.fill('#mdp2','motdepasse');await p.keyboard.press('Enter');ok((await demande()).naissance===true,'coffre neuf : elle va naître');
  await p.evaluate(()=>{ev({type:'error',message:''});ev({type:'status',vault_exists:true})});await p.click('#lien-naissance');
- ok((await p.innerText('#verrou-texte')).includes('rien n\'est effacé')&&await p.isHidden('#lien-secours'),'nouvelle naissance expliquée');await photo('naissance');
+ ok((await p.innerText('#verrou-texte')).includes('gardée entière')&&await p.isHidden('#lien-secours'),'nouvelle naissance expliquée');await photo('naissance');
  await p.click('#lien-naissance');ok((await p.innerText('#btn-verrou'))==='Ouvrir','annulée');
- await p.click('#lien-naissance');await p.fill('#mdp','motdepasse');await p.keyboard.press('Enter');ok((await demande()).type==='nouvelle_naissance','nouvelle naissance demandée');
+ await p.click('#lien-naissance');ok(!(await p.isChecked('#oublier')),'effacer n\'est jamais coché d\'avance');await p.fill('#mdp','motdepasse');await p.keyboard.press('Enter');ok(await p.evaluate(()=>{const r=S.at(-1)[1].request;return r.type==='nouvelle_naissance'&&r.oublier===false}),'nouvelle naissance demandée');
+ await p.evaluate(()=>ev({type:'error',message:'x'}));await p.check('#oublier');await p.keyboard.press('Tab');await p.click('#btn-verrou');ok((await demande()).oublier===true,'effacement demandé');
  await p.evaluate(()=>{S.length=0;ev({type:'status',vault_exists:true});ev({type:'unlocked',recovery_code:null});ev({type:'ready',model:'m',vision:true,embeddings:true})});
  await p.fill('#message','Un');await p.keyboard.press('Enter');
  ok(!(await p.isDisabled('#message'))&&await p.isVisible('#btn-stop'),'saisie ouverte et Stop visible');

@@ -1,14 +1,18 @@
 //! La naissance vue de l'agent : ce qu'elle ajoute à l'invite, et ce qu'Embryon fait d'elle-même
 //! quand personne ne parle (crate `embryon-naissance`, docs/NAISSANCE.md).
 
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
+use embryon_core::Config;
 use embryon_llm::{ChatSession, ToolSpec};
-use embryon_memory::Memory;
-use embryon_naissance::{self as naissance, Acces, Inventaire, Naissance, Nature, Pas, Phase};
+use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
+use embryon_naissance::{
+    self as naissance, vies, Acces, Inventaire, Naissance, Nature, Pas, Phase,
+};
 use serde_json::Value;
 
 use crate::outils::ToolBox;
@@ -17,6 +21,81 @@ use crate::outils::ToolBox;
 const SILENCE: Duration = Duration::from_secs(20);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
 const RYTHME: u64 = 14;
+
+/// Un coffre neuf et son code de secours.
+pub fn creer_coffre(
+    dir: &Path,
+    password: &str,
+    naissance: bool,
+) -> Result<(Memory, Option<String>)> {
+    let (v, code) = Vault::create(dir, password, KdfParams::default())?;
+    let m = Memory::open(&v)?;
+    m.set_meta("charte", embryon_core::DEFAULT_CHARTER)?;
+    if naissance {
+        naissance::annoncer(&m)?;
+    }
+    Ok((m, Some(code)))
+}
+
+/// Met la vie actuelle de côté et prépare une naissance dans un coffre neuf. Si le coffre neuf
+/// ne se crée pas, l'ancienne vie reprend sa place. `oublier` : une fois le coffre neuf rouvert
+/// et relu, les souvenirs de l'ancien sont effacés pour de bon.
+pub fn renaitre(
+    cfg: &Config,
+    password: &str,
+    oublier: bool,
+    dire: &dyn Fn(String),
+) -> Result<(Memory, Option<String>)> {
+    let dir = cfg.vault_dir();
+    let v = match Vault::open(&dir, password) {
+        Ok(v) => v,
+        Err(UnlockError::WrongSecret) => bail!("mot de passe incorrect"),
+        Err(e) => return Err(e.into()),
+    };
+    let m = Memory::open(&v)?;
+    let mut cfg = cfg.clone();
+    if oublier {
+        // Pas de nouvelle copie ailleurs de ce qui va être effacé.
+        cfg.memory.copie_sauvegardes = None;
+    }
+    let vie = vies::mettre_de_cote(&cfg, v, m)?;
+    let neuf = creer_coffre(&dir, password, true).inspect_err(|_| {
+        if let Err(e) = vies::reprendre(&cfg, &vie.dossier) {
+            tracing::error!("vie à reprendre à la main : {e:#}");
+        }
+    })?;
+    if let Some(e) = vie.copie_manquante {
+        dire(format!(
+            "Ma vie précédente est gardée dans {}, mais pas sa deuxième copie : {e}",
+            vie.dossier.display()
+        ));
+    }
+    if oublier {
+        let efface = verifier_neuf(&dir, password).and_then(|()| vies::oublier(&cfg, &vie.dossier));
+        dire(match efface {
+            Ok(None) => "Mes anciens souvenirs sont effacés.".into(),
+            Ok(Some(reste)) => format!(
+                "Mes anciens souvenirs sont effacés. Ce que j'avais appris ou écrit reste dans {}.",
+                reste.display()
+            ),
+            Err(e) => format!(
+                "Mes anciens souvenirs ne sont pas effacés, ils sont dans {} : {e:#}",
+                vie.dossier.display()
+            ),
+        });
+    }
+    Ok(neuf)
+}
+
+/// Le coffre neuf se rouvre avec ce mot de passe et attend bien un premier réveil.
+fn verifier_neuf(dir: &Path, password: &str) -> Result<()> {
+    let v = Vault::open(dir, password)?;
+    let m = Memory::open(&v)?;
+    if !naissance::a_naitre(&m) {
+        bail!("le nouveau coffre n'est pas prêt");
+    }
+    Ok(())
+}
 
 /// Un coffre né ainsi : la naissance, puis le prénom qu'elle a appris.
 pub struct Eveil {

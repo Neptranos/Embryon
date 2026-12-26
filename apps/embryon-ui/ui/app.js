@@ -36,6 +36,7 @@ function preparerVerrou() {
   $("code-secours").hidden = !modeSecours;
   $("lien-secours").hidden = !coffreExiste || modeNaissance;
   $("lien-naissance").hidden = !coffreExiste || modeSecours || verrouillee;
+  $("choix-oublier").hidden = !modeNaissance;
   $("lien-naissance").textContent = modeNaissance ? "Annuler" : "Nouvelle naissance";
   $("lien-secours").textContent = modeSecours ? "J'ai mon mot de passe" : "Mot de passe oublié ?";
   $("mdp").placeholder = modeSecours ? "Nouveau mot de passe" : "Mot de passe";
@@ -47,7 +48,7 @@ function preparerVerrou() {
     $("verrou-texte").textContent = "Premier lancement : choisis le mot de passe qui protégera la mémoire d'Embryon (8 caractères minimum).";
     $("btn-verrou").textContent = "Créer le coffre";
   } else if (modeNaissance) {
-    $("verrou-texte").textContent = "Embryon renaîtra sans aucun souvenir, avec un nouveau code de secours. Sa vie actuelle est gardée entière et chiffrée, à part, avec son code de secours à elle : rien n'est effacé. Ton mot de passe reste le même.";
+    $("verrou-texte").textContent = "Embryon renaîtra sans aucun souvenir, avec un nouveau code de secours. Sa vie actuelle est gardée entière et chiffrée, à part, avec son code de secours à elle, sauf si tu coches la case. Ton mot de passe reste le même.";
     $("btn-verrou").textContent = "Préparer sa naissance";
   } else if (modeSecours) {
     $("verrou-texte").textContent = "Entre ton code de secours et choisis un nouveau mot de passe.";
@@ -69,6 +70,7 @@ $("lien-secours").addEventListener("click", (e) => {
 $("lien-naissance").addEventListener("click", (e) => {
   e.preventDefault();
   modeNaissance = !modeNaissance;
+  $("oublier").checked = false;
   $("verrou-erreur").textContent = "";
   preparerVerrou();
 });
@@ -89,7 +91,7 @@ $("form-verrou").addEventListener("submit", (e) => {
   $("btn-verrou").disabled = true;
   $("verrou-texte").textContent = "Vérification…";
   if (!coffreExiste) envoyer({ type: "create", password: mdp, naissance: true });
-  else if (modeNaissance) envoyer({ type: "nouvelle_naissance", password: mdp });
+  else if (modeNaissance) envoyer({ type: "nouvelle_naissance", password: mdp, oublier: $("oublier").checked });
   else if (modeSecours) envoyer({ type: "recover", code: $("code-secours").value, new_password: mdp });
   else envoyer({ type: "unlock", password: mdp });
 });
