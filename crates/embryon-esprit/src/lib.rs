@@ -43,6 +43,8 @@ pub const CLE_CARNET: &str = "habitudes_esprit";
 pub const CLE_PROGRAMME: &str = "esprit_programme";
 /// Ancien carnet de lumière de l'avatar, repris au premier démarrage.
 pub const CLE_LUMIERE: &str = "habitudes_lumiere";
+/// Noms, lieux et détails privés que les recherches ne doivent jamais contenir (liste JSON).
+pub const CLE_PRIVES: &str = "esprit_prives";
 /// Genre des lignes du journal.
 pub const JOURNAL: &str = "esprit";
 /// Jetons maximum de la ligne de contexte (≈ 4 caractères par jeton).
@@ -327,6 +329,26 @@ pub fn mise_a_jour_a(
     courant.evenements.clear();
     ecrire_json(m, CLE_ETAT, &courant)?;
     Ok(Some(e))
+}
+
+/// Détails privés connus (nom de Jérémie, ville, employeur…), jamais envoyés sur le web :
+/// [`recherche_sure`] refuse toute recherche qui en contient un.
+pub fn prives(m: &Memory) -> Result<Vec<String>> {
+    lire_json(m, CLE_PRIVES)
+}
+
+/// Ajoute un détail privé à la liste (ignoré s'il fait moins de 3 lettres ou y est déjà).
+pub fn ajouter_prive(m: &Memory, detail: &str) -> Result<()> {
+    let d = facteurs::couper(detail, 80);
+    if d.chars().count() < 3 {
+        return Ok(());
+    }
+    let mut v = prives(m)?;
+    if !v.iter().any(|x| x.to_lowercase() == d.to_lowercase()) {
+        v.push(d);
+        ecrire_json(m, CLE_PRIVES, &v)?;
+    }
+    Ok(())
 }
 
 /// Derniers états d'esprit (les plus récents d'abord) : pour répondre « pourquoi ? ».
@@ -683,6 +705,17 @@ mod tests {
         let c = carnet(&m).unwrap();
         assert_eq!(c.lecons.len(), 2);
         assert!(c.lecons[0].contains("musique calme"));
+    }
+
+    #[test]
+    fn details_prives() {
+        let (_d, m) = coffre();
+        ajouter_prive(&m, "Jérémie").unwrap();
+        ajouter_prive(&m, "jérémie").unwrap();
+        ajouter_prive(&m, "x").unwrap();
+        let p = prives(&m).unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(recherche_sure("idées pour Jérémie", &p).is_err());
     }
 
     #[test]
