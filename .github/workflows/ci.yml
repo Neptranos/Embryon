@@ -1,25 +1,14 @@
-# Intégration continue d'Embryon.
+# Intégration continue d'Embryon. Rien ne tourne si seuls docs/, README.md ou CLAUDE.md changent.
 #
-# - rust-linux   : format, clippy et tests unitaires (sans GPU), rapide.
-# - windows      : compilation EXACTE de la cible (Windows + Vulkan SDK) via
-#                  scripts/windows/installer.ps1, tests, puis « embryon info »
-#                  avec Lavapipe (Vulkan logiciel) pour vérifier que Vulkan est vu.
-# - voix-windows : phase 3, voix hors ligne : compile embryon-voix, télécharge les
-#                  modèles vocaux et lance « embryon-voix auto-test » (réveil, voix
-#                  étrangère, annulation d'écho, interruption) sans micro.
-# - lora-gemma4  : test prioritaire de la phase 1 sans la carte de Jérémie :
-#                  compile QVAC Fabric en Vulkan, télécharge Gemma 4 E2B, puis
-#                  (l'entraînement sur Lavapipe, des heures pour 8 exemples, a été retiré :
-#                  le Vulkan réel est vérifié par le job gpu-6900xt) ;
-#                  vérifie seulement que les outils d'entraînement se compilent et démarrent
-#                  (le moteur processeur de QVAC Fabric ne sait pas entraîner Gemma 4).
-#                  Long (compilation ~40 min) : lancé seulement si le message de commit contient [lora],
-#                  ou à la main (onglet Actions → CI → Run workflow).
-# - essai-agent  : phase 2 de bout en bout sur processeur (bge-m3 + Gemma 4 E2B) :
-#                  mémoire par le sens, agent complet, souvenirs d'une conversation à l'autre.
-#                  Lancé si le message de commit contient [essai], ou à la main.
-# - gpu-6900xt   : vrais tests sur la carte de Jérémie (runner auto-hébergé, RUNNER-GPU.cmd).
-#                  Lancés si le message de commit contient [gpu], ou à la main.
+# À chaque envoi :
+# - rust-linux         : format, clippy, tests sans GPU, page de la fenêtre dans Chromium.
+# - windows            : compilation exacte de la cible (Vulkan) et tests ; « embryon info » sur Lavapipe.
+# - perception-windows : navigateur, Shields, capture d'écran, bac à sable, exercices, sons.
+# - voix-windows       : voix de bout en bout, sans micro.
+# À la demande (mot dans le message de commit, ou onglet Actions → CI → Run workflow) :
+# - [lora]  lora-gemma4 : les outils d'entraînement se compilent et démarrent (~40 min).
+# - [essai] essai-agent : agent complet et évolution sur processeur (~2 h).
+# - [gpu]   gpu-6900xt  : vrais tests sur la carte de Jérémie (RUNNER-GPU.cmd).
 
 name: CI
 
@@ -32,6 +21,7 @@ permissions:
 on:
   push:
     branches: ["**"]
+    paths-ignore: ["docs/**", "README.md", "CLAUDE.md"]
   workflow_dispatch:
     inputs:
       lora:
@@ -142,18 +132,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: sherpa-onnx précompilé, hors de target\ (que le cache Rust élague)
-        shell: pwsh
-        run: |
-          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
-          if (-not (Test-Path "$d\lib")) {
-            New-Item -ItemType Directory -Force -Path $d | Out-Null
-            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
-            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
-          }
-          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
-          "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
+      - uses: ./.github/actions/sherpa-onnx
       - name: Vulkan SDK + Lavapipe (Vulkan logiciel)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
@@ -195,6 +174,10 @@ jobs:
   # Phase 4 : navigateur intégré (moteur Chromium, comme WebView2), Shields et perception (capture d'écran réelle).
   perception-windows:
     runs-on: windows-latest
+    env:
+      # Pas de LTO ici : chaque programme de test se lie plus vite. La compilation exacte de la
+      # cible est vérifiée par le job « windows ».
+      CARGO_PROFILE_RELEASE_LTO: "false"
     timeout-minutes: 60
     concurrency:
       group: perception-${{ github.ref }}
@@ -205,16 +188,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: perception
-      - name: sherpa-onnx précompilé (la fenêtre contient la voix)
-        shell: pwsh
-        run: |
-          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
-          if (-not (Test-Path "$d\lib")) {
-            New-Item -ItemType Directory -Force -Path $d | Out-Null
-            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
-            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
-          }
-          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - uses: ./.github/actions/sherpa-onnx
       - name: Mode portable (rien sur C:, Rust trouvé dans donnees)
         shell: cmd
         run: |
@@ -255,6 +229,11 @@ jobs:
         run: |
           & scripts\windows\bac-a-sable.ps1
           "EMBRYON_PYTHON_WASI=$env:EMBRYON_HOME\outils\python-wasi" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Cache des exercices (sinon ~9 min de téléchargement)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\exercices\*.jsonl*
+          key: exercices-${{ hashFiles('scripts/windows/evolution.ps1') }}
       - name: Exercices de code de l'évolution (comme INSTALLER.cmd)
         shell: pwsh
         run: |
@@ -298,18 +277,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: voix
-      - name: sherpa-onnx précompilé, hors de target\ (que le cache Rust élague)
-        shell: pwsh
-        run: |
-          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
-          if (-not (Test-Path "$d\lib")) {
-            New-Item -ItemType Directory -Force -Path $d | Out-Null
-            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
-            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
-          }
-          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
-          "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
+      - uses: ./.github/actions/sherpa-onnx
       - name: Cache des modèles vocaux
         uses: actions/cache@v4
         with:
@@ -360,18 +328,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: sherpa-onnx précompilé, hors de target\ (que le cache Rust élague)
-        shell: pwsh
-        run: |
-          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
-          if (-not (Test-Path "$d\lib")) {
-            New-Item -ItemType Directory -Force -Path $d | Out-Null
-            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
-            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
-          }
-          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
-          "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
+      - uses: ./.github/actions/sherpa-onnx
       - name: Vulkan SDK (compilation seulement, le test tourne sur le processeur)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
@@ -436,18 +393,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: sherpa-onnx précompilé, hors de target\ (que le cache Rust élague)
-        shell: pwsh
-        run: |
-          $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
-          if (-not (Test-Path "$d\lib")) {
-            New-Item -ItemType Directory -Force -Path $d | Out-Null
-            curl.exe -sSL --retry 4 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
-            & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
-          }
-          "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          # DLL trouvées par les tests et embryon-voix.exe même si le cache a vidé target\release.
-          "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
+      - uses: ./.github/actions/sherpa-onnx
       - name: Vulkan SDK (compilation)
         uses: jakoch/install-vulkan-sdk-action@v1.8.2
         with:
@@ -480,6 +426,11 @@ jobs:
         env:
           RUST_LOG: embryon_runtime=debug,embryon_llm=info
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
+      - name: Cache des exercices (sinon ~9 min de téléchargement)
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.EMBRYON_HOME }}\exercices\*.jsonl*
+          key: exercices-${{ hashFiles('scripts/windows/evolution.ps1') }}
       - name: Évolution (processeur) - s'exercer au code, mesure du jour, sans entraînement
         if: always()
         shell: pwsh
