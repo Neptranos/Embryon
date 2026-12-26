@@ -1,0 +1,20 @@
+name: sherpa-onnx précompilé (Windows)
+description: >-
+  Bibliothèques de la voix, rangées hors de target\ : le cache Rust élague ce dossier, et
+  l'édition des liens échoue alors au hasard (LNK1181, sherpa-onnx-c-api.lib introuvable).
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $d = "$env:USERPROFILE\sherpa-onnx-2.0.4"
+        if (-not (Test-Path "$d\lib")) {
+          New-Item -ItemType Directory -Force -Path $d | Out-Null
+          curl.exe -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 -o "$d.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2
+          if ($LASTEXITCODE -ne 0) { throw "sherpa-onnx : téléchargement impossible ($LASTEXITCODE)" }
+          & "$env:SystemRoot\System32\tar.exe" -xjf "$d.tar.bz2" -C $d --strip-components=1
+        }
+        if (-not (Test-Path "$d\lib\sherpa-onnx-c-api.lib")) { throw 'sherpa-onnx-c-api.lib manquant' }
+        "SHERPA_ONNX_LIB_DIR=$d\lib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+        # DLL trouvées par les tests même si le cache a vidé target\release.
+        "$d\lib" | Out-File -Append $env:GITHUB_PATH -Encoding utf8
