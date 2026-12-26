@@ -71,4 +71,7 @@ Un coffre créé autrement (ligne de commande, essais) n'a pas de naissance : ri
 1. Apprentissage de la voix : réglé sur 13 lecteurs français enregistrés (MLS), à vérifier avec la vraie voix de
    Jérémie, son micro et sa pièce.
 2. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
-   Seul un modèle minuscule, qui n'écrit rien de sensé, a servi jusqu'ici.
+   Essayé jusqu'ici : un modèle minuscule qui n'écrit rien de sensé (CI), et Gemma 4 E4B sur processeur, sans
+   outils, avec un interlocuteur joué par le test (`naissance_lue`, à lancer à la main). Elle s'éveille, parle
+   d'elle-même, retient le prénom et écrit son premier souvenir. Le petit modèle réclame encore volontiers des
+   consignes : à relire avec le vrai cœur et ses vrais outils.
