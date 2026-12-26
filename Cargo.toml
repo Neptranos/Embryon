@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "crates/embryon-pocket", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias", "crates/embryon-esprit",
+    "crates/embryon-voice", "crates/embryon-pocket", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-epreuves", "crates/embryon-medias", "crates/embryon-esprit",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 
@@ -42,6 +42,9 @@ embryon-perception = { path = "crates/embryon-perception" }
 embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
+embryon-epreuves = { path = "crates/embryon-epreuves" }
+# Mémoire vive libre ou occupée (tests exigeants).
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 embryon-esprit = { path = "crates/embryon-esprit" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
