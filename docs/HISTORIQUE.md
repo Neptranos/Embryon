@@ -428,7 +428,8 @@ un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon
   d'environnement de l'application (`EMBRYON_CONFIG`, `EMBRYON_HOME`) ; ses clics passent par le port de
   débogage de l'onglet du navigateur, dont le profil WebView2 est séparé de la fenêtre principale (sans
   port) ; aucun outil ne simule clavier ou souris. Trou fermé : un compilateur appris tourne sur le PC, donc
-  un langage dont la compilation exécute du code (Nim, Haskell, Crystal, Lisp…) n'est accepté qu'en
-  interprète WebAssembly (`langages::COMPILATION_QUI_EXECUTE`).
+  il n'est accepté que pour un langage dont on sait que la compilation n'exécute pas de code (C, C++, Go,
+  Zig, Odin, Swift, Kotlin, MoonBit, Grain : `langages::COMPILATION_SANS_EXECUTION`) ; tous les autres,
+  inconnus compris, s'apprennent en interprète WebAssembly.
 - Reste à brancher dans la conversation (fil de l'audit) : outil « apprendre » (`objectifs::proposer`),
   écrire une recette (`enregistrer_recette`), carte d'accord (`cartes_a_montrer`, `carte`, `repondre`).

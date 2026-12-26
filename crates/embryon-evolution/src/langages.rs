@@ -33,11 +33,12 @@ pub const RECETTE: &str = "recette.toml";
 /// Témoin écrit quand l'installation a passé ses deux essais.
 pub const TEMOIN: &str = "installe.txt";
 
-/// Langages dont la compilation peut exécuter du code du programme sur le PC (macros qui
-/// lancent des commandes ou écrivent des fichiers).
-pub const COMPILATION_QUI_EXECUTE: &[&str] = &[
-    "nim", "crystal", "haskell", "ghc", "julia", "lisp", "sbcl", "racket", "scheme", "clojure",
-    "elixir", "erlang", "scala", "groovy", "perl", "raku", "d", "dlang", "jai", "terra",
+/// Langages dont on sait que la compilation n'exécute aucun code du programme (pas de macro
+/// qui lance une commande ou écrit un fichier) : seuls ceux-là peuvent avoir un compilateur
+/// sur le PC. Tous les autres, inconnus compris, s'apprennent en interprète WebAssembly.
+pub const COMPILATION_SANS_EXECUTION: &[&str] = &[
+    "c", "cpp", "c++", "clang", "go", "golang", "tinygo", "zig", "odin", "swift", "kotlin",
+    "moonbit", "grain",
 ];
 
 /// Comment exécuter les programmes du langage.
@@ -179,19 +180,19 @@ impl Recette {
         if matches!(self.id.as_str(), "python" | "rust") {
             bail!("{} est déjà connu", self.id);
         }
-        // Un compilateur tourne sur le PC, hors du bac à sable : jamais pour un langage qui
-        // exécute du code du programme pendant la compilation (il pourrait écrire n'importe
-        // où, par exemple dans la configuration ou simuler des clics). Ceux-là ne viennent
-        // qu'en interprète WebAssembly.
+        // Un compilateur tourne sur le PC, hors du bac à sable : seulement pour un langage dont
+        // on sait que la compilation n'exécute pas de code du programme (sinon il pourrait
+        // écrire n'importe où, dans la configuration par exemple, ou simuler des clics).
         if matches!(self.execution, Execution::Compilateur { .. }) {
             let nom = format!("{} {}", self.id, self.nom).to_lowercase();
-            if let Some(l) = COMPILATION_QUI_EXECUTE
-                .iter()
-                .find(|l| nom.split(|c: char| !c.is_alphanumeric()).any(|m| m == **l))
-            {
+            let sur = nom
+                .split(|c: char| !(c.is_alphanumeric() || c == '+'))
+                .any(|m| COMPILATION_SANS_EXECUTION.contains(&m));
+            if !sur {
                 bail!(
-                    "{l} exécute du code pendant la compilation : seulement en interprète \
-                     WebAssembly, jamais avec un compilateur sur le PC"
+                    "{} : compilateur sur le PC refusé, car rien ne garantit que sa compilation \
+                     n'exécute pas de code ; apprends-le avec un interprète WebAssembly",
+                    self.nom
                 );
             }
         }
@@ -793,6 +794,8 @@ fichier = "qjs-wasi.wasm"
         r.installation[0].sha256 = Some("a".repeat(64));
         let avec = |c: &[&str]| {
             let mut m = r.clone();
+            m.id = "go".into();
+            m.nom = "Go".into();
             m.execution = Execution::Compilateur {
                 commande: c.iter().map(|x| x.to_string()).collect(),
                 env: BTreeMap::new(),
@@ -801,8 +804,12 @@ fichier = "qjs-wasi.wasm"
         };
         let ok = avec(&["bin/tinygo", "build", "-o", "{sortie}", "{source}"]);
         ok.verifier().unwrap();
-        // Compilation qui exécute du code (macros) : jamais sur le PC.
-        for (id, nom) in [("nim", "Nim"), ("hs", "Haskell (GHC)"), ("cr", "Crystal")] {
+        // Compilation qui exécute du code (macros), ou langage inconnu : jamais sur le PC.
+        for (id, nom) in [
+            ("nim", "Nim"),
+            ("hs", "Haskell (GHC)"),
+            ("nouveau", "Nouveau"),
+        ] {
             let mut m = ok.clone();
             m.id = id.into();
             m.nom = nom.into();

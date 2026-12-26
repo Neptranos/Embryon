@@ -156,8 +156,8 @@ fn mode_compilateur_avec_rustc() {
         return;
     }
     let recette = r#"
-id = "rouille"
-nom = "Rouille"
+id = "zig"
+nom = "Zig"
 extension = "rs"
 projet = "https://www.rust-lang.org"
 licence = "MIT/Apache-2.0"
@@ -175,7 +175,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 "#;
     let r = Recette::lire(recette).unwrap();
     let racine = temp("cc");
-    let d = racine.join("rouille");
+    let d = racine.join("zig");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join(RECETTE), r.en_toml().unwrap()).unwrap();
     let l = LangageInstalle::charger(&d, &racine.join("travail"), None).unwrap();
