@@ -992,8 +992,15 @@ fn run(
         poses: Vec::new(),
         silence_permis: false,
     };
-    recuperer_echange_coupe(&memory)?;
-    let mut conversation = memory.new_conversation()?;
+    // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
+    let coupee = recuperer_echange_coupe(&memory)?;
+    let mut conversation = match coupee {
+        Some(c) => c,
+        None => memory.new_conversation()?,
+    };
+    if coupee.is_some() {
+        disc.fil.tours = tours(&memory.messages(conversation)?);
+    }
     let mut etat: Option<embryon_llm::EtatSession> = None;
     // Documents scannés en cours de lecture, une page à la fois entre deux messages.
     let mut scans: VecDeque<LectureScan> = VecDeque::new();
@@ -1059,6 +1066,18 @@ fn run(
                 embeddings: embedder.is_some(),
             });
 
+            if let Some(id) = coupee {
+                emit(Event::Conversation {
+                    id,
+                    messages: memory.messages(id)?,
+                    elements: contexte::lire_poses(&memory, id),
+                });
+                emit(Event::Info {
+                    message: "Je me suis arrêtée brusquement pendant que je te répondais. J'ai \
+                              rouvert notre discussion : dis « reprends » et je termine."
+                        .into(),
+                });
+            }
             premier = false;
         }
         // Experts actifs faits pour ce modèle (créés par l'évolution autonome).
@@ -1113,6 +1132,7 @@ fn run(
             }
             session.set_stop(Some(Arc::clone(&signaux.stop)));
             disc.declarer(&mut session, tools.as_deref());
+            let restauree = etat.is_some();
             if let Some(e) = etat.take() {
                 if let Err(err) = session.restaurer(&e) {
                     tracing::warn!("conversation à relire : {err:#}");
@@ -1124,6 +1144,9 @@ fn run(
                 }
             }
             if disc.fil.vide() {
+                prechauffer(&mut session);
+            } else if !restauree {
+                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
                 prechauffer(&mut session);
             }
             let mut vision: Option<Vision> = None;
@@ -2209,11 +2232,12 @@ const SUITES: u64 = 1 << 50;
 const CLE_EN_COURS: &str = "message_en_cours";
 
 /// Au lancement : range dans sa conversation le message dont la réponse a été coupée par un
-/// arrêt brutal (coupure de courant, programme arrêté de force).
-fn recuperer_echange_coupe(memory: &Memory) -> Result<()> {
+/// arrêt brutal (coupure de courant, programme arrêté de force). Rend cette conversation.
+fn recuperer_echange_coupe(memory: &Memory) -> Result<Option<i64>> {
     let Some(v) = memory.meta(CLE_EN_COURS)?.filter(|v| !v.is_empty()) else {
-        return Ok(());
+        return Ok(None);
     };
+    let mut coupee = None;
     if let Ok((conversation, said)) = serde_json::from_str::<(i64, String)>(&v) {
         memory.add_message(conversation, "user", &said)?;
         memory.add_message(
@@ -2221,8 +2245,10 @@ fn recuperer_echange_coupe(memory: &Memory) -> Result<()> {
             "assistant",
             "[réponse coupée : je me suis arrêtée brusquement]",
         )?;
+        coupee = Some(conversation);
     }
-    memory.set_meta(CLE_EN_COURS, "")
+    memory.set_meta(CLE_EN_COURS, "")?;
+    Ok(coupee)
 }
 
 /// Fait la prochaine tâche de fond due (une à la fois), et ne prévient Jérémie que s'il

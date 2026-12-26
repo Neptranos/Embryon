@@ -225,6 +225,40 @@ fn jamais_de_reponse_vide() {
 }
 
 #[test]
+fn apres_une_panne_la_discussion_reprend() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("panne");
+    let cfg = config(&d, "bavard.gguf");
+    Essai::ouvrir(cfg.clone(), true).fermer();
+    let c = {
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        let c = m.new_conversation().unwrap();
+        m.set_meta("message_en_cours", &format!("[{c}, \"Raconte.\"]"))
+            .unwrap();
+        c
+    };
+    let e = Essai::ouvrir(cfg, false);
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversation { .. }));
+    match v.last() {
+        Some(Event::Conversation { id, messages, .. }) => {
+            assert_eq!((*id, messages.len()), (c, 2));
+        }
+        _ => unreachable!(),
+    }
+    // Elle répond dans cette discussion.
+    e.envoyer(1, "Reprends.");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { .. }));
+    e.agent.send(Request::ListConversations { query: None });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
+    assert!(matches!(v.last(), Some(Event::Conversations { courante, .. }) if *courante == c));
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn coeur_illisible_le_petit_modele_repond() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let d = dossier("secours");
