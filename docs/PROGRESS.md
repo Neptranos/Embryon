@@ -14,18 +14,15 @@ renforcé (PR 6) et la voix « Estelle » (PR 9). Presque tout reste **à essaye
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `cwl5c5` (PR 13) puis `lytwp4` | état d'esprit, initiatives, limites choisies par elle ; branchement dans l'agent | PR 13 acceptée par Jérémie ; `lytwp4` contient la PR 13, PR à ouvrir |
+| `lytwp4` (PR réunie) | état d'esprit et initiatives (PR 13), cœur au choix Gemma 4 ou Qwen4 et moteur llama.cpp récent (PR 11), avatar libre (`52s7mx`), plusieurs écrans, fenêtres privées noircies | tests automatiques en cours ; à accepter par Jérémie ; rien d'essayé sur la carte |
 | `vbtash` (PR 8) | tests exigeants, duel de modèles, journée complète, endurance | tests automatiques en cours |
-| `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4 (`coeur = "qwen4"`), moteur llama.cpp récent | acceptée par Jérémie, fusion quand les tests sont au vert ; pas encore essayée sur la carte |
-| `t7z5f8` (PR 10) | naissance | branchement écrit, à compiler et à essayer |
-| `52s7mx` (sans PR) | avatar : lumière redessinée et libre, battement sur sa voix, gestes, déplacement, météo | couleurs décidées (26/12), à jour avec `main` ; entre dans la PR réunie |
+| `t7z5f8` (PR 10) | naissance | vient après la PR réunie, par-dessus |
 
-Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`) ; avatar dans `main.rs`,
-`tauri.conf.json` et `audio.rs`.
+Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`).
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
-1. Rangement du projet, puis fusion des branches ci-dessus, une à la fois.
+1. Fusion des branches ci-dessus (le rangement est fait).
 2. **Essai au casque avec lui** : couper la parole, veille, délai avant le premier mot, intervention, fermeture par
    la croix, création d'image.
 3. **Choix du modèle** d'après le duel sur sa carte.
@@ -39,11 +36,12 @@ Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`)
 - Qualité de la réflexion et des résumés avec le vrai modèle ; première image avec 32K ; longue conversation.
 - PDF, page isolée, vidéo créée par Embryon, deuxième copie des sauvegardes.
 - Embryon avec le vrai Qwen4, puis avec Gemma et le nouveau moteur : vitesse, RAM libre, image, outils.
+- Avatar : le glisser sur l'autre écran, lui faire montrer quelque chose sur chacun ; une fenêtre privée noircie dans une
+  capture ; `[avatar] ville` à remplir dans la configuration locale.
 - Une nuit complète d'apprentissage ; installation du runner GPU (`RUNNER-GPU.cmd`).
 
 ## Reste à faire ensuite
 
-- Audit : V6 et V7 (applications exclues, plusieurs écrans), après la fusion de l'avatar.
 - Quantification sur mesure et élagage des experts internes du cœur.
 - Problèmes à entrée standard en Rust et dans les langages appris ; mesure des modèles candidats.
 - Pixel 8a (phase 7), plus tard.

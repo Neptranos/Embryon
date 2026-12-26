@@ -403,7 +403,16 @@ Jérémie à chaque session, exigé par Android) ; la caméra frontale remplacer
 2. Sur le PC de Jérémie : `EMBRYON.cmd` ; vérifier que la lumière flotte, que les clics passent au travers,
    qu'elle regarde l'écran par périodes (voyant de l'écran), et régler `curiosite` / `coups_d_oeil_par_heure`.
 3. Pistes : suivre Jérémie des yeux quand une caméra existe (détection de visage légère) ; voix pour ses
-   remarques quand le micro est allumé ; plusieurs écrans.
+   remarques quand le micro est allumé.
+
+**Plusieurs écrans et fenêtres privées (26/12, points V6 et V7 de l'audit)** : `embryon-avatar/src/ecrans.rs` choisit
+l'écran où vit la lumière (le principal, puis celui où Jérémie la glisse, ou `deplacer_avatar` avec `ecran`) ; pour
+montrer, elle va sur l'écran concerné puis rentre. `regarder_ecran` prend l'écran où il travaille (fenêtre la plus en
+avant qui n'est pas à Embryon) ou un numéro, de gauche à droite. `embryon-perception/src/ecran.rs` noircit toute
+fenêtre de `[avatar] fenetres_privees`, même en partie couverte, dans toutes les captures (outil, bouton, coups
+d'œil) ; si la liste des fenêtres est illisible, pas de capture. L'humeur choisie par son état d'esprit règle le fond
+de sa lumière (`Event::Humeur`), et ses carnets de lumière et de gestes sont relus à chaque choix d'humeur
+(`embryon-esprit/src/corps.rs` ; l'ancienne reprise ne lisait pas leurs dates).
 
 ## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
 
@@ -458,3 +467,5 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
   choisie aux moments calmes, au plus une initiative à la fois (web en lecture seule), réaction de Jérémie
   notée, outil `expliquer_mon_humeur`.
 - 2026-12-26 : PR 13 (état d'esprit), PR 11 (deux cœurs au choix) et avatar réunis dans une seule PR.
+- 2026-12-26 : voix : deux fausses alertes coupaient pour toujours l'arrêt immédiat (`coupure.rs`) ; elles s'oublient
+  maintenant à la réponse suivante. L'essai d'intervention ne dépend plus des pauses de la voix de synthèse.
