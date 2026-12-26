@@ -78,7 +78,7 @@ pub struct SessionOptions {
     pub n_ctx: u32,
     /// Taille des lots pour lire le prompt.
     pub n_batch: u32,
-    /// Fils CPU (0 = automatique).
+    /// Fils CPU (0 = automatique : 4 pour écrire, tous les cœurs physiques pour lire).
     pub n_threads: i32,
 }
 
@@ -108,7 +108,8 @@ impl SessionOptions {
             .with_n_ubatch(self.n_batch)
             .with_swa_full(false)
             .with_type_k(KvCacheType::Q8_0)
-            .with_type_v(KvCacheType::Q8_0);
+            .with_type_v(KvCacheType::Q8_0)
+            .with_n_threads_batch(coeurs_physiques());
         if self.n_threads > 0 {
             p = p
                 .with_n_threads(self.n_threads)
@@ -281,6 +282,13 @@ impl Engine {
             load_s: started.elapsed().as_secs_f64(),
         })
     }
+}
+
+/// Cœurs physiques du processeur : au-delà, les calculs se gênent. Sans ce réglage, llama.cpp
+/// n'en prend que 4.
+pub(crate) fn coeurs_physiques() -> i32 {
+    static N: OnceLock<i32> = OnceLock::new();
+    *N.get_or_init(|| sysinfo::System::physical_core_count().map_or(4, |n| n.clamp(1, 16) as i32))
 }
 
 /// Mémoire vive disponible, en octets (cache de fichiers récupérable compris).

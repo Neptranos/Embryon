@@ -188,7 +188,23 @@ pub struct ChatSession<'m> {
     fenetre: i32,
     /// Le modèle a des couches récurrentes.
     recurrent: bool,
+    /// Invite et outils déjà lus une fois : les remettre est immédiat, les relire prend des
+    /// secondes (nouvelle discussion, résumé, conversation rouverte).
+    tete: Option<Tete>,
+    /// Travail à part en cours : son invite ne remplace pas [`Self::tete`].
+    a_part: bool,
+    /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
+    expert: bool,
 }
+
+/// Le début d'un contexte neuf, tel que le modèle l'a lu.
+struct Tete {
+    tokens: Vec<LlamaToken>,
+    etat: SeqState,
+}
+
+/// En dessous, relire coûte moins que garder.
+const TETE_MIN: usize = 512;
 
 impl<'e> Model<'e> {
     /// Charge un adaptateur LoRA (« expert ») pour ce modèle. À faire avant
@@ -233,6 +249,9 @@ impl<'e> Model<'e> {
             repere_avance: None,
             fenetre: fenetre_glissante(&self.model),
             recurrent: self.model.is_hybrid() || self.model.is_recurrent(),
+            tete: None,
+            a_part: false,
+            expert: false,
         })
     }
 }
@@ -333,7 +352,9 @@ impl<'m> ChatSession<'m> {
         );
         self.preparer(systeme, outils, Vec::new(), 0);
 
+        let dedans = std::mem::replace(&mut self.a_part, true);
         let r = travail(self);
+        self.a_part = dedans;
 
         self.reset();
         self.system = system;
@@ -355,14 +376,18 @@ impl<'m> ChatSession<'m> {
     pub fn set_lora(&mut self, adapter: &mut LlamaLoraAdapter, scale: f32) -> Result<()> {
         self.ctx
             .lora_adapter_set(adapter, scale)
-            .context("activation de l'adaptateur LoRA")
+            .context("activation de l'adaptateur LoRA")?;
+        self.expert = true;
+        Ok(())
     }
 
     /// Désactive tout adaptateur LoRA (le modèle de base répond seul).
     pub fn clear_lora(&mut self, adapter: &mut LlamaLoraAdapter) -> Result<()> {
         self.ctx
             .lora_adapter_remove(adapter)
-            .context("retrait de l'adaptateur LoRA")
+            .context("retrait de l'adaptateur LoRA")?;
+        self.expert = false;
+        Ok(())
     }
 
     /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
@@ -611,10 +636,55 @@ impl<'m> ChatSession<'m> {
     /// Fait entrer des tokens dans le contexte. Rend l'index du dernier dans son lot.
     fn lire(&mut self, tokens: &[LlamaToken]) -> Result<i32> {
         self.oublier_avance();
+        let deja = if self.n_past == 0 {
+            self.lire_tete(tokens)?
+        } else {
+            0
+        };
+        self.n_past += deja as i32;
+        self.occupe += deja;
+        let tokens = &tokens[deja..];
         let dernier = self.lire_a(tokens, self.n_past)?;
         self.n_past += tokens.len() as i32;
         self.occupe += tokens.len();
         Ok(dernier)
+    }
+
+    /// Contexte vide : remet l'invite et les outils tels qu'ils ont déjà été lus, ou les lit et
+    /// en garde une copie. Rend le nombre de tokens faits (il en reste toujours à lire).
+    fn lire_tete(&mut self, tokens: &[LlamaToken]) -> Result<usize> {
+        if self.expert {
+            return Ok(0);
+        }
+        if let Some(t) = &self.tete {
+            let n = t.tokens.len();
+            if tokens.len() > n && tokens.starts_with(&t.tokens) {
+                if self.ctx.state_seq_set(&t.etat, 0).is_ok() {
+                    return Ok(n);
+                }
+                self.ctx.clear_kv_cache();
+                self.tete = None;
+            }
+        }
+        if self.a_part {
+            return Ok(0);
+        }
+        let entete = self
+            .famille
+            .entete(&self.system, &self.outils, self.reflexion);
+        let texte = self.famille.tours(&entete);
+        let tete = self.model.vocab().tokenize(texte.as_bytes(), true, true);
+        let n = tete.len();
+        if n < TETE_MIN || tokens.len() <= n || !tokens.starts_with(&tete) {
+            return Ok(0);
+        }
+        self.lire_a(&tete, 0)?;
+        self.tete = self
+            .ctx
+            .state_seq_get(0, LlamaStateSeqFlags::empty())
+            .ok()
+            .map(|etat| Tete { tokens: tete, etat });
+        Ok(n)
     }
 
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
@@ -1160,6 +1230,7 @@ impl<'e> Model<'e> {
         let qwen = self.famille() == Famille::Qwen4;
         let params = MtmdContextParams {
             use_gpu: sur_carte,
+            n_threads: crate::engine::coeurs_physiques(),
             // Qwen4 vise mal en dessous de 1024 tokens par image (avertissement de llama.cpp),
             // et une grande photo en prendrait jusqu'à 4096 : on borne des deux côtés.
             image_min_tokens: if qwen { 1024 } else { -1 },

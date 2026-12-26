@@ -714,8 +714,7 @@ impl Discussion {
                     && !radote(&texte)
                 {
                     suites += 1;
-                    let suite = match self.suite_de(session, prompt, &acquis, &texte, &tools, emit)
-                    {
+                    let suite = match self.suite_de(session, prompt, &acquis, &texte, tools, emit) {
                         Ok(r) => r,
                         // Ce qui est écrit reste écrit.
                         Err(e) => {
