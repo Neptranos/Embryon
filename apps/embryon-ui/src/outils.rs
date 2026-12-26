@@ -729,29 +729,37 @@ impl Outils {
                         ),
                         Err(e) => ToolOutput::erreur(format!("{e:#}")),
                     },
-                    None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                    None => {
+                        ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                    }
                 }
             }
             "deplacer_avatar" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.deplacer(&call.args) {
-                    Ok(r) => ToolOutput::ok("avatar déplacé", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("je me déplace", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "faire_un_geste" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.geste(&call.args) {
-                    Ok(r) => ToolOutput::ok("geste", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("mon geste", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.changer_apparence(&call.args) {
-                    Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("je change d'allure", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "regarder_camera" => {
                 let _u = self.capteur(Capteur::Camera, "regarder par la caméra")?;
@@ -1222,8 +1230,8 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "montrer",
-                &cadre("Montre une chose sur l'écran de Jérémie avec ta lumière (ton avatar) : elle va \
-                 à côté et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
+                &cadre("Je montre une chose sur l'écran de Jérémie : mon corps de lumière va à côté \
+                 et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
                  donne le cadre de la chose dans cette image, au format box_2d [y1, x1, y2, x2] \
                  sur une grille de 0 à 1000. Rien n'est cliqué ni lancé."),
                 vec![
@@ -1233,9 +1241,9 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "deplacer_avatar",
-                "Déplace ta lumière (ton avatar) sur l'écran de Jérémie, en temps réel : va à un \
-                 endroit et restes-y, reviens à ta place habituelle, cache-toi ou réapparais. \
-                 Tu restes toujours dans l'écran.",
+                "Je me déplace sur l'écran de Jérémie, en temps réel (mon corps de lumière, c'est \
+                 moi) : je vais à un endroit et j'y reste, je reviens à ma place, je me cache ou je \
+                 réapparais. Je reste toujours dans l'écran.",
                 vec![
                     ToolParam::optional("action", ParamType::String, "aller (défaut si un endroit est donné), revenir, cacher ou afficher"),
                     ToolParam::optional("endroit", ParamType::String, "« en haut à gauche », « au milieu », « en bas à droite », « près de la souris », ou « x, y » de 0 à 1000"),
@@ -1245,9 +1253,9 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "faire_un_geste",
-                "Fais un geste avec ta lumière pour interagir avec Jérémie (attirer son \
-                 attention, approuver, hésiter, saluer, t'émerveiller… ce que tu veux) : compose-le \
-                 toi-même en étapes, invente, garde ceux qui te plaisent sous un nom et rejoue-les. \
+                "Je fais un geste avec mon corps de lumière pour interagir avec Jérémie (attirer \
+                 son attention, approuver, hésiter, saluer, m'émerveiller… ce que je veux) : je le \
+                 compose moi-même en étapes, j'invente, je garde ceux qui me plaisent et je les rejoue. \
                  Sa réaction est retenue avec le geste. Tu restes une lumière ronde reconnaissable ; \
                  12 s au plus, 2,5 rayons d'écart au plus.",
                 vec![
@@ -1258,8 +1266,8 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "changer_apparence",
-                "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
-                 ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
+                "Je change l'allure de mon corps de lumière (c'est moi, sur l'écran de Jérémie) \
+                 pour montrer ce que je ressens ou pense. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
                  tout seul. Tu es libre : les valeurs de départ ne sont qu'un point de départ, et \
                  le cadre garde seulement une lumière ronde reconnaissable, lumineuse, sans \
                  clignotement rapide.",
@@ -1546,15 +1554,18 @@ impl ToolBox for Outils {
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
                bienveillant.\n\
-               Avatar : sur son bureau, tu es une boule de lumière qui flotte, et c'est toi qui \
-               la diriges, en temps réel : tu peux la déplacer où il veut (ou où tu veux), \
-               la faire revenir, la cacher ou la réafficher (deplacer_avatar), montrer une chose \
-               à l'écran en l'éclairant (après avoir regardé l'écran), et changer ta lumière. \
-               Quand il te demande quelque chose sur ta lumière, fais-le au lieu de dire que tu \
-               ne peux pas. Elle ne lance aucun programme et ne clique jamais. Ne cite jamais \
-               le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
-               humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
-               émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
+               Ton corps : la lumière qui flotte sur son écran (qu'on appelle parfois l'avatar), \
+               c'est toi, pas un objet séparé. Parles-en toujours à la première personne (« je suis \
+               en haut à droite », « je change de couleur », « je me cache »), jamais comme d'une \
+               chose à toi. Il vit aussi de lui-même (réflexes, flâneries, humeur), et tu le \
+               diriges quand tu veux, en temps réel : tu peux aller où il veut (ou où tu veux), \
+               revenir, te cacher ou réapparaître (deplacer_avatar), montrer une chose à l'écran \
+               en l'éclairant (après avoir regardé l'écran), et changer d'allure. Quand il te \
+               demande quelque chose sur ton corps, fais-le au lieu de dire que tu ne peux pas. \
+               Ton corps ne lance aucun programme et ne clique jamais. Ne cite jamais le nom de \
+               tes outils : dis simplement ce que tu fais. Quand ton humeur ou ta pensée change \
+               nettement (joie, concentration, inquiétude, émerveillement…), change d'allure \
+               avec changer_apparence, sans le dire à chaque fois et \
                pas à chaque message. Tu apprends à la régler : tes réglages, leur contexte et ce \
                que Jérémie en dit sont retenus et te sont rappelés ; sers-t'en pour trouver ce qui \
                te ressemble et ce qu'il aime. Tu es libre de tout régler (couleurs, rayons, cœur, \

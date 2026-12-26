@@ -196,6 +196,11 @@ pub struct Cerveau {
     coin: String,
     curiosite: f32,
     hasard: Hasard,
+    elan: crate::elan::Elan,
+    /// Direction vers le centre de l'écran (pour se tourner vers Jérémie).
+    vers_centre: Vec2,
+    /// Prochaine fois qu'elle peut décider d'elle-même d'aller se poser ailleurs.
+    prochain_ailleurs: f64,
     pos: Option<Vec2>,
     vel: Vec2,
     but: But,
@@ -235,6 +240,9 @@ impl Cerveau {
             taille: cfg.taille.max(80) as f32,
             coin: cfg.coin.clone(),
             curiosite: cfg.curiosite.clamp(0.0, 1.0),
+            elan: crate::elan::Elan::new(Hasard::new(hasard.clone().suivant() ^ 0x5EED)),
+            vers_centre: Vec2::new(-1.0, -1.0).unitaire(),
+            prochain_ailleurs: 120.0,
             hasard,
             pos: None,
             vel: Vec2::ZERO,
@@ -410,7 +418,20 @@ impl Cerveau {
 
     /// Fait un geste qu'elle a composé (remplace celui en cours).
     pub fn jouer(&mut self, geste: crate::geste::Geste, t: f64) {
+        self.elan.calmer(t);
         self.geste = Some((geste, t, None));
+    }
+
+    /// Ce qui vient de se passer : son corps y réagit de lui-même (réflexe composé sur
+    /// le moment, sans le modèle), sauf pendant un geste qu'elle fait.
+    pub fn evenement(&mut self, ev: crate::elan::Evenement, t: f64) {
+        if self.geste.is_some() || self.saisie {
+            return;
+        }
+        let v = self.vers_centre;
+        if let Some(g) = self.elan.reagir(ev, &self.humeur, (v.x, v.y), t) {
+            self.geste = Some((g, t, None));
+        }
     }
 
     /// Un geste est-il en cours ?
@@ -608,6 +629,32 @@ impl Cerveau {
         };
 
         // Geste en cours : étape, écart à sa place, ondes.
+        // Son corps vit de lui-même : gestes spontanés (repos, effort) et, de temps en
+        // temps, elle va se poser ailleurs, d'elle-même.
+        let c = (e.ecran.centre() - pos).unitaire();
+        if c != Vec2::ZERO {
+            self.vers_centre = c;
+        }
+        if self.geste.is_none() && !self.saisie && self.cible.is_none() {
+            let endormie = expression == Expression::Dort;
+            let reflechit = expression == Expression::Reflechit;
+            if let Some(g) = self.elan.spontane(&self.humeur, reflechit, endormie, e.t) {
+                self.geste = Some((g, e.t, None));
+            }
+        }
+        if matches!(expression, Expression::Repos | Expression::Regarde)
+            && self.placement.is_none()
+            && !self.saisie
+            && e.t >= self.prochain_ailleurs
+        {
+            let attente = self.hasard.entre(240.0, 900.0) * (1.5 - self.curiosite);
+            self.prochain_ailleurs = e.t + attente as f64;
+            if self.hasard.chance(0.3 + 0.5 * self.curiosite) {
+                let p = self.point_de_flanerie(e);
+                let rester = self.hasard.entre(180.0, 900.0) as f64;
+                self.posee = Some((p, e.t + rester));
+            }
+        }
         let mut etape_geste: Option<crate::geste::Etape> = None;
         if let Some((g, debut, vue)) = &mut self.geste {
             match g.etape((e.t - *debut) as f32) {
@@ -1065,10 +1112,14 @@ mod tests {
         c.saisir(false, Some(Vec2::new(800.0, 600.0)), 0.0);
         let s = avancer(&mut c, &mut e, 30.0, |_| {});
         assert!(s.centre.distance(Vec2::new(800.0, 600.0)) < 2.0);
-        // Au bout d'un quart d'heure, elle retourne dans son coin.
+        // Au bout d'un quart d'heure, elle s'en va (son coin, ou ailleurs d'elle-même).
         e.t = POSEE_S + 1.0;
         let s = avancer(&mut c, &mut e, 30.0, |_| {});
-        assert!(s.centre.x > 2400.0);
+        assert!(
+            s.centre.distance(Vec2::new(800.0, 600.0)) > 300.0,
+            "{:?}",
+            s.centre
+        );
     }
 
     #[test]
