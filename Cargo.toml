@@ -28,7 +28,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # llama.cpp b13714 (Qwen4) : la version publiée sur crates.io est trop ancienne. Copies
 # dans vendor/ (voir les README).
 llama-cpp-sys-2 = { path = "vendor/llama-cpp-sys-2", default-features = false }
-llama-cpp-2 = { path = "vendor/llama-cpp-2", default-features = false, features = ["mtmd"] }
+llama-cpp-2 = { path = "vendor/llama-cpp-2", default-features = false, features = ["mtmd", "common"] }
 embryon-core = { path = "crates/embryon-core" }
 embryon-medias = { path = "crates/embryon-medias" }
 embryon-llm = { path = "crates/embryon-llm" }
