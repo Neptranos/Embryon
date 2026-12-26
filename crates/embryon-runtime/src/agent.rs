@@ -538,6 +538,7 @@ fn ouvrir_session<'m>(
 /// La discussion en cours : le fil en clair, les outils chargés, et de quoi remettre
 /// le contexte du modèle dans cet état.
 struct Discussion {
+    cfg: Config,
     charte: String,
     reflexion: usize,
     fil: Fil,
@@ -901,8 +902,10 @@ impl Discussion {
                              d'approche, ou dis ce qui bloque",
                         )
                     }
-                    Some(t) => crate::outils_agent::call(&call, memory, Some(t.as_ref()))
-                        .unwrap_or_else(|| t.call(&call)),
+                    Some(t) => {
+                        crate::outils_agent::call(&call, &self.cfg, memory, Some(t.as_ref()))
+                            .unwrap_or_else(|| t.call(&call))
+                    }
                     None => ToolOutput::erreur("aucun outil disponible"),
                 };
                 let _ = memory.journal_add(
@@ -1156,6 +1159,7 @@ fn run(
     let mut reactions = 0;
     let mut reactions_de_suite = 0;
     let mut disc = Discussion {
+        cfg: cfg.clone(),
         charte,
         reflexion: 0,
         fil: Fil::default(),
@@ -1809,9 +1813,15 @@ fn run(
                             }
                             if let Some(note) = crate::evolution::note_charte(&memory) {
                                 // Accepter la proposition demande l'outil de la charte.
-                                if disc.groupes.insert("charte") {
-                                    session.reset();
-                                }
+                                disc.ajouter_groupe(&mut session, tools.as_deref(), "charte");
+                                prompt.push_str(&note);
+                            }
+                            if let Some(note) = crate::objectifs::note_a_dire(&memory) {
+                                disc.ajouter_groupe(
+                                    &mut session,
+                                    tools.as_deref(),
+                                    "apprentissage",
+                                );
                                 prompt.push_str(&note);
                             }
                             let said = if image.is_some() {

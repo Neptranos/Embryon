@@ -195,6 +195,18 @@ pub const GROUPES: &[Groupe] = &[
         ],
     },
     Groupe {
+        nom: "apprentissage",
+        quoi: "te donner un sujet à apprendre, t'exercer dessus",
+        outils: &["apprendre"],
+        mots: &[
+            "appren",
+            "entraine-toi",
+            "exerce-toi",
+            "forme-toi",
+            "etudie",
+        ],
+    },
+    Groupe {
         nom: "humeur",
         quoi: "expliquer ton état d'esprit et tes initiatives",
         outils: &["expliquer_mon_humeur"],

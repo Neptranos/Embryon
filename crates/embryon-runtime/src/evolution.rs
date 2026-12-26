@@ -231,7 +231,7 @@ pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
             };
             match s
                 .engine
-                .load(&modele, &options_coeur(s.engine, s.cfg, &modele))
+                .load(&modele, &crate::options_chargement(&s.cfg.core))
             {
                 Ok(model) => {
                     let mut gen = Gen {

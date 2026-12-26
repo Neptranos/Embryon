@@ -655,6 +655,7 @@ const NOMS_OUTILS = {
   ecrire_projet: (a) => `J'écris le projet « ${a.nom || ""} »`,
   tester_projet: (a) => `Je teste le projet « ${a.nom || ""} »`,
   apprendre_langage: () => "Je prépare l'apprentissage d'un langage",
+  apprendre: (a) => `Je note ce sujet à apprendre : ${(a.sujet || "").slice(0, 80)}`,
   confier_tache: (a) => `Je note la tâche : ${(a.consigne || "").slice(0, 80)}`,
   lister_taches: () => "Je relis mes tâches de fond",
   annuler_tache: (a) => `J'arrête la tâche n° ${a.numero}`,

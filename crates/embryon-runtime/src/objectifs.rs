@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use embryon_core::Config;
 use embryon_evolution::donnees::{self, Quantites, Recette};
-use embryon_evolution::objectifs::{self, Objectifs, Voie};
+use embryon_evolution::objectifs::{self, Objectif, Objectifs, Voie};
 use embryon_evolution::registre::aujourdhui;
 use embryon_evolution::sources::Reglage;
 use embryon_memory::Memory;
@@ -30,6 +30,7 @@ use serde_json::json;
 use embryon_evolution::Generateur;
 
 use crate::evolution::Seance;
+use crate::outils::ToolOutput;
 
 /// Clé coffre du carnet d'objectifs.
 pub const META_OBJECTIFS: &str = "objectifs";
@@ -37,6 +38,9 @@ pub const META_OBJECTIFS: &str = "objectifs";
 pub const META_ATTENTE: &str = "telechargements_attente";
 /// Script de téléchargement des données (PowerShell, Windows).
 pub const SCRIPT: &str = include_str!("../../../scripts/windows/donnees.ps1");
+
+/// Demandes dont Jérémie a déjà été prévenu.
+const META_DITES: &str = "objectifs_demandes_dites";
 
 /// Carnet d'objectifs.
 pub fn charger(mem: &Memory) -> Objectifs {
@@ -181,6 +185,109 @@ pub fn cartes_a_montrer(mem: &Memory) -> Vec<(String, String, Vec<Demande>)> {
         }
     }
     par
+}
+
+/// Ce qu'il faut écrire dans l'argument `recette` de l'outil « apprendre ».
+const FORMAT_RECETTE: &str = "Pour t'exercer en vérifiant tes réponses, cherche un jeu de \
+questions-réponses à licence libre sur huggingface.co, lis sa page, puis rappelle apprendre avec \
+le même sujet et recette = id = \"nom-court\"\nsujet = \"…\"\nlicence = \"lue sur la page\"\npage = \
+\"adresse lue\"\ncontrole = \"nombre, texte ou choix\"\n[hf]\ndataset = \"auteur/jeu\"\nconfig = \
+\"default\"\nsplit = \"train\"\nlignes = 2000\n[champs]\nquestion = \"nom du champ\"\nreponse = \
+\"nom du champ\". Sans jeu, tu apprendras en lisant pendant tes moments calmes.";
+
+impl Demande {
+    /// La demande qu'il faut faire pour s'exercer avec cette recette.
+    fn pour(o: &Objectif, r: &Recette) -> Self {
+        Self {
+            objectif: o.id.clone(),
+            nature: Nature::Donnees,
+            quoi: r.hf.dataset.clone(),
+            pourquoi: format!("s'exercer sur « {} » ({})", o.sujet, o.contexte),
+            ou: r.page.clone(),
+            licence: r.licence.clone(),
+            taille_mo: (r.hf.lignes as u64 * 2) / 1000,
+            recette: r.id.clone(),
+        }
+    }
+}
+
+/// Outil « apprendre » : se donne un objectif (sans accord : rien ne sort ni n'entre), range la
+/// recette rédigée, et montre à Jérémie la carte de ce qu'il faudrait télécharger.
+pub fn outil(
+    cfg: &Config,
+    mem: &Memory,
+    call: &embryon_llm::ToolCall,
+    accord: &dyn Fn(&str, &str) -> bool,
+) -> Result<ToolOutput> {
+    let sujet = call.str("sujet").unwrap_or_default().trim();
+    if sujet.is_empty() {
+        bail!("sujet vide");
+    }
+    let id = proposer(
+        mem,
+        sujet,
+        call.str("raison").unwrap_or("demande"),
+        call.str("contexte").unwrap_or_default(),
+    )?;
+    if let Some(texte) = call.str("recette").filter(|t| !t.trim().is_empty()) {
+        let r = enregistrer_recette(cfg, texte)?;
+        let mut carnet = charger(mem);
+        if let Some(o) = carnet.objectif(&id) {
+            o.recette = Some(r.id.clone());
+            if o.voies.is_empty() {
+                o.voies = vec![Voie::Decouvrir, Voie::Retenir];
+            }
+            if !o.voies.contains(&Voie::Pratiquer) {
+                o.voies.push(Voie::Pratiquer);
+            }
+            if o.mesure == objectifs::Mesure::Aucune {
+                o.mesure = objectifs::Mesure::Reponses;
+            }
+            if !r.fichier(&cfg.evolution.exercices_dir).is_file() {
+                demander(mem, Demande::pour(o, &r))?;
+            }
+        }
+        sauver(mem, &carnet)?;
+    }
+    let mut faits = Vec::new();
+    if let Some((_, sujet, demandes)) = cartes_a_montrer(mem).into_iter().find(|c| c.0 == id) {
+        let libre = demandes.iter().all(|d| !accord_requis(cfg, d.nature));
+        let (titre, texte) = carte(&sujet, &demandes);
+        faits = repondre(cfg, mem, &id, libre || accord(&titre, &texte))?;
+    }
+    let a_une_recette = charger(mem)
+        .objectif(&id)
+        .is_some_and(|o| o.recette.is_some());
+    Ok(ToolOutput::ok(
+        format!("objectif noté : {sujet}"),
+        json!({
+            "statut": "objectif noté : tu y travailles pendant tes moments calmes et la nuit",
+            "telechargements": faits,
+            "suite": if a_une_recette { "" } else { FORMAT_RECETTE },
+        }),
+    ))
+}
+
+/// Note à joindre à un message quand un téléchargement attend l'accord de Jérémie (une fois par
+/// demande).
+pub fn note_a_dire(mem: &Memory) -> Option<String> {
+    let cartes = cartes_a_montrer(mem);
+    let etat = cartes
+        .iter()
+        .flat_map(|c| c.2.iter().map(|d| d.recette.clone()))
+        .collect::<Vec<_>>()
+        .join(",");
+    if etat.is_empty() || mem.meta(META_DITES).ok().flatten().as_deref() == Some(&etat) {
+        return None;
+    }
+    let _ = mem.set_meta(META_DITES, &etat);
+    let sujets: Vec<&str> = cartes.iter().map(|c| c.1.as_str()).collect();
+    Some(format!(
+        "\n\n[Note pour toi, pas de Jérémie : pour continuer à apprendre {}, il te faut des \
+         exercices à télécharger. Après ta réponse, dis-le-lui en une phrase. S'il est d'accord, \
+         appelle apprendre avec ce sujet : une carte lui montrera quoi et d'où.]",
+        sujets.join(", ")
+    ))
 }
 
 /// Une recette rédigée par elle : contrôlée puis rangée (rien n'est téléchargé ici).
@@ -341,16 +448,7 @@ pub fn seance(s: &Seance<'_>, gen: &mut dyn Generateur, duree: Duration) -> Resu
         let texte = match std::fs::read_to_string(&fichier) {
             Ok(t) => t,
             Err(_) => {
-                let d = Demande {
-                    objectif: id.clone(),
-                    nature: Nature::Donnees,
-                    quoi: r.hf.dataset.clone(),
-                    pourquoi: format!("s'exercer sur « {} » ({})", o.sujet, o.contexte),
-                    ou: r.page.clone(),
-                    licence: r.licence.clone(),
-                    taille_mo: (r.hf.lignes as u64 * 2) / 1000,
-                    recette: r.id.clone(),
-                };
+                let d = Demande::pour(o, r);
                 if accord_requis(s.cfg, Nature::Donnees) {
                     if demander(mem, d)? {
                         o.journal.push(format!(
@@ -530,6 +628,50 @@ mod tests {
             }
         }
         v
+    }
+
+    /// L'outil note le sujet sans rien demander ; une recette passe par la carte, et un refus
+    /// ne télécharge rien.
+    #[test]
+    fn l_outil_apprendre_demande_avant_de_telecharger() {
+        let dir = tempfile::tempdir().unwrap();
+        let (coffre, _) = embryon_memory::Vault::create(
+            dir.path(),
+            "mot de passe test",
+            embryon_memory::KdfParams::insecure_for_tests(),
+        )
+        .unwrap();
+        let mem = Memory::open(&coffre).unwrap();
+        let mut cfg = Config::default();
+        cfg.evolution.exercices_dir = dir.path().join("exercices");
+        let appel = |recette: &str| embryon_llm::ToolCall {
+            name: "apprendre".into(),
+            args: serde_json::from_value(json!({
+                "sujet": "les champignons", "raison": "demande", "recette": recette
+            }))
+            .unwrap(),
+        };
+        let vues = std::cell::Cell::new(0);
+        let non = |_: &str, texte: &str| {
+            assert!(texte.contains("mycologie/quiz"));
+            vues.set(vues.get() + 1);
+            false
+        };
+        outil(&cfg, &mem, &appel(""), &non).unwrap();
+        assert_eq!(vues.get(), 0);
+        let recette = "id = \"champignons\"\nsujet = \"les champignons\"\nlicence = \"MIT\"\n\
+                       page = \"https://huggingface.co/datasets/mycologie/quiz\"\ncontrole = \"texte\"\n\
+                       [hf]\ndataset = \"mycologie/quiz\"\n[champs]\nquestion = \"q\"\nreponse = \"r\"\n";
+        outil(&cfg, &mem, &appel(recette), &non).unwrap();
+        assert_eq!(vues.get(), 1);
+        assert!(en_attente(&mem).is_empty());
+        assert!(!cfg
+            .evolution
+            .exercices_dir
+            .join("donnees/champignons.jsonl")
+            .exists());
+        let o = charger(&mem);
+        assert_eq!(o.liste[0].recette.as_deref(), Some("champignons"));
     }
 
     #[test]
