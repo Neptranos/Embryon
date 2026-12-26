@@ -354,14 +354,29 @@ fn jour(m: &MemoryItem) -> &str {
     m.created_at.get(..10).unwrap_or("?")
 }
 
-/// Lit les lignes JSON produites par le modèle, en tolérant le bruit autour.
+/// Objets JSON trouvés dans un texte, un par ligne ou étalés, même rangés dans une liste.
+fn objets_json(texte: &str) -> Vec<serde_json::Value> {
+    let mut v = Vec::new();
+    let mut reste = texte;
+    while let Some(i) = reste.find('{') {
+        reste = &reste[i..];
+        let mut lecteur = serde_json::Deserializer::from_str(reste).into_iter();
+        match lecteur.next() {
+            Some(Ok(o)) => {
+                v.push(o);
+                reste = &reste[lecteur.byte_offset()..];
+            }
+            _ => reste = &reste[1..],
+        }
+    }
+    v
+}
+
+/// Lit les souvenirs écrits en JSON par le modèle, en tolérant le bruit autour.
 pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64)> {
-    answer
-        .lines()
-        .filter_map(|line| {
-            let start = line.find('{')?;
-            let end = line.rfind('}')?;
-            let v: serde_json::Value = serde_json::from_str(line.get(start..=end)?).ok()?;
+    objets_json(answer)
+        .iter()
+        .filter_map(|v| {
             let kind = MemoryKind::parse(v.get("genre")?.as_str()?)?;
             let content = v.get("contenu")?.as_str()?.trim().to_owned();
             if content.is_empty() {
@@ -387,6 +402,17 @@ mod tests {
         assert_eq!(out[0].0, MemoryKind::Preference);
         assert_eq!(out[0].2, 4);
         assert_eq!(out[1].2, 3);
+        // Réponse réelle de Gemma 4 E2B : une liste étalée sur plusieurs lignes.
+        let etalee =
+            "```json\n[\n  {\n    \"genre\": \"fait\",\n    \"contenu\": \"Son oiseau préféré \
+                      est le colibri {oui}.\",\n    \"importance\": 4\n  },\n  {\n    \"genre\": \
+                      \"fait\",\n    \"contenu\": \"Son chat s'appelle Pixel.\"\n  }\n]\n```";
+        let out = parse_extraction(etalee);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].1, "Son oiseau préféré est le colibri {oui}.");
+        assert!(!extraction_ratee(etalee));
+        // Coupée en route : ce qui est entier est gardé.
+        assert_eq!(parse_extraction(&etalee[..etalee.len() - 40]).len(), 1);
         assert!(parse_extraction("AUCUN").is_empty());
         assert!(!extraction_ratee("Aucun."));
         assert!(extraction_ratee(""));
