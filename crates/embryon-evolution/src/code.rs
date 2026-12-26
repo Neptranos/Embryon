@@ -999,15 +999,17 @@ pub fn charger_dossier(dossier: &Path) -> Result<Vec<Exercice>> {
     // Programmation compétitive (TACO-verified, rStar-Coder), rangée par evolution.ps1.
     let taco = dossier.join("taco-verified.jsonl");
     if taco.is_file() {
-        v.extend(crate::concours::charger_taco(&std::fs::read_to_string(
+        v.extend(crate::concours::charger_fichier(
             &taco,
-        )?)?);
+            crate::concours::ligne_taco,
+        )?);
     }
     let rstar = dossier.join("rstar-coder.jsonl");
     if rstar.is_file() {
-        v.extend(crate::concours::charger_rstar(&std::fs::read_to_string(
+        v.extend(crate::concours::charger_fichier(
             &rstar,
-        )?)?);
+            crate::concours::ligne_rstar,
+        )?);
     }
     let perso = dossier.join("perso.jsonl");
     if perso.is_file() {

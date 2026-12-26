@@ -62,40 +62,104 @@ struct LigneRStar {
     outputs: Value,
 }
 
-/// Lit TACO-verified.
-pub fn charger_taco(texte: &str) -> Result<Vec<Exercice>> {
+/// Ligne trop longue pour être lue (tests énormes) : écartée sans être analysée.
+pub const LIGNE_MAX: usize = 4 << 20;
+
+/// Lit un fichier JSONL ligne par ligne, sans le charger d'un bloc (TACO-verified pèse
+/// ~1,4 Go) : seules les lignes gardées restent en mémoire.
+pub fn charger_fichier(
+    chemin: &std::path::Path,
+    mut ligne: impl FnMut(&str) -> Result<Option<Exercice>>,
+) -> Result<Vec<Exercice>> {
+    use std::io::{BufRead, Read};
+    let f = std::fs::File::open(chemin)
+        .with_context(|| format!("ouverture de {}", chemin.display()))?;
+    let mut lecteur = std::io::BufReader::with_capacity(1 << 20, f);
     let mut v = Vec::new();
-    for l in texte.lines().filter(|l| !l.trim().is_empty()) {
-        let t: LigneTaco = serde_json::from_str(l).context("ligne TACO invalide")?;
-        let Ok(io) = serde_json::from_str::<Value>(&t.input_output) else {
+    let mut tampon = Vec::new();
+    let mut trop_longues = 0usize;
+    loop {
+        tampon.clear();
+        // Lecture bornée : au-delà de LIGNE_MAX, le reste de la ligne est sauté.
+        let n = (&mut lecteur)
+            .take(LIGNE_MAX as u64 + 1)
+            .read_until(b'\n', &mut tampon)?;
+        if n == 0 {
+            break;
+        }
+        if tampon.len() > LIGNE_MAX && tampon.last() != Some(&b'\n') {
+            trop_longues += 1;
+            let mut poubelle = Vec::new();
+            loop {
+                poubelle.clear();
+                let k = (&mut lecteur)
+                    .take(LIGNE_MAX as u64)
+                    .read_until(b'\n', &mut poubelle)?;
+                if k == 0 || poubelle.last() == Some(&b'\n') {
+                    break;
+                }
+            }
             continue;
-        };
-        let fonction = io
-            .get("fn_name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let (Some(ins), Some(outs)) = (
-            io.get("inputs").and_then(Value::as_array),
-            io.get("outputs").and_then(Value::as_array),
-        ) else {
+        }
+        let l = String::from_utf8_lossy(&tampon);
+        if l.trim().is_empty() {
             continue;
-        };
-        let id = format!("taco-{}", texte_de(&t.id));
-        if let Some(ex) = construire(
-            id,
-            Source::Taco,
-            t.question,
-            t.starter_code,
-            fonction,
-            ins,
-            outs,
-            t.solutions.into_iter().next().unwrap_or_default(),
-        ) {
+        }
+        if let Some(ex) = ligne(&l)? {
             v.push(ex);
         }
     }
+    if trop_longues > 0 {
+        tracing::info!(
+            "{} : {trop_longues} problèmes aux tests énormes écartés",
+            chemin.display()
+        );
+    }
     Ok(v)
+}
+
+/// Une ligne de TACO-verified.
+pub fn ligne_taco(l: &str) -> Result<Option<Exercice>> {
+    let t: LigneTaco = serde_json::from_str(l).context("ligne TACO invalide")?;
+    let Ok(io) = serde_json::from_str::<Value>(&t.input_output) else {
+        return Ok(None);
+    };
+    let fonction = io
+        .get("fn_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let (Some(ins), Some(outs)) = (
+        io.get("inputs").and_then(Value::as_array),
+        io.get("outputs").and_then(Value::as_array),
+    ) else {
+        return Ok(None);
+    };
+    let id = format!("taco-{}", texte_de(&t.id));
+    Ok(construire(
+        id,
+        Source::Taco,
+        t.question,
+        t.starter_code,
+        fonction,
+        ins,
+        outs,
+        t.solutions.into_iter().next().unwrap_or_default(),
+    ))
+}
+
+/// Lit TACO-verified (texte entier ; pour le fichier, [`charger_fichier`]).
+pub fn charger_taco(texte: &str) -> Result<Vec<Exercice>> {
+    let mut v = Vec::new();
+    for l in texte.lines().filter(|l| !l.trim().is_empty()) {
+        v.extend(ligne_taco(l)?);
+    }
+    Ok(v)
+}
+
+/// Une ligne de rStar-Coder.
+pub fn ligne_rstar(l: &str) -> Result<Option<Exercice>> {
+    Ok(charger_rstar(l)?.pop())
 }
 
 /// Lit rStar-Coder (`synthetic_rl_testcase`).
@@ -331,6 +395,24 @@ mod tests {
         let cas: Cas = serde_json::from_str(&v[1].tests).unwrap();
         assert_eq!(cas.fonction, "double");
         assert!(consigne(&v[1]).contains("`double`"));
+    }
+
+    #[test]
+    fn fichier_ligne_par_ligne() {
+        let d = std::env::temp_dir().join(format!("embryon-taco-{}.jsonl", std::process::id()));
+        let lignes: Vec<&str> = TACO.lines().collect();
+        let enorme = format!(
+            "{{\"id\": 9, \"question\": \"x\", \"solutions\": [], \"starter_code\": \"\", \"input_output\": \"{}\"}}",
+            "a".repeat(LIGNE_MAX + 10)
+        );
+        std::fs::write(&d, format!("{}\n{enorme}\n\n{}", lignes[0], lignes[1])).unwrap();
+        let v = charger_fichier(&d, ligne_taco).unwrap();
+        let _ = std::fs::remove_file(&d);
+        assert_eq!(
+            v,
+            charger_taco(TACO).unwrap(),
+            "la ligne énorme est sautée, les autres lues"
+        );
     }
 
     #[test]
