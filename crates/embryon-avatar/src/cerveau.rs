@@ -850,9 +850,9 @@ fn appliquer(voulu: &mut [f32; 13], a: &Apparence, dort: bool) {
 /// Couleur quand elle réfléchit : un indigo franc, visible sur tous les fonds.
 const REFLEXION: [f32; 3] = [118.0, 92.0, 255.0];
 /// Couleurs de départ de sa voix (choix de Jérémie, 26/12) : forte en bleu canard
-/// pastel, discrète en vert pastel. Embryon reste libre de les faire varier.
-const PARLE_FORT: [f32; 3] = [110.0, 200.0, 205.0];
-const PARLE_BAS: [f32; 3] = [165.0, 230.0, 160.0];
+/// adouci, discrète en vert très pastel (adouci le 26/12). Embryon reste libre de les faire varier.
+const PARLE_FORT: [f32; 3] = [150.0, 212.0, 215.0];
+const PARLE_BAS: [f32; 3] = [200.0, 238.0, 204.0];
 
 fn couleur_de_chaleur(chaleur: f32) -> [f32; 3] {
     const FROID: [f32; 3] = [150.0, 196.0, 255.0];

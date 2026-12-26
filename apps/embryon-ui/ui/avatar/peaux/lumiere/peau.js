@@ -242,15 +242,23 @@
         ctx.globalCompositeOperation = "source-over";
         const rr = Math.min(bord * 0.9, r * (0.95 + 0.18 * voix));
         // Teinte entre la couleur et sa version soutenue : lisible sur blanc, douce sur sombre.
-        const cm = c.map((v, i) => Math.round((v + cs[i]) / 2));
+        // Voile très doux de la couleur, et un contour fin un peu plus soutenu qui la
+        // rend lisible sur blanc sans l'alourdir.
+        const cm = c.map((v, i) => Math.round(0.7 * v + 0.3 * cs[i]));
+        const cl = c.map((v, i) => Math.round(0.45 * v + 0.55 * cs[i]));
         const g = ctx.createRadialGradient(px, py, rr * 0.8, px, py, rr * 1.18);
         g.addColorStop(0, rgba(cm, 0));
-        g.addColorStop(0.5, rgba(cm, 0.3 + 0.25 * voix));
+        g.addColorStop(0.5, rgba(cm, 0.2 + 0.15 * voix));
         g.addColorStop(1, rgba(cm, 0));
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(px, py, Math.min(bord, rr * 1.18), 0, Math.PI * 2);
         ctx.fill();
+        ctx.strokeStyle = rgba(cl, 0.35 + 0.2 * voix);
+        ctx.lineWidth = 1.3 * dpr;
+        ctx.beginPath();
+        ctx.arc(px, py, rr, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.globalCompositeOperation = "lighter";
       }
 
