@@ -1,8 +1,8 @@
 //! Lire et actionner une application par l'accessibilité de Windows (UI Automation), la voie
 //! des lecteurs d'écran : elle marche fenêtre cachée ou réduite, sans souris ni image.
 
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use windows::core::BSTR;
@@ -58,8 +58,8 @@ pub struct Uia {
     filtre: IUIAutomationCondition,
     /// Éléments de la dernière lecture, à la place de leur numéro.
     poignees: Vec<IUIAutomationElement>,
-    /// Fenêtres déjà réveillées (voir `elements`).
-    connues: HashSet<isize>,
+    /// Dernier réveil de chaque fenêtre (voir `elements`).
+    reveils: HashMap<isize, Instant>,
 }
 
 // SAFETY: les objets client de l'accessibilité vivent dans l'appartement multifil (voir
@@ -140,6 +140,16 @@ fn decrire(e: &IUIAutomationElement, numero: usize) -> Element {
     }
 }
 
+/// Une page chargée porte son titre ; vide, son document n'a pas de nom.
+fn page_prete(v: &[IUIAutomationElement]) -> bool {
+    // SAFETY: lectures du cache.
+    v.iter().any(|e| unsafe {
+        e.CachedControlType()
+            .is_ok_and(|t| t == UIA_DocumentControlTypeId)
+            && e.CachedName().is_ok_and(|n| !n.is_empty())
+    })
+}
+
 /// Début du texte d'un document (éditeur, traitement de texte).
 fn contenu(e: &IUIAutomationElement) -> String {
     // SAFETY: un motif absent donne une erreur.
@@ -179,7 +189,7 @@ impl Uia {
                 cache,
                 filtre,
                 poignees: Vec::new(),
-                connues: HashSet::new(),
+                reveils: HashMap::new(),
             })
         }
     }
@@ -198,13 +208,21 @@ impl Uia {
             .sous(h(f.hwnd))
             .with_context(|| format!("{} ne répond pas", f.programme))?;
         // Les applications faites avec Chromium (Tidal, Claude, Discord…) ne construisent leur
-        // contenu accessible qu'à la première lecture : attendre qu'il cesse de grandir.
-        if self.connues.insert(f.hwnd) && f.classe.starts_with("Chrome_WidgetWin") {
-            for _ in 0..12 {
+        // contenu accessible qu'à la première lecture, et pas du tout si la fenêtre est réduite ;
+        // réduite longtemps, elles le jettent.
+        let essai = self.reveils.get(&f.hwnd);
+        if f.classe.starts_with("Chrome_WidgetWin")
+            && !page_prete(&v)
+            && essai.is_none_or(|t| t.elapsed() > Duration::from_secs(20))
+        {
+            self.reveils.insert(f.hwnd, Instant::now());
+            // Réduite : la rouvrir derrière toutes les autres, sans clavier, le temps de lire.
+            let _derriere = f.reduite.then(|| super::saisie::Derriere::ouvrir(f));
+            for _ in 0..15 {
                 std::thread::sleep(Duration::from_millis(200));
                 let n = v.len();
                 v = self.sous(h(f.hwnd))?;
-                if v.len() == n && n > 12 {
+                if v.len() == n && page_prete(&v) {
                     break;
                 }
             }

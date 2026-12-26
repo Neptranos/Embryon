@@ -10,8 +10,9 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, SetCursorPos, SetForegroundWindow, ShowWindowAsync, WindowFromPoint, GA_ROOT,
-    GA_ROOTOWNER, SW_RESTORE,
+    IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WindowFromPoint,
+    GA_ROOT, GA_ROOTOWNER, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
 };
 
 use super::fenetres::{classe, est_a_moi, pid};
@@ -93,6 +94,47 @@ pub fn sans_deranger<T>(f: &Fenetre, geste: impl FnOnce() -> Result<T>) -> Resul
         }
     }
     r
+}
+
+/// Une fenêtre réduite, rouverte derrière toutes les autres sans prendre le clavier ; réduite à
+/// nouveau à la fin.
+pub struct Derriere(HWND);
+
+impl Derriere {
+    pub fn ouvrir(f: &Fenetre) -> Self {
+        let w = h(f.hwnd);
+        // SAFETY: fenêtre de la liste ; une fenêtre disparue est ignorée.
+        unsafe {
+            let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
+            for _ in 0..20 {
+                pause(20);
+                if !IsIconic(w).as_bool() {
+                    break;
+                }
+            }
+            let _ = SetWindowPos(
+                w,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+        Self(w)
+    }
+}
+
+impl Drop for Derriere {
+    fn drop(&mut self) {
+        // SAFETY: comme à l'ouverture. Si Jérémie l'a prise entre-temps, elle lui reste.
+        unsafe {
+            if GetForegroundWindow() != self.0 {
+                let _ = ShowWindowAsync(self.0, SW_SHOWMINNOACTIVE);
+            }
+        }
+    }
 }
 
 /// Le point tombe-t-il bien dans cette fenêtre (ou un de ses menus), et pas sur Embryon ?
