@@ -13,6 +13,7 @@ mod affichage;
 mod appareils;
 mod avatar;
 mod creation;
+mod essai_nav;
 mod hello;
 mod humeur;
 mod medias;
@@ -568,6 +569,9 @@ fn main() {
             }
             let pieces: creation::PiecesPartagees = Default::default();
             let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
+            if essai_nav::demande() {
+                essai_nav::lancer(nav.clone(), handle.clone(), cfg.home.clone());
+            }
             let tools = Outils {
                 capteurs: capteurs.clone(),
                 approbations: approbations.clone(),

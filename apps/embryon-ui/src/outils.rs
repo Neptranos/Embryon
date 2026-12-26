@@ -1606,10 +1606,40 @@ impl ToolBox for Outils {
             }
         }
         self.provenance.noter(&call.name);
+        let web = LISENT_LE_WEB.contains(&call.name.as_str());
         match self.run(call) {
-            Ok(o) => o,
+            Ok(o) => {
+                if web {
+                    ECHECS_NAVIGATEUR.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+                o
+            }
+            Err(e) if web => ToolOutput::erreur(echec_navigateur(&format!("{e:#}"))),
             Err(e) => ToolOutput::erreur(format!("{e:#}")),
         }
+    }
+}
+
+/// Échecs du navigateur d'affilée (remis à zéro au premier succès).
+static ECHECS_NAVIGATEUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Un échec du navigateur dit tout de suite quoi faire, pour qu'Embryon ne passe pas
+/// de longues minutes à réfléchir ou à réessayer la même chose.
+fn echec_navigateur(raison: &str) -> String {
+    let n = ECHECS_NAVIGATEUR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    tracing::warn!("navigateur : échec n° {n} : {raison}");
+    if n >= 2 {
+        format!(
+            "{raison}. Le navigateur a échoué {n} fois d'affilée : n'insiste pas. Réponds à \
+             Jérémie avec ce que tu sais déjà, dis-lui en une phrase que ton navigateur bloque \
+             (« {raison} ») et propose-lui de réessayer plus tard."
+        )
+    } else {
+        format!(
+            "{raison}. Essaie une seule autre voie : ouvrir_page avec une adresse directe \
+             (par exemple https://fr.wikipedia.org/wiki/Sujet ou \
+             https://search.brave.com/search?q=mots). Si elle échoue aussi, arrête et dis-le."
+        )
     }
 }
 

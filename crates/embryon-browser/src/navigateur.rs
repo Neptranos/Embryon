@@ -39,6 +39,8 @@ use crate::shields::{self, Shields};
 
 /// Délai laissé à Jérémie pour valider une action.
 pub const DELAI_VALIDATION: Duration = Duration::from_secs(300);
+/// Délai des évaluations rapides (adresse, état de chargement).
+const DELAI_COURT: Duration = Duration::from_secs(5);
 
 /// Après un clic d'Embryon, un envoi de la page est considéré comme sa conséquence.
 const SUITE_D_UN_CLIC: Duration = Duration::from_secs(10);
@@ -240,24 +242,40 @@ impl Navigateur {
         let cdp = Cdp::connect(ws)?;
         let events = cdp.subscribe();
 
-        // L'onglet d'Embryon.
-        let targets = cdp.call("Target.getTargets", json!({}), None)?;
-        let page = targets["targetInfos"]
-            .as_array()
-            .and_then(|a| {
+        // L'onglet d'Embryon. Dans la fenêtre (WebView2, pas de `child`), le port DevTools
+        // s'ouvre avant que la page existe : on l'attend au lieu de créer un onglet caché,
+        // que Jérémie ne verrait pas et qui ne s'afficherait jamais.
+        let t0 = Instant::now();
+        let target_id = loop {
+            let targets = cdp.call("Target.getTargets", json!({}), None)?;
+            let page = targets["targetInfos"].as_array().and_then(|a| {
                 a.iter()
-                    .find(|t| t["type"] == "page")
+                    .find(|t| t["type"] == "page" && t["url"] == "about:blank")
+                    .or_else(|| a.iter().find(|t| t["type"] == "page"))
                     .and_then(|t| t["targetId"].as_str())
-            })
-            .map(str::to_owned);
-        let target_id = match page {
-            Some(t) => t,
-            None => cdp.call("Target.createTarget", json!({"url": "about:blank"}), None)?
-                ["targetId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("onglet non créé"))?
-                .to_owned(),
+                    .map(str::to_owned)
+            });
+            match page {
+                Some(t) => break t,
+                None if child.is_none() && t0.elapsed() < Duration::from_secs(15) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                None if child.is_none() => {
+                    bail!("l'onglet du navigateur n'est pas apparu en 15 s")
+                }
+                None => {
+                    break cdp.call("Target.createTarget", json!({"url": "about:blank"}), None)?
+                        ["targetId"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("onglet non créé"))?
+                        .to_owned()
+                }
+            }
         };
+        tracing::info!(
+            "navigateur : onglet trouvé en {} ms",
+            t0.elapsed().as_millis()
+        );
         let session = cdp.call(
             "Target.attachToTarget",
             json!({"targetId": target_id, "flatten": true}),
@@ -397,10 +415,31 @@ impl Navigateur {
         Ok(r["result"]["value"].clone())
     }
 
+    /// Évaluation qui doit répondre vite : une page figée fait échouer l'outil en
+    /// quelques secondes au lieu de le laisser attendre 30 s à chaque appel.
+    fn eval_court(&self, expr: &str) -> Result<Value> {
+        let r = self
+            .shared
+            .cdp
+            .call_timeout(
+                "Runtime.evaluate",
+                json!({"expression": expr, "returnByValue": true}),
+                Some(&self.shared.session),
+                DELAI_COURT,
+            )
+            .map_err(|_| {
+                anyhow!(
+                    "la page ne répond plus (rien en {} s)",
+                    DELAI_COURT.as_secs()
+                )
+            })?;
+        Ok(r["result"]["value"].clone())
+    }
+
     /// Adresse actuelle.
     pub fn url(&self) -> Result<String> {
         Ok(self
-            .eval("location.href")?
+            .eval_court("location.href")?
             .as_str()
             .unwrap_or_default()
             .to_owned())
@@ -411,7 +450,7 @@ impl Navigateur {
         // Laisser la navigation démarrer.
         std::thread::sleep(Duration::from_millis(150));
         while t0.elapsed() < timeout {
-            if let Ok(v) = self.eval("document.readyState") {
+            if let Ok(v) = self.eval_court("document.readyState") {
                 if v == "complete" || v == "interactive" && t0.elapsed() > Duration::from_secs(3) {
                     break;
                 }
@@ -471,12 +510,30 @@ impl Navigateur {
         let url = normalize_url(url);
         self.refuser_reseau_local(&url)?;
         self.check(self.shared.garde.url(&url))?;
-        let r = self.shared.call("Page.navigate", json!({"url": url}))?;
+        let t0 = Instant::now();
+        let r = self
+            .shared
+            .cdp
+            .call_timeout(
+                "Page.navigate",
+                json!({"url": url}),
+                Some(&self.shared.session),
+                Duration::from_secs(20),
+            )
+            .map_err(|_| anyhow!("le site n'a pas répondu en 20 s"))?;
         if let Some(err) = r.get("errorText").and_then(Value::as_str) {
             bail!("page inaccessible ({err})");
         }
+        let t1 = t0.elapsed();
         self.wait_loaded(Duration::from_secs(20));
-        self.url()
+        let fin = self.url();
+        tracing::info!(
+            "navigateur : {url} demandée en {} ms, chargée en {} ms ({})",
+            t1.as_millis(),
+            t0.elapsed().as_millis(),
+            if fin.is_ok() { "ok" } else { "page figée" }
+        );
+        fin
     }
 
     /// Jérémie tape une adresse dans la barre du panneau : il a la main
