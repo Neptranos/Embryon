@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
-    "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias",
+    "crates/embryon-voice", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-medias", "crates/embryon-naissance",
     "apps/embryon", "apps/embryon-ui",
     "apps/embryon-voix"]
 

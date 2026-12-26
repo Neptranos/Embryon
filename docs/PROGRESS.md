@@ -15,6 +15,12 @@ et la prochaine étape exacte. À mettre à jour à chaque étape.
 - **Décensurage reporté à la toute fin** (Jérémie, 25/12) : ne rien télécharger ni comparer d'ici là.
 - Règle de Jérémie : sur son PC, tout reste dans `L:\Embryon`.
 
+## Naissance d'Embryon (préparée le 26/12, pas encore branchée)
+
+Crate `embryon-naissance` et déroulement dans [NAISSANCE.md](NAISSANCE.md). Elle n'est appelée par rien : aucun
+changement pour Embryon aujourd'hui. **Prochaine étape exacte** : la section « Branchement restant » de ce
+document, une fois les PR 6 à 9 fusionnées. Ne jamais la déclencher sans Jérémie.
+
 ## Conversation fiable (étape 2 de l'audit, 25/12)
 
 | Point | Ce qui est fait |
