@@ -1,0 +1,221 @@
+//! Répartir un modèle MoE entre la carte graphique et la mémoire vive.
+//!
+//! Tout va sur la carte tant que ça tient. Sinon, les experts des premières couches restent
+//! en mémoire vive (comme `--n-cpu-moe` de llama.cpp) : ce sont les poids les plus gros et
+//! les moins utilisés, chaque token n'en active que quelques-uns. Déborder de la carte ferait
+//! mourir le programme dans le pilote : on calcule donc avant de charger.
+//!
+//! Mesuré sur la RX 6900 XT avec Gemma 4 (25/12, à 3 000 tokens) : aucune couche en RAM
+//! 66 tokens/s, une 43, deux 42, quatre 37. La première coûte le plus : on l'évite tant qu'un
+//! petit contexte tient, puis on prend de quoi être à l'aise.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use llama_cpp_2::gguf::GgufContext;
+
+const MO: u64 = 1 << 20;
+/// Place qui suffit à côté du modèle : petit contexte et calculs.
+const PLACE_SERREE: u64 = 1_150 * MO;
+/// Place visée quand des couches vont de toute façon en mémoire vive.
+const PLACE_A_L_AISE: u64 = 2_200 * MO;
+/// Au-delà, mieux vaut un autre modèle.
+pub const COUCHES_MAX: u32 = 12;
+
+/// Couches dont les experts restent en mémoire vive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExpertsRam {
+    /// Aucune.
+    #[default]
+    Aucune,
+    /// Juste ce qu'il faut pour que le reste tienne sur la carte.
+    Auto,
+    /// Un nombre fixé.
+    Couches(u32),
+    /// Toutes.
+    Toutes,
+}
+
+/// Poids d'un modèle, lus dans l'en-tête de ses fichiers (sans charger les poids).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Poids {
+    /// Poids qui vont sur la carte (hors experts).
+    carte: u64,
+    /// Table des mots : en mémoire vive, sauf si elle sert aussi à écrire.
+    mots: u64,
+    /// Le modèle a une matrice de sortie à part (sinon la table des mots va sur la carte).
+    sortie: bool,
+    /// Experts, par couche.
+    experts: BTreeMap<u32, u64>,
+}
+
+/// Fichiers d'un modèle, morceaux compris (`…-00001-of-00002.gguf`).
+pub(crate) fn morceaux(chemin: &Path) -> Vec<PathBuf> {
+    let seul = vec![chemin.to_path_buf()];
+    let Some(nom) = chemin.file_name().and_then(|n| n.to_str()) else {
+        return seul;
+    };
+    let Some((debut, total)) = nom
+        .strip_suffix(".gguf")
+        .and_then(|n| n.rsplit_once("-of-"))
+    else {
+        return seul;
+    };
+    let (Some(prefixe), Ok(n)) = (debut.strip_suffix("-00001"), total.parse::<u32>()) else {
+        return seul;
+    };
+    (1..=n)
+        .map(|i| chemin.with_file_name(format!("{prefixe}-{i:05}-of-{total}.gguf")))
+        .collect()
+}
+
+fn couche(nom: &str) -> Option<u32> {
+    nom.strip_prefix("blk.")?.split('.').next()?.parse().ok()
+}
+
+impl Poids {
+    /// Lit les en-têtes. `None` si un fichier est illisible (llama.cpp dira pourquoi).
+    pub fn lire(chemin: &Path) -> Option<Self> {
+        let mut p = Self::default();
+        let mut couches = u32::MAX;
+        for (i, f) in morceaux(chemin).iter().enumerate() {
+            let g = GgufContext::from_file(f)?;
+            if i == 0 {
+                let k = g.find_key("general.architecture");
+                let architecture = (k >= 0).then(|| g.val_str(k)).flatten()?.to_owned();
+                // Couches de prédiction multiple (MTP), présentes dans le fichier mais pas
+                // chargées : elles suivent les couches normales.
+                let lire = |cle: &str| {
+                    let k = g.find_key(&format!("{architecture}.{cle}"));
+                    (k >= 0 && g.kv_type(k) == llama_cpp_sys_2::GGUF_TYPE_UINT32)
+                        .then(|| g.val_u32(k))
+                };
+                if let (Some(n), Some(mtp)) = (lire("block_count"), lire("nextn_predict_layers")) {
+                    couches = n.saturating_sub(mtp);
+                }
+            }
+            for t in 0..g.n_tensors() {
+                if let Some(nom) = g.tensor_name(t) {
+                    p.compter(nom, g.tensor_size(t).unwrap_or(0) as u64, couches);
+                }
+            }
+        }
+        Some(p)
+    }
+
+    fn compter(&mut self, nom: &str, taille: u64, couches: u32) {
+        match couche(nom) {
+            Some(c) if c >= couches => {}
+            Some(c) if nom.contains("_exps") => *self.experts.entry(c).or_default() += taille,
+            // Table de n-grammes (Qwen4, E4B) : lue sur le disque à la demande.
+            None if nom.starts_with("per_layer_token_embd") => {}
+            None if nom.starts_with("token_embd") => self.mots += taille,
+            None if nom == "output.weight" => {
+                self.sortie = true;
+                self.carte += taille;
+            }
+            _ => self.carte += taille,
+        }
+    }
+
+    /// Nombre de premières couches dont les experts doivent rester en mémoire vive, selon la
+    /// mémoire libre de la carte **avant** le chargement (`None` : pas de carte).
+    pub fn couches_en_ram(&self, libre: Option<usize>) -> u32 {
+        let Some(libre) = libre.map(|l| l as u64) else {
+            return 0;
+        };
+        let mots = if self.sortie { 0 } else { self.mots };
+        let modele = self.carte + mots + self.experts.values().sum::<u64>();
+        if libre >= modele + PLACE_SERREE {
+            return 0;
+        }
+        let manque = (modele + PLACE_A_L_AISE).saturating_sub(libre);
+        let mut rendu = 0;
+        let mut n = 0;
+        for (c, taille) in &self.experts {
+            if rendu >= manque || n >= COUCHES_MAX {
+                break;
+            }
+            rendu += taille;
+            n = c + 1;
+        }
+        n
+    }
+
+    /// Mémoire rendue à la carte par les experts des `n` premières couches (octets).
+    pub fn experts_des_couches(&self, n: u32) -> usize {
+        self.experts.range(..n).map(|(_, t)| *t).sum::<u64>() as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tailles du cœur Gemma 4 26B (12,4 Go, 30 couches, table des mots partagée).
+    fn gemma4() -> Poids {
+        let mut p = Poids::default();
+        p.compter("token_embd.weight", 600 * MO, 30);
+        for c in 0..30 {
+            p.compter(&format!("blk.{c}.attn_q.weight"), 48 * MO, 30);
+            p.compter(&format!("blk.{c}.ffn_gate_up_exps.weight"), 345 * MO, 30);
+        }
+        p
+    }
+
+    /// Ordres de grandeur de Qwen4-35B-A3B IQ3_XXS, table de n-grammes comprise.
+    fn qwen4() -> Poids {
+        let mut p = Poids::default();
+        p.compter("output.weight", 280 * MO, 40);
+        p.compter("token_embd.weight", 200 * MO, 40);
+        p.compter("per_layer_token_embd.weight", 11_000 * MO, 40);
+        for c in 0..41 {
+            p.compter(&format!("blk.{c}.attn_qkv_gate.weight"), 40 * MO, 40);
+            p.compter(&format!("blk.{c}.ffn_gate_exps.weight"), 200 * MO, 40);
+            p.compter(&format!("blk.{c}.ffn_down_exps.weight"), 110 * MO, 40);
+        }
+        p
+    }
+
+    fn couches(p: &Poids, libre_mo: u64) -> u32 {
+        p.couches_en_ram(Some((libre_mo * MO) as usize))
+    }
+
+    #[test]
+    fn experts_en_ram_seulement_s_il_le_faut() {
+        let g = gemma4();
+        // Bureau et fenêtre ouverts, sans navigateur : tout tient sur la carte.
+        assert_eq!(couches(&g, 14_170), 0);
+        // Avec un navigateur (~750 Mo) : quelques couches en RAM.
+        assert_eq!(couches(&g, 13_420), 4);
+        // Pas de carte : jamais.
+        assert_eq!(g.couches_en_ram(None), 0);
+        assert_eq!(g.experts_des_couches(4), (4 * 345 * MO) as usize);
+
+        let q = qwen4();
+        assert_eq!(q.experts.len(), 40, "la couche MTP ne compte pas");
+        assert_eq!(couches(&q, 24_000), 0);
+        let n = couches(&q, 14_500);
+        assert!((4..=8).contains(&n), "{n}");
+        assert_eq!(couches(&q, 6_000), COUCHES_MAX);
+    }
+
+    #[test]
+    fn modele_dense_laisse_a_llama_cpp() {
+        let mut p = Poids::default();
+        p.compter("blk.0.ffn_up.weight", 8_000 * MO, u32::MAX);
+        assert_eq!(couches(&p, 4_000), 0);
+    }
+
+    #[test]
+    fn noms_des_morceaux() {
+        assert_eq!(morceaux(Path::new("m/a.gguf")), [PathBuf::from("m/a.gguf")]);
+        assert_eq!(
+            morceaux(Path::new("m/a-00001-of-00002.gguf")),
+            [
+                PathBuf::from("m/a-00001-of-00002.gguf"),
+                PathBuf::from("m/a-00002-of-00002.gguf")
+            ]
+        );
+    }
+}

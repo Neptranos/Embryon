@@ -16,7 +16,7 @@ renforcé (PR 6) et la voix « Estelle » (PR 9). Presque tout reste **à essaye
 |---|---|---|
 | `cwl5c5` (PR 13) puis `lytwp4` | état d'esprit, initiatives, limites choisies par elle ; branchement dans l'agent | PR 13 acceptée par Jérémie ; `lytwp4` contient la PR 13, PR à ouvrir |
 | `vbtash` (PR 8) | tests exigeants, duel de modèles, journée complète, endurance | tests automatiques en cours |
-| `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4, moteur llama.cpp récent | tests au vert, attend l'accord de Jérémie |
+| `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4 (`coeur = "qwen4"`), moteur llama.cpp récent | acceptée par Jérémie, fusion quand les tests sont au vert ; pas encore essayée sur la carte |
 | `t7z5f8` (PR 10) | naissance | branchement écrit, à compiler et à essayer |
 | `52s7mx` (sans PR) | avatar : lumière redessinée, voix, gestes, météo | attend le choix de couleur de Jérémie |
 
@@ -38,6 +38,7 @@ Conflits connus avec `main` : PR 8 dans `apps/embryon` (`Cargo.toml`, `main.rs`)
 - Taille choisie par `n_ctx = 0`, seuils de `taille_auto` (trop hauts le 25/12) et de `couches_en_ram`, Brave ouvert puis fermé.
 - Qualité de la réflexion et des résumés avec le vrai modèle ; première image avec 32K ; longue conversation.
 - PDF, page isolée, vidéo créée par Embryon, deuxième copie des sauvegardes.
+- Embryon avec le vrai Qwen4, puis avec Gemma et le nouveau moteur : vitesse, RAM libre, image, outils.
 - Une nuit complète d'apprentissage ; installation du runner GPU (`RUNNER-GPU.cmd`).
 
 ## Reste à faire ensuite

@@ -523,6 +523,7 @@ fn main() {
             // Avatar : la lumière flottante (phase 6).
             let avatar = avatar::Avatar::new(
                 cfg.avatar.clone(),
+                cfg.coeur,
                 cfg.perception.clone(),
                 handle.clone(),
                 capteurs.clone(),

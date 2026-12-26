@@ -16,8 +16,8 @@ use embryon_core::{Config, ModelSpec};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
 use embryon_llm::{
-    couches_en_ram, poids_couches, ChatSession, ContextePlein, Engine, ImageInput,
-    LlamaLoraAdapter, LoadOptions, SessionOptions, Vision,
+    ChatSession, ContextePlein, Engine, ExpertsRam, ImageInput, LlamaLoraAdapter, LoadOptions,
+    Poids, SessionOptions, Vision, COUCHES_MAX,
 };
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,8 @@ pub enum Event {
     /// Réponse terminée.
     Answer {
         text: String,
+        /// Tokens du nouveau message. Bien plus : toute la conversation a été relue.
+        prompt_tokens: usize,
         prompt_tps: f64,
         gen_tps: f64,
         ctx_used: usize,
@@ -431,9 +433,12 @@ fn charger_modele<'e>(
         match engine.load(
             chemin,
             &LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-                moe_couches_ram: couches_ram,
+                experts_ram: if spec.moe_on_cpu {
+                    ExpertsRam::Toutes
+                } else {
+                    ExpertsRam::Couches(couches_ram)
+                },
+                ..crate::options_chargement(spec)
             },
         ) {
             Ok(m) => return Ok(m),
@@ -812,6 +817,7 @@ fn run(
     let charte = memory
         .meta("charte")?
         .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
+    let charte = embryon_core::charte_pour(cfg.coeur, &charte);
 
     emit(Event::Progress {
         message: "Démarrage du moteur…".into(),
@@ -869,10 +875,12 @@ fn run(
     loop {
         // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches
         // d'experts en RAM. Choisi de nouveau à chaque chargement.
-        let poids = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let couches_ram = spec
-            .moe_couches_ram
-            .unwrap_or_else(|| couches_en_ram(engine.gpu_free_memory(), poids).max(couches_min));
+        let poids = Poids::lire(&path).unwrap_or_default();
+        let couches_ram = spec.moe_couches_ram.unwrap_or_else(|| {
+            poids
+                .couches_en_ram(engine.gpu_free_memory())
+                .max(couches_min)
+        });
         couches_min = 0;
         let mut model = match charger_modele(&engine, &path, spec, couches_ram) {
             Ok(m) => m,
@@ -1041,6 +1049,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: texte,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,
@@ -1128,10 +1137,12 @@ fn run(
                         let large = auto
                             && couches_ram > 0
                             && libre.is_some_and(|l| {
-                                l > poids_couches(couches_ram, poids) + (700 << 20)
+                                l > poids.experts_des_couches(couches_ram) + (700 << 20)
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
-                        if (auto && carte_pleine >= 2 && couches_ram < 8) || carte_vide >= 10 {
+                        if (auto && carte_pleine >= 2 && couches_ram + 3 < COUCHES_MAX)
+                            || carte_vide >= 10
+                        {
                             if !large {
                                 couches_min = couches_ram + 3;
                             }
@@ -1250,6 +1261,7 @@ fn run(
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
                                     text: String::new(),
+                                    prompt_tokens: 0,
                                     prompt_tps: 0.0,
                                     gen_tps: 0.0,
                                     ctx_used: session.ctx_used(),
@@ -1373,8 +1385,7 @@ fn run(
                                         &chemin2,
                                         &LoadOptions {
                                             n_gpu_layers: cfg.evolution.delegation_ngl,
-                                            moe_on_cpu: false,
-                                            moe_couches_ram: 0,
+                                            ..LoadOptions::default()
                                         },
                                     )?;
                                     let mut a2 = Vec::new();
@@ -1478,6 +1489,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: answer,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,

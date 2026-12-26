@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use embryon_core::Config;
-use embryon_llm::{Embedder, Engine, LoadOptions, SessionOptions};
+use embryon_llm::{Embedder, Engine, SessionOptions};
 use embryon_memory::{Memory, MemoryKind};
 
 use embryon_runtime::index::{load_embedder_model, prepare_index};
@@ -61,6 +61,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         ),
         None => cfg.system_prompt.clone(),
     };
+    let system = embryon_core::charte_pour(cfg.coeur, &system);
 
     // 2) Modèles.
     let spec = if args.reflex { &cfg.reflex } else { &cfg.core };
@@ -80,14 +81,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
     }
 
     eprintln!("Chargement de {}…", path.display());
-    let mut model = engine.load(
-        &path,
-        &LoadOptions {
-            n_gpu_layers: spec.n_gpu_layers,
-            moe_on_cpu: spec.moe_on_cpu,
-            ..Default::default()
-        },
-    )?;
+    let mut model = engine.load(&path, &embryon_runtime::options_chargement(spec))?;
     eprintln!(
         "Chargé en {:.1} s ({}).",
         model.load_seconds(),

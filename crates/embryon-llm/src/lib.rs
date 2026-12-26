@@ -1,12 +1,15 @@
 //! Moteur de langage d'Embryon.
 //!
 //! Enveloppe mince autour de llama.cpp (crate `llama-cpp-2`) : chargement d'un
-//! modèle GGUF sur la carte graphique, discussion au format Gemma 4, mesure de
+//! modèle GGUF sur la carte graphique, discussion au format du modèle (Gemma 4 ou Qwen4), mesure de
 //! vitesse et application d'un adaptateur LoRA (« expert »).
 
 mod chat;
 mod embed;
 mod engine;
+mod format;
+mod outils_qwen;
+mod placement;
 pub mod tools;
 mod utf8;
 
@@ -16,8 +19,9 @@ pub use chat::{
 };
 pub use embed::Embedder;
 pub use engine::{
-    couches_en_ram, noter_arrets, poids_couches, BenchResult, DeviceInfo, Engine, LoadOptions,
-    Model, Palier, SessionOptions,
+    noter_arrets, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier, SessionOptions,
 };
+pub use format::Famille;
 pub use llama_cpp_2::model::LlamaLoraAdapter;
+pub use placement::{ExpertsRam, Poids, COUCHES_MAX};
 pub use tools::{ParamType, ToolCall, ToolParam, ToolSpec};
