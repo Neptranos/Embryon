@@ -90,6 +90,14 @@ jobs:
             done
             wc -l $d/multipl-e-$cfg.jsonl
           done
+          # TACO-verified (MIT) : 300 problèmes, pour vérifier que les solutions de référence
+          # passent notre programme de test (entrée standard et fonctions).
+          : > $d/taco-verified.jsonl
+          for off in 0 100 200; do
+            curl -sSL --retry 4 "https://datasets-server.huggingface.co/rows?dataset=likaixin/TACO-verified&config=default&split=train&offset=$off&length=100" -o /tmp/page.json
+            python3 -c "import json;d=json.load(open('/tmp/page.json'));[print(json.dumps({'id':r['row']['id'],'question':r['row']['question'],'solutions':r['row']['solutions'][:1],'starter_code':r['row']['starter_code'],'input_output':r['row']['input_output']})) for r in d['rows'] if not r.get('truncated_cells')]" >> $d/taco-verified.jsonl
+          done
+          wc -l $d/taco-verified.jsonl
           rustup target add wasm32-wasip1
           # Langage appris (essai) : QuickJS-ng compilé en WebAssembly (MIT).
           curl -sSL --retry 4 -o /tmp/qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm
