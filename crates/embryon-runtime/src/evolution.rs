@@ -37,9 +37,7 @@ use embryon_evolution::registre::{aujourdhui, horodatage, Expert, Registre, Stat
 use embryon_evolution::rust::{Executeurs, RustWasi};
 use embryon_evolution::tri::{self, Avis};
 use embryon_evolution::{Exemple, Generateur, Message, Verification};
-use embryon_llm::{
-    couches_en_ram, Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn,
-};
+use embryon_llm::{Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn};
 use embryon_memory::{Memory, MemoryKind};
 
 use crate::scelles::{self, charger_lora};
@@ -194,8 +192,19 @@ fn jours_avant(n: i64) -> String {
 /// temps), puis le second niveau E4B (le reste), qui se compare au cœur.
 pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
     let bases = s.cfg.evolution_bases();
+    // Le temps d'entraînement, c'est elle qui le choisit dans son programme de la nuit
+    // (composé pendant la veille) ; sinon `[evolution] duree_max_min`.
+    let choisi = s
+        .memoire
+        .and_then(|m| embryon_esprit::programme(m).ok().flatten())
+        .filter(|p| {
+            embryon_esprit::maintenant() - p.quand < chrono::Duration::hours(12)
+                && p.entrainement_min > 0
+        })
+        .map(|p| Duration::from_secs(p.entrainement_min as u64 * 60));
     let total = s
         .duree
+        .or(choisi)
         .unwrap_or(Duration::from_secs(s.cfg.evolution.duree_max_min * 60));
     let debut = Instant::now();
     let mut tout = Rapport::default();
@@ -278,7 +287,7 @@ fn professeur(s: &Seance<'_>, coeur: &Path, duree: Duration) -> Result<Vec<Strin
     ));
     let model = s
         .engine
-        .load(coeur, &options_coeur(s.engine, s.cfg, coeur))?;
+        .load(coeur, &crate::options_chargement(&s.cfg.core))?;
     let mut gen = Gen {
         model: &model,
         expert: None,
@@ -321,20 +330,6 @@ fn professeur(s: &Seance<'_>, coeur: &Path, duree: Duration) -> Result<Vec<Strin
 
 fn dossier_experts(cfg: &Config) -> PathBuf {
     cfg.training.adapters_dir.clone()
-}
-
-/// Charger le cœur comme l'agent le fait : quelques couches d'experts en RAM si d'autres
-/// programmes occupent la carte.
-fn options_coeur(engine: &Engine, cfg: &Config, fichier: &Path) -> LoadOptions {
-    let poids = std::fs::metadata(fichier).map_or(0, |m| m.len());
-    LoadOptions {
-        n_gpu_layers: cfg.core.n_gpu_layers,
-        moe_on_cpu: cfg.core.moe_on_cpu,
-        moe_couches_ram: cfg
-            .core
-            .moe_couches_ram
-            .unwrap_or_else(|| couches_en_ram(engine.gpu_free_memory(), poids)),
-    }
 }
 
 fn nom_fichier(p: &Path) -> String {
@@ -761,7 +756,7 @@ pub fn comparer_coeurs(
     let charte = embryon_core::DEFAULT_CHARTER;
     let mesurer_un = |f: &Path| -> Result<Mesure> {
         progres(&format!("Chargement de {}…", nom_fichier(f)));
-        let model = engine.load(f, &options_coeur(engine, cfg, f))?;
+        let model = engine.load(f, &crate::options_chargement(&cfg.core))?;
         let mut gen = Gen {
             model: &model,
             expert: None,
@@ -1015,8 +1010,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             chemin,
             &LoadOptions {
                 n_gpu_layers: ev.n_gpu_layers,
-                moe_on_cpu: false,
-                ..Default::default()
+                ..LoadOptions::default()
             },
         )
     };
@@ -1672,10 +1666,10 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 let m1 = {
                     let model = s
                         .engine
-                        .load(&coeur, &options_coeur(s.engine, cfg, &coeur))?;
+                        .load(&coeur, &crate::options_chargement(&cfg.core))?;
                     let mut model = model;
                     // Le cœur avec son propre expert du domaine, s'il en a un.
-                    let reg1 = Registre::charger(&racine).unwrap_or_default();
+                    let reg1 = Registre::charger(&cfg.dossier_experts(&coeur)).unwrap_or_default();
                     let mut a1 = match reg1
                         .actifs(&nom_fichier(&coeur))
                         .find(|e| e.domaine == domaine)

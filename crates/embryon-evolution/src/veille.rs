@@ -21,8 +21,8 @@ journée avec Jérémie. Repère les sujets sur lesquels tu gagnerais à te rens
 demandé et que tu connaissais mal, un objet, une technique, un domaine ou une actualité dont il a \
 parlé, une question restée sans bonne réponse. Ignore ce que tu sais déjà bien, les banalités, et \
 tout ce qui touche à sa vie privée, à sa santé ou à d'autres personnes nommées. Réponds UNIQUEMENT \
-par une liste JSON (vide si rien ne vaut une recherche), au plus 5 éléments, du plus utile au \
-moins utile : [{\"sujet\": \"…\", \"pourquoi\": \"…\", \"recherche\": \"mots à chercher sur le \
+par une liste JSON (vide si rien ne vaut une recherche), autant d'éléments que tu le juges utile, \
+du plus utile au moins utile : [{\"sujet\": \"…\", \"pourquoi\": \"…\", \"recherche\": \"mots à chercher sur le \
 web, sans aucun détail personnel\"}]";
 
 /// Invite système de la recherche.

@@ -174,6 +174,41 @@ pub const GROUPES: &[Groupe] = &[
         outils: &["modifier_charte", "revenir_charte"],
         mots: &["charte"],
     },
+    Groupe {
+        nom: "avatar",
+        quoi: "ta lumière sur son bureau : la déplacer, changer son apparence, faire un geste",
+        outils: &["deplacer_avatar", "faire_un_geste", "changer_apparence"],
+        mots: &[
+            "avatar",
+            "lumiere",
+            "boule",
+            "geste",
+            "couleur",
+            "rayon",
+            "halo",
+            "brille",
+            "bouge",
+            "cache-toi",
+            "montre-toi",
+            "danse",
+            "salue",
+        ],
+    },
+    Groupe {
+        nom: "humeur",
+        quoi: "expliquer ton état d'esprit et tes initiatives",
+        outils: &["expliquer_mon_humeur"],
+        mots: &[
+            "humeur",
+            "etat d'esprit",
+            "initiative",
+            "pourquoi tu m",
+            "pourquoi es-tu",
+            "pourquoi tu es",
+            "comment te sens",
+            "comment tu te sens",
+        ],
+    },
 ];
 
 /// Texte en minuscules et sans accents, pour chercher des mots.

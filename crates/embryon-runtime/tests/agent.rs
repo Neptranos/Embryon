@@ -58,6 +58,10 @@ impl Essai {
 
     fn ouvrir_avec(cfg: Config, nouveau: bool, outils: Option<Box<dyn ToolBox>>) -> Self {
         let (tx, rx) = channel();
+        let attendu = cfg
+            .model_path(&cfg.core.file)
+            .is_file()
+            .then(|| cfg.core.file.display().to_string());
         let agent = agent::spawn_with_tools(cfg, false, outils, move |e| {
             let _ = tx.send(e);
         });
@@ -71,7 +75,11 @@ impl Essai {
             Request::Unlock { password }
         });
         let e = Self { agent, rx };
-        e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        let vus = e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        // Le modèle demandé répond, pas celui de secours.
+        if let (Some(attendu), Some(Event::Ready { model, .. })) = (attendu, vus.last()) {
+            assert_eq!(*model, attendu);
+        }
         e
     }
 
@@ -227,6 +235,108 @@ fn coeur_illisible_le_petit_modele_repond() {
     assert!(!e.reponse(7).0.is_empty());
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// Qwen4 : une couche récurrente ne revient pas en arrière, et l'invite a un autre format.
+/// Même parcours qu'avec le format de Gemma 4 : longue conversation, résumé, Stop.
+#[test]
+fn qwen4_tient_une_longue_conversation() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("qwen4");
+    let mut cfg = config(&d, "qwen4.gguf");
+    cfg.coeur = embryon_core::Coeur::Qwen4;
+    let e = Essai::ouvrir(cfg.clone(), true);
+    for i in 1..=6 {
+        let texte = if i == 4 {
+            "un tres long message ".repeat(600)
+        } else {
+            format!("Question numero {i}. {}", "encore un peu ".repeat(60))
+        };
+        e.envoyer(i, &texte);
+        let (texte, occupe, interrompue) = e.reponse(i);
+        assert!(occupe <= 8192 && !interrompue);
+        assert!(!texte.contains("<|im_") && !texte.contains("think>"));
+    }
+    e.envoyer(7, "Parle.");
+    e.agent.send(Request::Stop);
+    e.reponse(7);
+    e.envoyer(8, "Reprends.");
+    assert!(!e.reponse(8).2);
+    e.fermer();
+
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    assert!(m.messages_depuis(0).unwrap().len() >= 14);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Seul le nouveau message est lu à chaque tour, jamais toute la conversation : avec Qwen4,
+/// qui ne revient pas en arrière, la relire coûterait environ 17 s par question.
+#[test]
+fn la_conversation_n_est_jamais_relue() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for (modele, coeur) in [
+        ("glissant.gguf", embryon_core::Coeur::Gemma4),
+        ("qwen4.gguf", embryon_core::Coeur::Qwen4),
+    ] {
+        let d = dossier(modele);
+        let mut cfg = config(&d, modele);
+        cfg.coeur = coeur;
+        // Assez de place pour ne pas résumer : là, relire est normal.
+        cfg.core.n_ctx = 16384;
+        let e = Essai::ouvrir(cfg, true);
+        let mut avant = 0;
+        for i in 1..=8 {
+            let texte = format!("Question numero {i}. {}", "encore un peu ".repeat(40));
+            // Lu pendant qu'il écrit, puis il change la fin : rien d'autre n'est à relire.
+            if i % 2 == 0 {
+                e.agent.send(Request::Brouillon {
+                    texte: format!("{} et autre chose", &texte[..texte.len() / 2]),
+                    voix: false,
+                });
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            e.envoyer(i, &texte);
+            // Ces modèles écrivent au hasard, sans fin : on les coupe dès les premiers mots.
+            let mut v = e.jusqu_a(|e| {
+                matches!(
+                    e,
+                    Event::Token { .. }
+                        | Event::Reflexion
+                        | Event::Answer { .. }
+                        | Event::Echec { .. }
+                )
+            });
+            if matches!(v.last(), Some(Event::Token { .. } | Event::Reflexion)) {
+                e.agent.send(Request::Stop);
+                v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+            }
+            let Some(Event::Answer {
+                prompt_tokens,
+                ctx_used,
+                ..
+            }) = v.last()
+            else {
+                panic!("{modele} : pas de réponse : {v:?}");
+            };
+            eprintln!("{modele} {i} : {prompt_tokens} lus, {ctx_used} occupés (avant : {avant})");
+            if i > 1 {
+                assert!(
+                    *prompt_tokens < 1000,
+                    "{modele} : {prompt_tokens} tokens relus"
+                );
+                assert!(*ctx_used > avant, "{modele} : contexte vidé");
+            }
+            avant = *ctx_used;
+        }
+        // Sinon le test ne distinguerait pas une relecture.
+        assert!(
+            avant > 2500,
+            "{modele} : conversation trop courte ({avant})"
+        );
+        e.fermer();
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// Demande une création après chacune de ses réponses, sans jamais être satisfaite.

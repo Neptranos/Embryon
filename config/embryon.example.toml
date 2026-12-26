@@ -12,15 +12,23 @@
 # Dossier des modèles GGUF (par défaut <home>\modeles).
 # models_dir = 'D:\Embryon\modeles'
 
-# Cœur MoE : Gemma 4 26B-A4B quantifié en 3 bits (~12,9 Go).
+# Modèle de base du cœur, au choix (la variable EMBRYON_COEUR l'emporte) :
+#   "gemma4"  Gemma 4 26B-A4B en 3 bits (~12,9 Go), par défaut
+#   "qwen4"   Qwen4-35B-A3B en 3 bits (~28 Go sur le disque), à télécharger d'abord :
+#             scripts\windows\installer.ps1 -Etapes modeles -Modeles qwen4
+# Le coffre et les souvenirs servent aux deux ; les experts appris restent propres à chacun.
+coeur = "gemma4"
+
+# Réglages du cœur. `file` et `mmproj` suivent le choix ci-dessus : ne les écris que pour
+# imposer un autre fichier.
 [core]
-file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
+# file = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"
 n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
-mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
+# mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
 # Modèle réflexe : Gemma 4 E4B en 8 bits (~8,2 Go).
 [reflex]
@@ -55,7 +63,7 @@ entrainements_max = 3
 marge = 0.01                 # gain minimal au banc pour garder une version
 n_gpu_layers = 999
 veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
-veille_sujets = 3            # sujets au plus par nuit
+veille_sujets = 0            # 0 = elle décide selon sa journée (seuls le matériel et le temps bornent)
 delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
 sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) : Gemma d'origine
 
@@ -111,4 +119,18 @@ capture_s = 6                # pendant qu'elle regarde : une image toutes les N 
 seuil_changement = 0.06      # changement d'écran qui éveille sa curiosité
 coup_d_oeil_min_s = 240      # écart minimal entre deux coups d'œil réfléchis (modèle)
 coups_d_oeil_par_heure = 6
-# fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées
+# fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées, noircies dans les captures
+# Météo qui joue sur son humeur : ville lue sur Open-Meteo ~1 fois par heure par le
+# moteur web de l'avatar (seul le nom de la ville sort). Vide = pas de météo.
+ville = ""
+
+[esprit]
+actif = true                 # elle choisit elle-même ce qui compte (météo, humeur, discussion, nuit…)
+initiatives = true           # initiatives sans risque (proposer, chercher, afficher) ; au plus 1/h au départ
+curiosite = true             # se renseigne seule quand le PC est libre, le soir compris (lecture seule)
+# Pas de plafond de curiosité : elle compose elle-même son programme (soir, nuit) selon sa
+# journée. Seules limites : le matériel, mesuré pour de vrai, et le respect des sites.
+politesse_ms = 2000          # au plus une requête par site toutes les 2 s
+temperature_max_c = 85       # au-delà, tout s'arrête le temps de refroidir
+disque_min_mo = 5000
+ram_min_mo = 1000

@@ -145,6 +145,33 @@ jobs:
       - name: Ninja (compilation de llama.cpp sans MSBuild)
         shell: pwsh
         run: if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+      - name: Retirer Python (absent du PC de Jérémie, la compilation doit s'en passer)
+        shell: pwsh
+        run: |
+          # CMake cherche Python partout (PATH, registre) : on renomme ce qu'il trouve jusqu'à ce
+          # qu'il ne trouve plus rien.
+          $p = "$env:RUNNER_TEMP\sans-python"
+          New-Item -ItemType Directory -Force -Path $p | Out-Null
+          Set-Content "$p\CMakeLists.txt" @'
+          cmake_minimum_required(VERSION 3.22)
+          project(sans_python NONE)
+          find_package(Python COMPONENTS Interpreter)
+          find_package(Python3 COMPONENTS Interpreter)
+          foreach(e IN ITEMS "${Python_EXECUTABLE}" "${Python3_EXECUTABLE}")
+            if (EXISTS "${e}")
+              message(STATUS "TROUVE=${e}")
+            endif()
+          endforeach()
+          '@
+          foreach ($essai in 1..20) {
+            Remove-Item -Recurse -Force "$p\b" -ErrorAction SilentlyContinue
+            $sortie = cmake -G Ninja -S $p -B "$p\b" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw $sortie }
+            $exes = [regex]::Matches($sortie, 'TROUVE=(.+)') | ForEach-Object { $_.Groups[1].Value.Trim() } | Select-Object -Unique
+            if (-not $exes) { Write-Host 'Python introuvable, comme sur le PC.'; exit 0 }
+            foreach ($e in $exes) { Write-Host "Retiré : $e"; Rename-Item -Force $e "$(Split-Path -Leaf $e).retire" }
+          }
+          throw 'Python est encore visible.'
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
@@ -178,7 +205,7 @@ jobs:
       # Pas de LTO ici : chaque programme de test se lie plus vite. La compilation exacte de la
       # cible est vérifiée par le job « windows ».
       CARGO_PROFILE_RELEASE_LTO: "false"
-    timeout-minutes: 60
+    timeout-minutes: 90
     concurrency:
       group: perception-${{ github.ref }}
       cancel-in-progress: true

@@ -143,6 +143,22 @@ impl Eveil {
         self.etat.phase
     }
 
+    /// L'état d'esprit et ses initiatives s'adressent à quelqu'un qu'elle connaît : pas avant
+    /// qu'il lui ait dit son prénom.
+    pub fn connait_son_prenom(&self) -> bool {
+        self.etat.prenom.is_some()
+    }
+
+    /// Son âge, parmi les facteurs de son état d'esprit.
+    pub fn poser_facteur(&self, memory: &Memory) -> Result<()> {
+        let quand = naissance::maintenant();
+        if let Some(age) = naissance::age(memory, quand) {
+            let texte = format!("Ta naissance : tu es éveillée depuis {age}.");
+            embryon_esprit::poser_facteur_a(memory, "naissance", &texte, None, false, quand)?;
+        }
+        Ok(())
+    }
+
     /// À ajouter à l'invite système.
     pub fn section(&self) -> Option<&str> {
         self.section.as_deref()
@@ -225,6 +241,8 @@ impl Eveil {
             .filter(|(_, _, role, _)| role == "user")
             .map(|(_, _, _, texte)| texte)
             .collect();
+        // La charte nomme l'utilisateur : pas avant qu'elle sache son prénom.
+        let charte = &self.consigne(charte);
         let silence = (self.silence.elapsed().as_secs(), self.prises);
         let avant = self.etat.prenom.clone();
         let pas = naissance::prochain_pas(
@@ -238,6 +256,10 @@ impl Eveil {
         // Son nom change l'invite : à relire une fois.
         let prenom_appris = self.etat.prenom != avant;
         if prenom_appris {
+            if let Some(p) = &self.etat.prenom {
+                // Jamais dans une recherche web.
+                embryon_esprit::ajouter_prive(memory, p)?;
+            }
             self.section = self.etat.section(&self.inventaire);
         }
         let pas = pas.unwrap_or_default();
@@ -275,6 +297,7 @@ impl Eveil {
         if self.etat.phase != Phase::Decouvre {
             return Ok(false);
         }
+        let charte = &self.consigne(charte);
         let messages = memory.messages_depuis(0)?;
         let nom = self.etat.nom().to_owned();
         let lignes: Vec<String> = messages

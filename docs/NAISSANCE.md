@@ -61,14 +61,14 @@ Une fenêtre fermée au milieu ne perd rien : l'état est dans le coffre.
 | `embryon-voice/src/apprise.rs` | regroupe les extraits d'une même voix pour `VoicePrint::enroll` |
 | `embryon-voice/src/session.rs` | `premier_reveil` : c'est elle qui répond au premier « Réveille-toi » ; `retenir_voix` : seule une demande acceptée par la fenêtre déverrouillée sert à apprendre sa voix |
 | `apps/embryon-ui` | écran du mot de passe, ce qui l'entoure (`environnement`), ce qu'elle dit d'elle-même lu à voix haute si l'écoute est éveillée |
+| `embryon-esprit` | son âge est un facteur de son état d'esprit, qui commence quand elle connaît le prénom de l'utilisateur ; ce prénom ne part jamais dans une recherche web. Ses initiatives ordinaires attendent la fin de la naissance |
 | `embryon naissance` | état, vies mises de côté, `--reprendre NOM` |
 
 Un coffre créé autrement (ligne de commande, essais) n'a pas de naissance : rien n'y change.
 
 ## Reste à faire
 
-1. **Esprit** (`embryon-esprit`) : poser le facteur `naissance` avec `age`, une fois la PR 13 dans `main`.
-2. Apprentissage de la voix : réglé sur 13 lecteurs français enregistrés (MLS), à vérifier avec la vraie voix de
+1. Apprentissage de la voix : réglé sur 13 lecteurs français enregistrés (MLS), à vérifier avec la vraie voix de
    Jérémie, son micro et sa pièce.
-3. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
+2. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
    Seul un modèle minuscule, qui n'écrit rien de sensé, a servi jusqu'ici.

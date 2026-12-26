@@ -88,6 +88,30 @@ Les appels à `sauvegarder_si_due` et `scelles::charger_lora` dans `agent.rs` so
 
 **Reste** : essai du mode portable et du navigateur sur le PC de Jérémie.
 
+## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
+
+Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
+`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
+main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
+
+- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
+  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
+- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
+  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (6 sur 6 si la consigne écrit l'échelle, 4 sur 6 sinon).
+- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
+  d'experts (`[core] moe_couches_ram` pour l'imposer).
+- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
+  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
+  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
+- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
+  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
+- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
+- **Compilation Windows** : ce llama.cpp recompile Shaderc et exige Python, absent du PC ; `build.rs` prend à la
+  place le Shaderc du kit Vulkan. La CI retire Python avant de compiler.
+- **Jamais relue** : d'une question à l'autre, seul le nouveau message est lu (test `la_conversation_n_est_jamais_relue`),
+  sauf quand le contexte est plein (résumé). Avec Qwen4, tout relire coûte ~17 s à 9 200 tokens.
+
 ## Phase 1 — Fondations
 
 | Élément | État |
@@ -332,6 +356,15 @@ préférences (DPO) si l'outil d'entraînement le permet, traces de raisonnement
 
 Déplacé dans [sans-censure/PLAN.md](sans-censure/PLAN.md).
 
+## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
+
+Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps réel selon des facteurs qu'elle choisit elle-même, « comme un humain ». Conception : https://claude.ai/artifact/M8v8YRemF8dfwSQ1pd1ofW.
+
+- Crate `embryon-esprit` : tableau de facteurs → état d'esprit écrit par le modèle (JSON borné) → `ligne` (conversation), `fond_avatar`, `initiative_permise`/`envies`. Trace du pourquoi (journal `esprit`), carnet commun `habitudes_esprit` (reprend `habitudes_lumiere`, plus tard `habitudes_gestes`), leçons de nuit (`compacter`).
+- Pas de plafond fixe (Jérémie, 25/12) : `composer_programme` la nuit (curiosité, sujets, entraînement, rangement) ; seules bornes : matériel mesuré (`mesurer`, sysinfo) et temps jusqu'à `nuit_fin`. `seance_nuit` prend sa durée d'entraînement dans ce programme. `veille_sujets = 0` = elle décide.
+- Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
+- Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
+
 ## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
 
 Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de
@@ -349,6 +382,16 @@ et la couleur varient très légèrement selon son état. Aperçu : `docs/images
 | **Remarque suivie** : si elle vient de dire quelque chose d'elle-même, le message suivant de Jérémie le rappelle au modèle (5 min), pour qu'il puisse répondre « oui, montre-moi » | fait |
 | **Peaux** (`apps/embryon-ui/ui/avatar/peaux/<nom>/peau.js`, contrat dans `ui/avatar/LISEZMOI.md`) : peau `lumiere` en Canvas 2D (halo, rayons lents, poussières, cœur flou, contre-jour discret pour les fonds clairs) | fait |
 | Réglages `[avatar]` (`config/embryon.example.toml`) ; `regarder_ecran = true` allume l'interrupteur de l'écran au démarrage (voyant visible, un clic le coupe) | fait |
+| **Lumière redessinée** (25/12, Jérémie : « auréole large, une tache ») : le voile sombre de contre-jour (la tache grise sur fond clair) est retiré ; couronne dorée serrée (1,55 × le rayon, décroissance rapide), cœur blanc qui se fond dans le crème puis l'or, une douzaine de rayons doux comme la première version (choix de Jérémie), étincelles proches. Vérifié à taille réelle (100, 125 et 250 %, l’échelle du PC de Jérémie ; 30 images par seconde, ~3 ms par image au pire en rendu logiciel) sur fond blanc, gris, sombre et chargé | fait ; à voir sur le PC |
+| **Lumière vivante** (25/12, demandé par Jérémie : l'apparence de départ n'est qu'un repos) : humeur (valence, énergie) lue dans ses réponses et dans ce qu'elle dit ressentir après un coup d'œil ; effort (réflexion longue : rayons plus longs et plus vifs) ; moment (aube et crépuscule chauds, nuit froide et douce, hiver plus froid) (`crates/embryon-avatar/src/humeur.rs`). **Elle règle elle-même sa lumière** avec l'outil `changer_apparence` : couleur (noms, #rrggbb, teinte), éclat, couronne, longueur/nombre/finesse des rayons, vivacité, étincelles, pulsation, taille, durée ; tout est ramené dans le cadre (`apparence.rs` : boule toujours ronde, taille ±6 %, couleur toujours lumineuse, pulsation lente < 1 Hz, 8 h au plus) | fait, testé |
+| **Elle déplace sa lumière** (25/12, demandé par Jérémie) : outil `deplacer_avatar` (aller à un endroit nommé ou « x, y » sur 0-1000 et y rester, revenir, se cacher, réapparaître ; toujours dans la zone de travail, aucun programme lancé). Elle sait quand sa lumière est rangée (note jointe au message) et propose de la réafficher ; consignes : ses vraies capacités, jamais de nom d'outil cité à Jérémie | fait, testé |
+| **Lumière qui bat avec sa voix** (25/12, demandé par Jérémie) : niveau du son réellement joué (`embryon_voice::audio::niveau_sortie`, mesuré à la sortie, quel que soit le moteur de voix) → enveloppe syllabe par syllabe (`voix`) et force sur 1,5 s (`force`) ; « parle » dure tant que le son joue ; forte = battement ample + ondes, discrète = battement retenu. Réfléchir : rayons ramassés qui tournent vite, deux points en orbite, étincelles rapprochées. Image : `/mnt/project-files/avatar/lumiere-voix-reflexion.png` | fait, testé (rendu) ; à voir sur son PC |
+| **Elle apprend à régler sa lumière** (25/12, demandé par Jérémie) : carnet (`crates/embryon-avatar/src/apprentissage.rs`, coffre, clé `habitudes_lumiere`) de ses réglages avec contexte (humeur, moment, météo) et raison (`pourquoi`), et ce que Jérémie en dit dans les 20 min ; relu quand elle change sa lumière et quand il en parle. Pas de table de règles. La forme de départ n'est jamais un réglage (règle de toute peau, `ui/avatar/LISEZMOI.md`) | fait, testé |
+| **Ses gestes** (25/12, demandé par Jérémie : elle choisit et change sa façon d'interagir visuellement) : outil `faire_un_geste` ; elle compose un geste en étapes (écart ≤ 2,5 rayons, réglages de lumière, ondes, 12 s au plus), l'invente, le garde sous un nom, le rejoue ; ce que Jérémie écrit dans les 2 min s'y rattache (`crates/embryon-avatar/src/geste.rs`, coffre `habitudes_gestes`). Pas de liste d'effets figée. À relier au carnet commun du fil évolution (`embryon-esprit`) | fait, testé |
+| **Voix v2** (25/12, avis de Jérémie : fort/bas trop proches, réflexion invisible sur blanc) : forte = or orangé, rayons qui jaillissent, ondes ; discrète = lilas, rayons courts ; réflexion = indigo, points en orbite en couleur posée. Animation : `/mnt/project-files/avatar/lumiere-voix-v2.mp4`. « Carrés » vus sur son PC : ancien halo coupé par le bord de la fenêtre ; vérifié qu'aucun pixel n'atteint plus le bord | fait ; à confirmer sur son PC |
+| **Couleurs de sa voix** (26/12, décision de Jérémie) : couleurs de base = vert d'eau doux, bleu canard adouci, bleu-vert doux (`VOIX_DE_BASE`), choisies automatiquement selon son humeur ; elle reste libre (paramètre `couleur_voix` de changer_apparence, n'importe quelle couleur, nuance/intensité/saturation/luminosité). Voix forte et basse distinguées par la forme et le rythme (rayons qui jaillissent + ondes / anneau calme avec contour fin, lisible sur blanc). Vert pastel abandonné. Réflexion : indigo inchangé | fait, testé |
+| **Apparence libre** (26/12, Jérémie : « elle est libre », forme cohérente seulement) : cadre élargi (taille 0,75-1,3, 48 rayons, couronne 0,3-2,5…) et nouveaux réglages : cœur, ondulation, rythme (≤ 3 Hz), opacité, douceur, irrégularité et sens des rayons, portée des étincelles, ovale léger, ampleur de la voix, vitesse des transitions (`apparence.rs`, `Sortie::libre`, peau). Valables aussi dans ses gestes. Vérifié : rien n'atteint le bord de la fenêtre au pire réglage | fait, testé |
+| **Météo dans l'humeur** (25/12, accord de Jérémie) : `[avatar] ville` (vide par défaut = aucune requête ; sa ville va dans la config locale de son PC, jamais dans le dépôt). `ui/avatar/meteo.js` lit Open-Meteo ~1 fois/heure (CSP : seulement api/geocoding-api.open-meteo.com) → `Meteo::ressenti` déplace l'humeur de repos et un peu la clarté. Plus tard : suivre sa position (téléphone) | fait, testé |
 
 **Pixel 8a (phase 7), prévu sans être développé** : le cerveau (`embryon-avatar`) se compile pour Android
 tel quel ; la peau se dessine dans une WebView superposée (permission « afficher par-dessus les autres
@@ -360,7 +403,45 @@ Jérémie à chaque session, exigé par Android) ; la caméra frontale remplacer
 2. Sur le PC de Jérémie : `EMBRYON.cmd` ; vérifier que la lumière flotte, que les clics passent au travers,
    qu'elle regarde l'écran par périodes (voyant de l'écran), et régler `curiosite` / `coups_d_oeil_par_heure`.
 3. Pistes : suivre Jérémie des yeux quand une caméra existe (détection de visage légère) ; voix pour ses
-   remarques quand le micro est allumé ; plusieurs écrans.
+   remarques quand le micro est allumé.
+
+**Plusieurs écrans et fenêtres privées (26/12, points V6 et V7 de l'audit)** : `embryon-avatar/src/ecrans.rs` choisit
+l'écran où vit la lumière (le principal, puis celui où Jérémie la glisse, ou `deplacer_avatar` avec `ecran`) ; pour
+montrer, elle va sur l'écran concerné puis rentre. `regarder_ecran` prend l'écran où il travaille (fenêtre la plus en
+avant qui n'est pas à Embryon) ou un numéro, de gauche à droite. `embryon-perception/src/ecran.rs` noircit toute
+fenêtre de `[avatar] fenetres_privees`, même en partie couverte, dans toutes les captures (outil, bouton, coups
+d'œil) ; si la liste des fenêtres est illisible, pas de capture. L'humeur choisie par son état d'esprit règle le fond
+de sa lumière (`Event::Humeur`), et ses carnets de lumière et de gestes sont relus à chaque choix d'humeur
+(`embryon-esprit/src/corps.rs` ; l'ancienne reprise ne lisait pas leurs dates).
+
+## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
+
+Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps réel selon des facteurs qu'elle choisit elle-même, « comme un humain ». Conception : https://claude.ai/artifact/M8v8YRemF8dfwSQ1pd1ofW.
+
+- Crate `embryon-esprit` : tableau de facteurs → état d'esprit écrit par le modèle (JSON borné) → `ligne` (conversation), `fond_avatar`, `initiative_permise`/`envies`. Trace du pourquoi (journal `esprit`), carnet commun `habitudes_esprit` (reprend `habitudes_lumiere`, plus tard `habitudes_gestes`), leçons de nuit (`compacter`).
+- Pas de plafond fixe (Jérémie, 25/12) : `composer_programme` la nuit (curiosité, sujets, entraînement, rangement) ; seules bornes : matériel mesuré (`mesurer`, sysinfo) et temps jusqu'à `nuit_fin`. `seance_nuit` prend sa durée d'entraînement dans ce programme. `veille_sujets = 0` = elle décide.
+- Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
+- Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
+
+## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
+
+Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
+`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
+main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
+
+- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
+  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
+- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
+  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
+  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (une image, échelle demandée dans la consigne).
+- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
+  d'experts (`[core] moe_couches_ram` pour l'imposer).
+- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
+  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
+  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
+- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
+  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
+- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
 
 ## Feuille de route (mise à jour du 2026-12-15)
 
@@ -382,3 +463,9 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
 - 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).
 - 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans une nouvelle PR.
+- 2026-12-26 : état d'esprit (embryon-esprit) branché dans l'agent (`embryon-runtime/src/esprit.rs`) : humeur
+  choisie aux moments calmes, au plus une initiative à la fois (web en lecture seule), réaction de Jérémie
+  notée, outil `expliquer_mon_humeur`.
+- 2026-12-26 : PR 13 (état d'esprit), PR 11 (deux cœurs au choix) et avatar réunis dans une seule PR.
+- 2026-12-26 : voix : deux fausses alertes coupaient pour toujours l'arrêt immédiat (`coupure.rs`) ; elles s'oublient
+  maintenant à la réponse suivante. L'essai d'intervention ne dépend plus des pauses de la voix de synthèse.
