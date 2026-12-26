@@ -33,6 +33,13 @@ pub const RECETTE: &str = "recette.toml";
 /// Témoin écrit quand l'installation a passé ses deux essais.
 pub const TEMOIN: &str = "installe.txt";
 
+/// Langages dont la compilation peut exécuter du code du programme sur le PC (macros qui
+/// lancent des commandes ou écrivent des fichiers).
+pub const COMPILATION_QUI_EXECUTE: &[&str] = &[
+    "nim", "crystal", "haskell", "ghc", "julia", "lisp", "sbcl", "racket", "scheme", "clojure",
+    "elixir", "erlang", "scala", "groovy", "perl", "raku", "d", "dlang", "jai", "terra",
+];
+
 /// Comment exécuter les programmes du langage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -171,6 +178,22 @@ impl Recette {
         }
         if matches!(self.id.as_str(), "python" | "rust") {
             bail!("{} est déjà connu", self.id);
+        }
+        // Un compilateur tourne sur le PC, hors du bac à sable : jamais pour un langage qui
+        // exécute du code du programme pendant la compilation (il pourrait écrire n'importe
+        // où, par exemple dans la configuration ou simuler des clics). Ceux-là ne viennent
+        // qu'en interprète WebAssembly.
+        if matches!(self.execution, Execution::Compilateur { .. }) {
+            let nom = format!("{} {}", self.id, self.nom).to_lowercase();
+            if let Some(l) = COMPILATION_QUI_EXECUTE
+                .iter()
+                .find(|l| nom.split(|c: char| !c.is_alphanumeric()).any(|m| m == **l))
+            {
+                bail!(
+                    "{l} exécute du code pendant la compilation : seulement en interprète \
+                     WebAssembly, jamais avec un compilateur sur le PC"
+                );
+            }
         }
         if self.extension.is_empty()
             || self.extension.len() > 8
@@ -778,6 +801,13 @@ fichier = "qjs-wasi.wasm"
         };
         let ok = avec(&["bin/tinygo", "build", "-o", "{sortie}", "{source}"]);
         ok.verifier().unwrap();
+        // Compilation qui exécute du code (macros) : jamais sur le PC.
+        for (id, nom) in [("nim", "Nim"), ("hs", "Haskell (GHC)"), ("cr", "Crystal")] {
+            let mut m = ok.clone();
+            m.id = id.into();
+            m.nom = nom.into();
+            assert!(m.verifier().is_err(), "{nom}");
+        }
         avec(&["{dossier}/zig", "-o{sortie}", "{source}"])
             .verifier()
             .unwrap();

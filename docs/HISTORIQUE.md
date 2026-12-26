@@ -422,5 +422,13 @@ un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon
   et modèles restent soumis à son accord. Un test vérifie que ses outils ne peuvent pas écrire ce fichier et
   qu'aucun code n'écrit ce réglage. Téléchargement par `scripts/windows/donnees.ps1` (API des lignes de
   Hugging Face, données seulement, SHA-256 relevée à côté).
+- Chemins détournés vérifiés : le bac à sable WASI ne voit que `/travail` (et la bibliothèque de
+  l'interprète en lecture seule) ; Rust compile avec des arguments fixes, sans macro procédurale ; ses
+  outils de fichiers n'acceptent que des chemins relatifs dans ses projets ; elle ne pose aucune variable
+  d'environnement de l'application (`EMBRYON_CONFIG`, `EMBRYON_HOME`) ; ses clics passent par le port de
+  débogage de l'onglet du navigateur, dont le profil WebView2 est séparé de la fenêtre principale (sans
+  port) ; aucun outil ne simule clavier ou souris. Trou fermé : un compilateur appris tourne sur le PC, donc
+  un langage dont la compilation exécute du code (Nim, Haskell, Crystal, Lisp…) n'est accepté qu'en
+  interprète WebAssembly (`langages::COMPILATION_QUI_EXECUTE`).
 - Reste à brancher dans la conversation (fil de l'audit) : outil « apprendre » (`objectifs::proposer`),
   écrire une recette (`enregistrer_recette`), carte d'accord (`cartes_a_montrer`, `carte`, `repondre`).
