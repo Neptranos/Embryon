@@ -167,7 +167,7 @@ pub struct EvolutionConfig {
     pub delegation_ngl: u32,
     /// « Sans censure » : autoriser le cœur décensuré retenu par `embryon sans-censure`.
     /// Désactivé : Jérémie a reporté le décensurage à la fin du projet (2026-12-25) ;
-    /// plan retenu dans docs/PROGRESS.md.
+    /// plan retenu dans docs/sans-censure/PLAN.md.
     pub sans_censure: bool,
 }
 
