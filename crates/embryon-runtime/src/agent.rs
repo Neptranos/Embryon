@@ -866,6 +866,8 @@ fn run(
     let aiguilleur = Aiguilleur::default();
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
+    let mut esprit = crate::esprit::Suivi::default();
+    let mut dernier_message: Option<Instant> = None;
     loop {
         // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches
         // d'experts en RAM. Choisi de nouveau à chaque chargement.
@@ -1170,6 +1172,78 @@ fn run(
                             deleguees.clear();
                             prechauffer(&mut session);
                         }
+                        if cfg.esprit.actif && !disc.fil.vide() {
+                            if let Some(i) = expert_actif.take() {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            // Son humeur du moment, qu'elle choisit elle-même.
+                            let choisie = embryon_esprit::mise_a_jour(
+                                &memory,
+                                &mut |invite: &str, max: usize, _: &AtomicBool| {
+                                    let stop = Some(Arc::clone(&signaux.arret));
+                                    session
+                                        .a_part(&disc.charte, &[], 0.8, stop, |s| {
+                                            s.ask(invite, max, |_| {})
+                                        })
+                                        .map(|(r, _)| r)
+                                },
+                                &signaux.arret,
+                            );
+                            if let Err(e) = choisie {
+                                tracing::warn!("état d'esprit : {e:#}");
+                            }
+                            // Puis, parfois, une initiative sans risque.
+                            let idee = match tools.as_mut() {
+                                Some(t) if cfg.esprit.initiatives && !signaux.en_attente() => {
+                                    esprit.initiative(
+                                        &mut session,
+                                        &memory,
+                                        t.as_mut(),
+                                        &disc.fil,
+                                        dernier_message.map(|t| t.elapsed()),
+                                        &signaux.arret,
+                                    )
+                                }
+                                _ => Ok(None),
+                            };
+                            match idee {
+                                Ok(Some(i)) => {
+                                    crate::veille::ranger_sources(
+                                        &mut memory,
+                                        embedder.as_mut(),
+                                        &i.sources,
+                                    );
+                                    memory.add_message(conversation, "assistant", &i.texte)?;
+                                    if let Some((_, avant)) = disc.fil.tours.last_mut() {
+                                        avant.push_str(&format!("\n\n{}", i.texte));
+                                    }
+                                    // Sa réaction portera sur l'initiative, pas sur la réponse
+                                    // d'avant.
+                                    dernier_echange = None;
+                                    reactions += 1;
+                                    let id = SUITES + reactions;
+                                    emit(Event::Suite { id });
+                                    emit(Event::Answer {
+                                        text: i.texte,
+                                        prompt_tps: 0.0,
+                                        gen_tps: 0.0,
+                                        ctx_used: session.ctx_used(),
+                                        ctx_max,
+                                        memories_used: 0,
+                                        extracts_used: 0,
+                                        question: String::new(),
+                                        expert: None,
+                                        id,
+                                        interrompue: false,
+                                    });
+                                    disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                                    deleguees.clear();
+                                    prechauffer(&mut session);
+                                }
+                                Ok(None) => {}
+                                Err(e) => tracing::warn!("initiative : {e:#}"),
+                            }
+                        }
                         if calme >= Duration::from_secs(5 * 60) {
                             // Le travail de fond se fait avec le modèle seul, sans expert.
                             if let Some(i) = expert_actif.take() {
@@ -1271,6 +1345,15 @@ fn run(
                                 );
                                 let _ = memory.add_experience(&q, &r, &text, sig as i64);
                             }
+                            dernier_message = Some(Instant::now());
+                            let humeur = if cfg.esprit.actif {
+                                if let Err(e) = esprit.message(&memory, &text, notes.as_deref()) {
+                                    tracing::warn!("état d'esprit : {e:#}");
+                                }
+                                embryon_esprit::ligne(&memory)
+                            } else {
+                                None
+                            };
                             // L'aiguilleur choisit l'expert (ou aucun) pour ce message.
                             let choix = aiguilleur.choisir(
                                 registre.actifs(&nom_modele).chain(delegables.iter()),
@@ -1338,6 +1421,9 @@ fn run(
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
                                 prompt.push_str("\n\n");
                                 prompt.push_str(n.trim());
+                            }
+                            if let Some(h) = humeur {
+                                prompt.push_str(&format!("\n\n(Pour toi : {h})"));
                             }
                             // Initiative : compter les langages demandés ; proposer d'en
                             // apprendre un quand la séance de la nuit l'a décidé.
@@ -1671,6 +1757,7 @@ fn run(
                                 .map(str::trim)
                                 .filter(|c| !c.is_empty());
                             memory.add_avis(&question, &reponse, bon, c)?;
+                            esprit.avis(&memory, &reponse, bon)?;
                         }
                         Request::Evoluer => {}
                         Request::Brouillon { texte, voix } => {

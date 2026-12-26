@@ -119,7 +119,8 @@ pub struct EvolutionConfig {
     /// Veille de nuit : se renseigner sur les sujets nouveaux de la journée (lecture
     /// seule sur le web), fiche rangée dans la base de savoir.
     pub veille: bool,
-    /// Nombre maximal de sujets par nuit.
+    /// Nombre maximal de sujets par nuit. 0 = elle décide (programme qu'elle compose selon sa
+    /// journée ; seuls le matériel et le temps disponible bornent).
     pub veille_sujets: usize,
     /// Couches d'E4B (second niveau) sur la carte graphique quand il répond à la place
     /// du cœur. 0 = processeur : le cœur occupe déjà la carte (16 Go).
@@ -152,7 +153,7 @@ impl Default for EvolutionConfig {
             n_gpu_layers: 999,
             fichier_fonctions: 16,
             veille: true,
-            veille_sujets: 3,
+            veille_sujets: 0,
             delegation_ngl: 0,
             sans_censure: false,
         }
@@ -337,6 +338,42 @@ impl Default for AvatarConfig {
     }
 }
 
+/// État d'esprit et curiosité : Embryon choisit elle-même les facteurs qui comptent et se
+/// renseigne d'elle-même quand le PC est libre (lecture seule, plafond par jour).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EspritConfig {
+    /// État d'esprit choisi par elle (ton, avatar, initiatives).
+    pub actif: bool,
+    /// Initiatives spontanées sans risque (proposer, chercher, afficher dans la discussion).
+    pub initiatives: bool,
+    /// Curiosité : se renseigner quand le PC est libre, le soir compris.
+    pub curiosite: bool,
+    /// Respect des sites visités : écart minimal entre deux requêtes au même site (ms).
+    pub politesse_ms: u64,
+    /// Bornes du matériel (ce que le PC supporte, pas une limite de curiosité) :
+    /// température au-delà de laquelle tout s'arrête (°C)…
+    pub temperature_max_c: f32,
+    /// …place minimale sur le disque (Mo)…
+    pub disque_min_mo: u64,
+    /// …et mémoire vive minimale (Mo).
+    pub ram_min_mo: u64,
+}
+
+impl Default for EspritConfig {
+    fn default() -> Self {
+        Self {
+            actif: true,
+            initiatives: true,
+            curiosite: true,
+            politesse_ms: 2_000,
+            temperature_max_c: 85.0,
+            disque_min_mo: 5_000,
+            ram_min_mo: 1_000,
+        }
+    }
+}
+
 /// Configuration complète.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -365,6 +402,8 @@ pub struct Config {
     pub avatar: AvatarConfig,
     /// Fenêtre de discussion.
     pub fenetre: FenetreConfig,
+    /// État d'esprit, initiatives et curiosité.
+    pub esprit: EspritConfig,
 }
 
 impl Default for Config {
@@ -399,6 +438,7 @@ impl Default for Config {
             perception: PerceptionConfig::default(),
             avatar: AvatarConfig::default(),
             fenetre: FenetreConfig::default(),
+            esprit: EspritConfig::default(),
             home,
         }
     }

@@ -55,7 +55,7 @@ entrainements_max = 3
 marge = 0.01                 # gain minimal au banc pour garder une version
 n_gpu_layers = 999
 veille = true                # se renseigner la nuit sur les sujets nouveaux du jour (lecture seule)
-veille_sujets = 3            # sujets au plus par nuit
+veille_sujets = 0            # 0 = elle décide selon sa journée (seuls le matériel et le temps bornent)
 delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
 sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) : Gemma d'origine
 
@@ -112,3 +112,14 @@ seuil_changement = 0.06      # changement d'écran qui éveille sa curiosité
 coup_d_oeil_min_s = 240      # écart minimal entre deux coups d'œil réfléchis (modèle)
 coups_d_oeil_par_heure = 6
 # fenetres_privees = ["mot de passe", "banque", "inprivate"]   # jamais regardées
+
+[esprit]
+actif = true                 # elle choisit elle-même ce qui compte (météo, humeur, discussion, nuit…)
+initiatives = true           # initiatives sans risque (proposer, chercher, afficher) ; au plus 1/h au départ
+curiosite = true             # se renseigne seule quand le PC est libre, le soir compris (lecture seule)
+# Pas de plafond de curiosité : elle compose elle-même son programme (soir, nuit) selon sa
+# journée. Seules limites : le matériel, mesuré pour de vrai, et le respect des sites.
+politesse_ms = 2000          # au plus une requête par site toutes les 2 s
+temperature_max_c = 85       # au-delà, tout s'arrête le temps de refroidir
+disque_min_mo = 5000
+ram_min_mo = 1000

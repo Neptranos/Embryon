@@ -1,0 +1,20 @@
+[package]
+name = "embryon-esprit"
+description = "État d'esprit d'Embryon : elle choisit elle-même les facteurs qui comptent (météo, humeur de Jérémie, discussion, nuit…), s'y adapte partout, garde le pourquoi et apprend des réactions de Jérémie."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+embryon-memory.workspace = true
+embryon-core.workspace = true
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "component"] }
+
+[dev-dependencies]
+tempfile = "3"
