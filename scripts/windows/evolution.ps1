@@ -39,7 +39,9 @@ foreach ($j in $Jeux) {
     if (-not $Force -and (Test-Path $f) -and ((Get-Item $f).Length -ge $j.Min)) { Write-Ok "$($j.Nom) déjà présent"; continue }
     Write-Etape "Téléchargement de $($j.Nom)…"
     $tmp = "$f.part"
-    Invoke-WebRequest -Uri $j.Url -OutFile $tmp -UseBasicParsing
+    # curl réessaie quand le serveur est surchargé (erreur 503), pas Invoke-WebRequest sous PowerShell 5.1.
+    & curl.exe -sSL --fail --retry 5 --retry-delay 5 -o $tmp $j.Url
+    if ($LASTEXITCODE -ne 0) { throw "$($j.Nom) : téléchargement impossible" }
     if ((Get-Item $tmp).Length -lt $j.Min) { Remove-Item -Force $tmp; throw "$($j.Nom) incomplet" }
     Move-Item -Force $tmp $f
 }

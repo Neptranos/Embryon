@@ -72,6 +72,18 @@ carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercice
 **Prochaine étape exacte** : V6 et V7 (applications exclues, plusieurs écrans) après la fusion de la branche de
 l'avatar ; mesures sur la carte (premier mot avec et sans lecture au fil de l'eau, intervention).
 
+## Tests exigeants (25 et 26/12, PR 8)
+
+Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. Rapports dans `mesures\epreuves`.
+
+- **Pièges** (`pieges`) : programmes qui trichent, fichiers interdits, coupures, mémoire pleine. Code de sortie 1 = défaut trouvé.
+- **Journée** (`journee`) et **endurance** (`endurance`) : conversation longue, images, voix et nuit ensemble, puis des heures.
+- **Examen** : bancs ouverts et reconnus, sources et licences dans `data/examen/SOURCES.md`. Jamais dans l'entraînement.
+- **Duel** (`duel`) : deux modèles à conditions égales par `llama-server` officiel (b13714), chacun dans son format. Le
+  rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
+- Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les
+  noms que les tests importent (défaut trouvé pendant le premier duel, notes Python et Rust de ce jour-là annulées).
+
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
 
 | Point de l'audit | Fait |

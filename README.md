@@ -51,6 +51,7 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | `crates/embryon-memory` | Rust → C | coffre chiffré (Argon2id + XChaCha20-Poly1305), mémoire SQLCipher, recherche plein texte et vectorielle (sqlite-vec) |
 | `crates/embryon-runtime` | Rust | l'agent : conversation, contexte, souvenirs, outils, travail de fond |
 | `crates/embryon-evolution` | Rust | experts LoRA : exercices, banc, registre, aiguilleur |
+| `crates/embryon-epreuves` | Rust | tests exigeants : pièges, journée, endurance, examen, duel de modèles |
 | `crates/embryon-voice` | Rust → C++ | voix (sherpa-onnx) : réveil, reconnaissance, synthèse, empreinte |
 | `crates/embryon-pocket` | Rust | voix « Estelle » (Pocket TTS de Kyutai), sans réseau |
 | `crates/embryon-perception`, `-browser`, `-sandbox`, `-images`, `-medias`, `-avatar` | Rust | capteurs et appareils, navigateur, bac à sable WASM, images et vidéos, lecture de documents, avatar |
