@@ -175,7 +175,8 @@ le GPU reste au cœur Gemma 4.
 |---|---|
 | Moteur : sherpa-onnx 2.0.4 (ONNX Runtime), en DLL (voir « Choix ») | fait |
 | Écoute : Silero VAD + Parakeet TDT 0.6B v3 (25 langues dont le français, ponctuation) | fait, testé : 0 % d'erreur sur les phrases test, ~0,1 s de calcul par seconde de parole |
-| Voix : Supertonic 3 (MIT), voix féminine douce **F5** par défaut, phrase par phrase pendant que le modèle écrit | fait, ~0,3 s de calcul par seconde de parole |
+| Ancienne voix (secours, `moteur = "supertonic"`) : Supertonic 3 (MIT), voix féminine douce **F5** par défaut, phrase par phrase pendant que le modèle écrit | fait, ~0,3 s de calcul par seconde de parole |
+| **Voix (2026-12-25, choisie par Jérémie à l'écoute)** : Pocket TTS de Kyutai, modèle français, voix « Estelle » (`crates/embryon-pocket`, copie de la version Rust officielle de pocket-tts, MIT ; poids CC BY 4.0, voix CC0 ; ~230 Mo) ; Supertonic prend le relais si Pocket ne se charge pas | fait ; auto-test : premier son ~0,1 s, ~0,35 s de calcul par seconde de parole sur 4 cœurs, toutes les vérifications passent |
 | Réveil « Réveille-toi Embryon » : reconnu dans la transcription (comparaison phonétique tolérante), demande dans la même phrase acceptée | fait, testé |
 | Mise en veille (« dors », « mets-toi en veille », « au revoir »…) et après 60 s d'inactivité | fait, testé |
 | Empreinte vocale : WeSpeaker ResNet34, 5 phrases à lire, stockée chiffrée dans le coffre (`meta` `empreinte_vocale`) ; voix étrangères ignorées et non transcrites | fait ; test : utilisateur 0,80, autre voix 0,15, seuil 0,5 |
@@ -213,6 +214,10 @@ Les deux voies coexistent : `embryon-voix` (sherpa-onnx, processeur) est la voix
    `VoiceSession` d'embryon-voice tel quel.
 4. Pistes : interruption plus rapide (sortie linéaire de l'AEC), mot d'éveil dédié (rustpotter) si le
    processeur chauffe en veille, voix personnalisée.
+5. Pocket TTS sait parler au fil du calcul (`Synthesizer::speak_stream`) : à brancher dans `session.rs`
+   (fil de l'audit, qui modifie ce fichier) pour que la première phrase parte plus tôt, et lire 2 à 3
+   phrases d'un seul tenant pour une intonation plus naturelle. Comparaison des voix (25/12) :
+   https://claude.ai/artifact/81ERr9wt3DfcYW9En3G7Y7
 
 ## Phase 4 — Perception et actions (fil parallèle, branche `claude/project-thread-yusgrr`)
 

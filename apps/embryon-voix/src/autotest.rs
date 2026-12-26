@@ -85,6 +85,9 @@ fn wer(reference: &str, hyp: &str) -> f32 {
     levenshtein(&a, &b) as f32 / r.len().max(1) as f32
 }
 
+/// Dans `synth`, la voix d'Embryon elle-même (et non une voix de Supertonic).
+const EMBRYON: i32 = -1;
+
 pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     let mut rep = Report {
         md: String::from("## Test de la voix d'Embryon\n\n| | Vérification |\n|---|---|\n"),
@@ -92,30 +95,45 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     };
 
     let t = Instant::now();
-    let mut tts = Synthesizer::load(v)?;
+    // La voix d'Embryon (moteur choisi) et, pour jouer l'utilisateur et l'autre personne,
+    // les voix variées de Supertonic.
+    let embryon = Synthesizer::load(v)?;
+    let mut voices = Synthesizer::load(&VoiceConfig {
+        moteur: "supertonic".into(),
+        ..v.clone()
+    })?;
     let mut listener = Listener::load(v, None)?;
-    println!("Modèles chargés en {:.1} s", t.elapsed().as_secs_f32());
+    println!(
+        "Modèles chargés en {:.1} s (voix d'Embryon : {})",
+        t.elapsed().as_secs_f32(),
+        embryon.engine_name()
+    );
 
+    let embryon_name = embryon.engine_name();
     let to16 = |s: &embryon_voice::Speech| {
         Resampler::new(s.sample_rate, SAMPLE_RATE as u32).process(&s.samples, true)
     };
     let mut synth = |voice: i32, text: &str| -> Result<(Vec<f32>, f32)> {
-        tts.set_voice(voice);
         let t = Instant::now();
-        let s = tts.speak(text)?;
+        let s = if voice == EMBRYON {
+            embryon.speak(text)?
+        } else {
+            voices.set_voice(voice);
+            voices.speak(text)?
+        };
         let rtf = t.elapsed().as_secs_f32() / s.duration_s();
         Ok((to16(&s), rtf))
     };
 
     // 1. Synthèse : vitesse.
     let (embryon_voice_audio, rtf_tts) = synth(
-        v.voice,
+        EMBRYON,
         "Bien sûr. Je vais t'expliquer tout cela calmement, étape par étape, sans me presser.",
     )?;
     let _ = writeln!(
         rep.md,
-        "| ℹ️ | Synthèse (voix {}) : {:.2} s de calcul par seconde de parole |",
-        v.voice, rtf_tts
+        "| ℹ️ | Synthèse ({}) : {:.2} s de calcul par seconde de parole |",
+        embryon_name, rtf_tts
     );
     rep.perf(
         rtf_tts < 1.0,
@@ -273,7 +291,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     //    pas, mais la voix de l'utilisateur oui, même mêlée à la sienne
     //    (haut-parleurs sans casque : le micro entend les deux).
     let (echo2, _) = synth(
-        v.voice,
+        EMBRYON,
         "Je reprends depuis le début : il faut d'abord préparer les données, puis lancer l'entraînement, \
          et enfin vérifier les résultats avec soin.",
     )?;
