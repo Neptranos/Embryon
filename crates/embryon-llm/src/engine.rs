@@ -252,9 +252,15 @@ impl Engine {
         // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre
         // les pages déjà copiées sur la carte, et ~11 Go de RAM restaient occupés sur 16
         // (mesuré le 25/12 : 350 Mo disponibles, en 16K comme en 32K).
-        let mut params = pin!(LlamaModelParams::default()
+        let mut params = LlamaModelParams::default()
             .with_n_gpu_layers(opts.n_gpu_layers)
-            .with_use_mmap(false));
+            .with_use_mmap(false);
+        if opts.n_gpu_layers == 0 {
+            // Même sans aucune couche sur la carte, llama.cpp y réserve de quoi calculer et
+            // prend sa RAM au pilote Vulkan : autant de place en moins pour le cœur.
+            params = params.with_devices(self.backend, &[])?;
+        }
+        let mut params = pin!(params);
         // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
         let motif = motif_couches(couches);
         if opts.experts_ram == ExpertsRam::Toutes {
