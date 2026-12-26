@@ -26,7 +26,8 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
 - **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
   donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; cet ordre vient de la
   famille Qwen3-VL et reste **à confirmer avec le vrai modèle**.
-- **Mémoire** : `placement.rs` met en RAM juste ce qu'il faut de couches d'experts (`[core] experts_ram`, -1 = auto).
+- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
+  d'experts (`[core] moe_couches_ram` pour l'imposer).
 - **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
   ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
   for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
@@ -68,6 +69,32 @@ image avec 32K ; qualité de la réflexion et des résumés avec le vrai modèle
 **Prochaine étape exacte** : fusionner cette PR et celle de la protection des données, refaire les essais sur la
 carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercices).
 
+## Suite de l'audit (25/12 au soir, PR qui suit la PR 7)
+
+| Sujet | Ce qui est fait |
+|---|---|
+| Lui couper la parole | un mot suffit, même sans empreinte vocale ; « oui » et « d'accord » ne la coupent pas ; Stop et Échap actifs tant que la voix joue (`coupure.rs`, `listener.rs`). Cause trouvée : au casque, l'annulation d'écho effaçait la voix de Jérémie (`aec.rs`, `Fuite`) |
+| Veille de l'écoute | à sa demande, dans ses mots (outil `se_mettre_en_veille`), sinon après 3 minutes ; empreinte vocale enregistrée depuis la fenêtre |
+| Voix | première phrase dite seule, puis par groupes de 2 ou 3 (`text::Groupeur`) |
+| Agent | cause exacte des échecs, une action promise est faite, recherche dans les anciennes discussions |
+| Éléments dans la discussion | outil `afficher` (avancement, tableau, document, code, fichier, page isolée), aussi en vrais fichiers dans `documents/` ; PDF par WebView2 ; formules (KaTeX) |
+| Carte graphique | experts mis en RAM seulement si la carte manque de place (`couches_en_ram`), revus quand Brave s'ouvre ou se ferme |
+| Images | 280 tokens par image, puis `regarder_de_pres` agrandit la partie utile à pleine finesse |
+| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
+| Reconnaissance vocale | un glissement du français vers l'anglais est détecté et la phrase transcrite autrement (`stt.rs`) ; Qwen3-ASR retiré |
+| Téléchargements (S8) | SHA-256 vérifié partout : figé pour la voix et les outils portables, publié par GitHub ou Hugging Face pour le reste ; signature Windows pour le kit Vulkan |
+| Navigateur (N1 à N4) | un monde isolé par cadre et composants « shadow DOM » ; outils `choisir_option`, `survoler`, `touche`, `joindre_fichier` ; `element_cherche` ; lecture et écriture DevTools séparées |
+| Images (I1, I2) | avancement, bouton Annuler, rangées dans `documents/` ; Embryon regarde le résultat et corrige, trois fois au plus (`outils::Suite`) |
+| Essais (X3) | la page de la fenêtre tourne dans Chromium en CI (`scripts/dev/essai-fenetre.js`) |
+| Fermeture | enregistrement demandé en premier, sortie forcée après 2 min, message coupé par un arrêt brutal retrouvé (`message_en_cours`) |
+
+**À vérifier sur le PC** : couper la parole avec le casque JBL Quantum810 ; PDF ; page isolée ; seuils de
+`couches_en_ram` avec Brave ouvert puis fermé ; fermeture par la croix (journal : « fermeture demandée », puis
+« l'agent s'est arrêté »). La première panne de fermeture n'a pas été reproduite.
+
+**Prochaine étape exacte** : V6 et V7 (applications exclues, plusieurs écrans) après la fusion de la branche de
+l'avatar ; mesures sur la carte (premier mot avec et sans lecture au fil de l'eau, intervention).
+
 ## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
 
 Installation **portable** dans `L:\Embryon` (règle de Jérémie : rien en dehors de ce dossier) :
@@ -102,7 +129,7 @@ plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit 
 
 **Pause depuis le 17/12 à 14 h 45, reprise prévue mardi 22/12 à 10 h (demande de Jérémie).** Rien ne tourne sur le PC.
 À reprendre dans cet ordre :
-1. Contexte du cœur : pas encore choisi, le défaut reste 8K. Mesures avec la mémoire presque remplie (lus / écrits, t/s) :
+1. Contexte du cœur : **mesuré le 25/12, voir plus bas** ; le défaut reste 8K dans le code. Anciennes mesures avec la mémoire presque remplie (lus / écrits, t/s) :
    8K 440 / 38,5 ; 16K 319 / 24,8 puis 160 / 21,7 ; 32K 190 / 30,0. Avec 2 048 tokens lus, de 8K à 32K : 829-883 / 35
    partout. Avec 512 tokens en 8K : 4 294 / 43. Mesures bruitées : 0 à 0,5 Go de VRAM libre, et d'autres programmes
    en prenaient (dwm 2,4 Go, Brave 0,75 Go, ProtonVPN 0,37 Go). Piste non vérifiée : débordement de la VRAM.
@@ -111,6 +138,66 @@ plantage `GGML_ASSERT(ctx->mem_buffer != NULL)` du cœur ne s'est pas reproduit 
 3. Voix avec micro (`VOIX.cmd`, il faut Jérémie). Le test sans micro est réussi (17/12) : 0 % d'erreurs de mots,
    réveil, voix étrangère rejetée, écho et interruption (2,32 s). Échec de Qwen3-ASR sur `eveil.wav` : pas repris.
 4. Runner GPU (`RUNNER-GPU.cmd`, tâche planifiée).
+
+**Longueur de conversation du cœur : mesurée le 25/12** (6900 XT, Brave fermé, ProtonVPN ouvert, bureau ≈ 1,5-1,8 Go).
+`embryon bench --which core --ctx N --courbe 512,2048,…` ; la mesure de lecture d'avant était fausse (calcul Vulkan
+asynchrone non attendu : les 3 000-4 294 t/s sont à oublier).
+
+| Remplissage (tokens) | 512 | 2 048 | 4 096 | 8 000 | 12 000 | 16 000 | 24 000 | 32 000 |
+|---|---|---|---|---|---|---|---|---|
+| Lecture de la tranche (t/s) | 1 167 | 644 | 508 | 381 | 285 | 225 | 171 | 129 |
+| Écriture (t/s) | 74 | 66 | 66 | 60 | 58 | 55 | 50 | 45 |
+
+- Même vitesse en 8K, 16K et 32K à remplissage égal. 32K ne prend que ~370 Mo de plus que 8K (13 916 contre 13 548 Mo).
+- **Cœur + bge-m3 + lecteur d'images, tous sur la carte : plantage** (0xC0000409, exception C++ non rattrapable en Rust)
+  et pilote AMD tombé (25/12, 18 h 54). Ne pas relancer.
+- **Réglage qui tient, recommandé** : cœur entier sur la carte en 32K, lots de 256, bge-m3 (`n_gpu_layers = 0`) et lecteur
+  d'images (`use_gpu = false`) sur le processeur. Essai avec 28 324 tokens dans le contexte : 13 566 Mo pour Embryon,
+  15 165 Mo pour la carte ; image lue en ~7 s (120 tokens), recherche d'un souvenir 0,5 à 1 s, écriture 27 t/s.
+- Experts en RAM pour libérer la carte (32K) : 4 couches → −1,3 Go mais ~35 t/s ; 8 couches → −2,7 Go mais ~25 t/s. RAM libre
+  presque nulle (6-49 Mo) : à éviter avec 16 Go.
+- Non mesuré : avec Brave ouvert (le 17/12, il prenait ~0,75 Go).
+
+**RAM et mmap (25/12, corrigé)** : avec le fichier du modèle projeté en mémoire (mmap), il ne restait que ~350 Mo de RAM
+disponible (cache compris), en 16K comme en 32K : ~11 Go du GGUF restaient dans le programme. Sans mmap (`engine.rs`) :
+
+| 32K, lots de 256, bge-m3 et lecteur d'images sur le processeur | Avec mmap | Sans mmap |
+|---|---|---|
+| RAM disponible, au plus bas | ~0,2-0,35 Go | **7,4 Go** |
+| Recherche d'un souvenir | 472-1 041 ms | **36-50 ms** |
+| Carte entière / Embryon | 15 165 / 13 566 Mo | 15 139 / 13 571 Mo |
+
+- Écriture avec 28 324 tokens et une image : **43 t/s** sur une réponse longue. Les 27 t/s d'avant venaient de réponses
+  trop courtes, qui comptaient la fin de lecture de l'image. Lots de 256 ou 512 : même écriture (47 t/s à 28 000).
+- En lots de 512 et 32K, la carte est montée à 15 919 Mo (essai arrêté par la sécurité) : préférer 256.
+- `taille_auto` a choisi 8K alors que 32K tient : seuils trop hauts, à revoir.
+- Mémoire « validée » par Windows : 29,3 Go sur 32,7 (fichier d'échange automatique, sur F:). Brave ouvert : pas mesuré.
+- **Après la correction du mmap, experts des N premières couches gardés en RAM** (32K, lots de 256 ; la ligne « Experts en
+  RAM » ci-dessus date d'avant et sa RAM presque nulle venait du mmap) :
+
+| Couches d'experts en RAM | Écriture à 3 000 tokens (t/s) | Écriture à 16 000 tokens (t/s) | Carte |
+|---|---|---|---|
+| 0 | 66 | 54 | référence |
+| 1 | 43 | 37 | non noté |
+| 2 | 42 | 39 | −0,7 Go |
+| 4 | 37 | 32 | −1,35 Go |
+
+**Fenêtre et images (25/12, branche de la PR 7)** :
+- Fenêtre et avatar ajoutent ~0,6 Go sur la carte. Cœur entier, 16K, lots de 512 et fenêtre : 15 707 Mo, arrêté par la
+  sécurité. Avec 4 couches d'experts en RAM, 16K et lots de 256 : ~14,4 à 14,7 Go, pointe à 15,24 Go après 3 h 40 d'usage.
+- Image d'écran complète : 1 121 tokens et 124 s sur le processeur ; limitée à 280 tokens, 21 s et le texte reste lu. Sur la
+  carte, avec 8 couches d'experts en RAM : 32 s, et 2,8 s avec la limite.
+- Création du coffre, discussion, Stop (22 ms) puis reprise : réussis, dans un dossier d'essai isolé. Aucun fichier nommé
+  Embryon trouvé hors de L: ; seuls les caches graphiques d'AMD et de Windows ont changé, ils servent à tous les programmes.
+- **Impossible de couper Embryon à la voix sans empreinte vocale** (lu dans le code) : `check_barge_in` et `on_speech`
+  ignorent toute parole pendant qu'elle parle. Stop et Échap n'agissent plus une fois le texte fini. À corriger avec la PR 7.
+- Pas encore vérifié : lancement par `EMBRYON.cmd`, longue conversation et résumés, vidéo créée par Embryon.
+
+**Qwen4-35B-A3B face à Gemma (accepté par Jérémie le 25/12, pas encore mesuré)** : versions d'origine seulement, dans
+`donnees\tests\qwen4` (28 Go, SHA-256 vérifiées) : poids IQ3_XXS 15,54 Go, lecteur d'images 0,90 Go, table de n-grammes
+IQ4_NL 11,52 Go. La table se lit à la demande sur le SSD, même sans mmap (d'après le code du moteur). Il faut
+toute la carte : fenêtre fermée, puis `donnees\tests\serie9.ps1`. Embryon garde Gemma tant que Jérémie n'a pas choisi.
+
 
 **Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
 grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (premier NaN observé) et
@@ -469,3 +556,4 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-16 : phase 5 (évolution autonome) : crate embryon-evolution, séance de nuit, avis 👍/👎, aiguilleur.
 - 2026-12-16 soir : phase 6 (avatar) : boule de lumière flottante, regard sur l'écran par périodes, montrer.
 - 2026-12-25 : PR 1 à 5 fusionnées ; audit complet ; conversation fiable (étape 2).
+- 2026-12-26 : PR 7 (étapes 2 et 3) et PR 9 (Pocket TTS) fusionnées ; suite de l'audit dans une nouvelle PR.

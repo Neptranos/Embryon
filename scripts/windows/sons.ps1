@@ -26,6 +26,7 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
     $arc = Join-Path $tmp "$Nom.tar.bz2"
     Invoke-WebRequest -Uri $Url -OutFile $arc -UseBasicParsing
+    Assert-Empreinte $arc 'bec8bfa0af2c20ec3a9e7c6dd6c92d0fb6e96d6b25370ebe7a48e7283a60a02c'
     tar -xjf $arc -C $tmp
     if ($LASTEXITCODE -ne 0) { throw "extraction de $Nom impossible" }
     $src = Join-Path $tmp $Nom

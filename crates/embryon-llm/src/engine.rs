@@ -1,6 +1,5 @@
 //! Chargement des modèles et mesures de vitesse.
 
-use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -60,6 +59,14 @@ impl Default for LoadOptions {
     }
 }
 
+/// Taille des lots de lecture. 512 tokens prenaient 200 à 300 Mo de plus sur la carte pour la
+/// même vitesse d'écriture (mesuré le 25/12). Une image doit tenir dans un seul lot, sinon
+/// le modèle 26B la lit en morceaux qui ne se voient pas : d'où 280 (le budget d'une image),
+/// arrondi au-dessus.
+pub(crate) const LOT: u32 = 288;
+/// Budget d'une image, en tokens (Gemma 4 : 70, 140, 280, 560 ou 1120).
+pub(crate) const TOKENS_IMAGE: i32 = 280;
+
 /// Options d'une session (contexte llama.cpp).
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
@@ -75,7 +82,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             n_ctx: 8192,
-            n_batch: 512,
+            n_batch: LOT,
             n_threads: 0,
         }
     }
@@ -148,6 +155,21 @@ pub fn noter_arrets() {
     }
 }
 
+/// Vitesse mesurée à un remplissage donné du contexte.
+#[derive(Debug, Clone, Serialize)]
+pub struct Palier {
+    /// Tokens déjà dans le contexte au moment d'écrire.
+    pub remplissage: usize,
+    /// Tokens lus depuis le palier précédent.
+    pub lus: usize,
+    /// Vitesse de lecture de ces tokens (tokens/s).
+    pub lecture_tps: f64,
+    /// Vitesse d'écriture à ce remplissage (tokens/s).
+    pub ecriture_tps: f64,
+    /// Mémoire GPU libre à ce moment (octets), si connue.
+    pub gpu_libre: Option<usize>,
+}
+
 /// Point d'entrée : initialise llama.cpp une seule fois par processus. Un second moteur
 /// (coffre refermé puis rouvert) reprend le même.
 pub struct Engine {
@@ -194,15 +216,15 @@ impl Engine {
         self.devices()
             .into_iter()
             .find(|d| d.is_gpu)
-            .map(|d| d.memory_free)
-    }
-
-    /// Mémoire vive disponible.
-    fn ram_libre(&self) -> Option<usize> {
-        self.devices()
-            .into_iter()
-            .find(|d| d.backend == "CPU")
-            .map(|d| d.memory_free)
+            // Carte débordée (un autre programme a pris la place) : ggml calcule « budget moins
+            // occupé » sans signe, et le résultat devient gigantesque.
+            .map(|d| {
+                if d.memory_free > d.memory_total {
+                    0
+                } else {
+                    d.memory_free
+                }
+            })
     }
 
     /// Vrai si llama.cpp a été compilé avec un backend GPU.
@@ -220,40 +242,26 @@ impl Engine {
             );
         }
         let started = Instant::now();
-        let poids = Poids::lire(path);
-        let couches = match (opts.experts_ram, &poids) {
-            (ExpertsRam::Couches(n), _) => n,
-            (ExpertsRam::Auto, Some(p)) if opts.n_gpu_layers > 0 => {
-                match (self.gpu_free_memory(), self.ram_libre()) {
-                    (Some(carte), Some(ram)) => p.couches_en_ram(carte as u64, ram as u64)?,
-                    _ => 0,
-                }
+        let couches = match opts.experts_ram {
+            ExpertsRam::Couches(n) => n,
+            ExpertsRam::Auto if opts.n_gpu_layers > 0 => {
+                Poids::lire(path).map_or(0, |p| p.couches_en_ram(self.gpu_free_memory()))
             }
             _ => 0,
         };
-        let mut params = LlamaModelParams::default().with_n_gpu_layers(opts.n_gpu_layers);
-        if poids.is_some_and(|p| p.architecture == ARCH_QWEN4) {
-            // Mesuré sur la RX 6900 XT : sans projection du fichier, Windows ne garde pas une
-            // deuxième copie du modèle en mémoire vive. La table de n-grammes (11,5 Go)
-            // reste lue sur le disque dans tous les cas.
-            params = params.with_use_mmap(false);
-        }
-        // Les motifs doivent vivre jusqu'à la fin du chargement.
-        let motifs: Vec<CString> = (0..couches)
-            .map(|c| {
-                CString::new(format!(r"blk\.{c}\.ffn_(up|down|gate|gate_up)_(ch|)exps"))
-                    .expect("motif sans octet nul")
-            })
-            .collect();
-        let mut params = pin!(params);
+        // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre
+        // les pages déjà copiées sur la carte, et ~11 Go de RAM restaient occupés sur 16
+        // (mesuré le 25/12 : 350 Mo disponibles, en 16K comme en 32K).
+        let mut params = pin!(LlamaModelParams::default()
+            .with_n_gpu_layers(opts.n_gpu_layers)
+            .with_use_mmap(false));
+        // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
+        let motif = motif_couches(couches);
         if opts.experts_ram == ExpertsRam::Toutes {
             params.as_mut().add_cpu_moe_override();
-        }
-        for m in &motifs {
+        } else if let Some(m) = &motif {
+            tracing::info!("experts de {couches} couches en RAM");
             params.as_mut().add_cpu_buft_override(m);
-        }
-        if couches > 0 {
-            tracing::info!("experts des {couches} premières couches en mémoire vive");
         }
         let model = LlamaModel::load_from_file(self.backend, path, &params)
             .with_context(|| format!("chargement de {}", path.display()))?;
@@ -268,15 +276,28 @@ impl Engine {
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
 /// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
-/// égale. Il faut garder de la place pour le lecteur d'images (~1,2 Go) et ses calculs.
+/// égale (~1,15 Go en tout, lots de 288). Il reste alors 500 Mo pour le bureau ; le lecteur
+/// d'images va sur le processeur s'il n'a pas la place.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
-    const GO: usize = 1 << 30;
+    const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 11 * GO / 4 => 32_768,
-        Some(l) if l >= 9 * GO / 4 => 16_384,
+        Some(l) if l >= 1_700 * MO => 32_768,
+        Some(l) if l >= 1_450 * MO => 16_384,
         _ => 8_192,
     }
+}
+
+fn motif_couches(n: u32) -> Option<std::ffi::CString> {
+    if n == 0 {
+        return None;
+    }
+    let v: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+    std::ffi::CString::new(format!(
+        r"blk\.({})\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+        v.join("|")
+    ))
+    .ok()
 }
 
 /// Un modèle chargé en mémoire.
@@ -339,7 +360,7 @@ impl<'e> Model<'e> {
     }
 
     /// Mémoire libre sur la carte graphique.
-    pub(crate) fn memoire_libre(&self) -> Option<usize> {
+    pub fn memoire_libre(&self) -> Option<usize> {
         self.engine.gpu_free_memory()
     }
 
@@ -355,6 +376,79 @@ impl<'e> Model<'e> {
         self.model
             .new_context(self.engine.backend, opts.to_params())
             .context("création du contexte (VRAM insuffisante ? baisse n_ctx)")
+    }
+
+    // ------------------------------------------------------------------------
+    //  COURBE : vitesse selon le remplissage du contexte, en un seul chargement
+    // ------------------------------------------------------------------------
+    /// Remplit le contexte palier par palier et mesure la vitesse à chacun.
+    /// `gen_tokens` tokens sont écrits à chaque palier et restent dans le contexte.
+    pub fn courbe(
+        &self,
+        opts: &SessionOptions,
+        paliers: &[usize],
+        gen_tokens: usize,
+        mut a_chaque: impl FnMut(&Palier),
+    ) -> Result<Vec<Palier>> {
+        let mut ctx = self.new_context(opts)?;
+        let n_batch = opts.n_batch as usize;
+        let max = paliers.iter().copied().max().unwrap_or(0);
+        if max + gen_tokens + 1 > opts.n_ctx as usize {
+            bail!(
+                "palier de {max} tokens trop grand pour un contexte de {}",
+                opts.n_ctx
+            );
+        }
+        let text = "Embryon apprend chaque nuit à partir de ce qu'il a vécu dans la journée. \
+                    Il range ses souvenirs, repère ses lacunes et prépare de nouveaux experts. "
+            .repeat(max / 20 + 2);
+        let tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
+
+        let mut batch = LlamaBatch::new(n_batch, 1);
+        let mut sampler = LlamaSampler::greedy();
+        let mut pos = 0usize;
+        let mut res = Vec::new();
+        for &palier in paliers {
+            if palier <= pos || palier > tokens.len() {
+                continue;
+            }
+            // 1) Lecture jusqu'au palier, par lots.
+            let debut = pos;
+            let t0 = Instant::now();
+            for lot in tokens[debut..palier].chunks(n_batch) {
+                batch.clear();
+                for (i, &tok) in lot.iter().enumerate() {
+                    batch.add(tok, (pos + i) as i32, &[0], i + 1 == lot.len())?;
+                }
+                ctx.decode(&mut batch).context("décodage du prompt")?;
+                pos += lot.len();
+            }
+            ctx.synchronize();
+            let lecture_s = t0.elapsed().as_secs_f64();
+            // 2) Écriture, token par token.
+            let mut idx = batch.n_tokens() - 1;
+            let t1 = Instant::now();
+            for _ in 0..gen_tokens {
+                let tok = sampler.sample(&ctx, idx);
+                batch.clear();
+                batch.add(tok, pos as i32, &[0], true)?;
+                ctx.decode(&mut batch)
+                    .context("décodage pendant la génération")?;
+                pos += 1;
+                idx = 0;
+            }
+            ctx.synchronize();
+            let p = Palier {
+                remplissage: palier,
+                lus: palier - debut,
+                lecture_tps: (palier - debut) as f64 / lecture_s.max(1e-9),
+                ecriture_tps: gen_tokens as f64 / t1.elapsed().as_secs_f64().max(1e-9),
+                gpu_libre: self.engine.gpu_free_memory(),
+            };
+            a_chaque(&p);
+            res.push(p);
+        }
+        Ok(res)
     }
 
     /// Mesure la vitesse de lecture du prompt et de génération.
@@ -394,6 +488,9 @@ impl<'e> Model<'e> {
             }
             ctx.decode(&mut batch).context("décodage du prompt")?;
         }
+        // Le calcul Vulkan est asynchrone : sans cette attente, le dernier lot n'est pas
+        // compté dans la lecture (512 tokens « lus » à 4 294 t/s) et il fausse l'écriture.
+        ctx.synchronize();
         let prompt_s = t0.elapsed().as_secs_f64();
 
         // 2) Génération, token par token (gloutonne, sans arrêt sur fin de texte
@@ -410,6 +507,7 @@ impl<'e> Model<'e> {
                 .context("décodage pendant la génération")?;
             last_idx = 0;
         }
+        ctx.synchronize();
         let gen_s = t1.elapsed().as_secs_f64();
 
         let (model_size, n_params) = self.size_and_params();
@@ -434,12 +532,21 @@ impl<'e> Model<'e> {
 
 #[cfg(test)]
 mod tests {
-    use super::taille_auto;
+    use super::{motif_couches, taille_auto};
+
+    #[test]
+    fn motif_des_couches() {
+        assert_eq!(
+            motif_couches(3).unwrap().to_str().unwrap(),
+            r"blk\.(0|1|2)\.ffn_(up|down|gate|gate_up)_(ch|)exps"
+        );
+    }
 
     #[test]
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
-        assert_eq!(taille_auto(Some(5 << 29)), 16_384);
+        assert_eq!(taille_auto(Some(1 << 30)), 8192);
+        assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
     }
 }

@@ -40,7 +40,7 @@ $Etapes = @($Etapes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Tri
 $Modeles = @($Modeles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 # Raccourci : tout ce qu'il faut pour le cœur Qwen4 (puis coeur = "qwen4" dans embryon.toml).
 if ($Modeles -contains 'qwen4') { $Modeles = @($Modeles | Where-Object { $_ -ne 'qwen4' }) + @('coeur-qwen4', 'coeur-qwen4-table', 'vision-coeur-qwen4') }
-if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe', 'voix', 'voix-mmproj') }
+if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe') }
 
 Write-Titre "Installation d'Embryon"
 Write-Host "Dépôt   : $RepoRoot"
@@ -53,13 +53,14 @@ Write-Host "Étapes  : $($Etapes -join ', ')"
 # ---------------------------------------------------------------------------
 # 1 bis. Mode portable : outils téléchargés dans donnees\outils (rien dans Windows)
 # ---------------------------------------------------------------------------
-function Get-Archive([string] $Url, [string] $Nom) {
+function Get-Archive([string] $Url, [string] $Nom, [string] $Sha256) {
     $f = Join-Path $env:TEMP $Nom
     if (-not (Test-Path $f)) {
         Write-Etape "Téléchargement de $Nom…"
         Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile "$f.part"
         Move-Item -Force "$f.part" $f
     }
+    if ($Sha256) { Assert-Empreinte $f $Sha256 }
     return $f
 }
 
@@ -71,7 +72,7 @@ function Install-OutilsPortables {
     # --- CMake ---
     $cmake = Join-Path $o 'cmake'
     if (Test-Path (Join-Path $cmake 'bin\cmake.exe')) { Write-Ok "CMake portable déjà là" } else {
-        $z = Get-Archive $v.CMake.Url "cmake-$($v.CMake.Version).zip"
+        $z = Get-Archive $v.CMake.Url "cmake-$($v.CMake.Version).zip" $v.CMake.Sha256
         $x = Join-Path $env:TEMP 'cmake-x'
         Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
         Expand-Archive -Path $z -DestinationPath $x -Force
@@ -83,7 +84,7 @@ function Install-OutilsPortables {
     # --- Ninja ---
     $ninja = Join-Path $o 'ninja'
     if (Test-Path (Join-Path $ninja 'ninja.exe')) { Write-Ok "Ninja portable déjà là" } else {
-        $z = Get-Archive $v.Ninja.Url "ninja-$($v.Ninja.Version).zip"
+        $z = Get-Archive $v.Ninja.Url "ninja-$($v.Ninja.Version).zip" $v.Ninja.Sha256
         Expand-Archive -Path $z -DestinationPath $ninja -Force
         Remove-Item -Force $z
         Write-Ok "Ninja $($v.Ninja.Version)"
@@ -92,7 +93,7 @@ function Install-OutilsPortables {
     # --- LLVM : seulement libclang.dll + en-têtes de clang (pour bindgen) ---
     $llvm = Join-Path $o 'llvm'
     if (Test-Path (Join-Path $llvm 'bin\libclang.dll')) { Write-Ok "libclang portable déjà là" } else {
-        $z = Get-Archive $v.LLVM.Url "llvm-$($v.LLVM.Version).tar.xz"
+        $z = Get-Archive $v.LLVM.Url "llvm-$($v.LLVM.Version).tar.xz" $v.LLVM.Sha256
         $racine = "clang+llvm-$($v.LLVM.Version)-x86_64-pc-windows-msvc"
         New-Item -ItemType Directory -Force -Path $llvm | Out-Null
         Write-Etape 'Extraction de libclang (quelques minutes)…'
@@ -105,7 +106,7 @@ function Install-OutilsPortables {
     # --- Strawberry Perl (compilation d'OpenSSL pour la mémoire chiffrée) ---
     $perl = Join-Path $o 'perl'
     if (Test-Path (Join-Path $perl 'perl\bin\perl.exe')) { Write-Ok "Perl portable déjà là" } else {
-        $z = Get-Archive $v.Perl.Url "perl-$($v.Perl.Version).zip"
+        $z = Get-Archive $v.Perl.Url "perl-$($v.Perl.Version).zip" $v.Perl.Sha256
         Write-Etape 'Extraction de Strawberry Perl…'
         Expand-Archive -Path $z -DestinationPath $perl -Force
         Remove-Item -Force $z
@@ -116,6 +117,12 @@ function Install-OutilsPortables {
     $vk = Join-Path $o 'vulkan'
     if (Test-Path (Join-Path $vk 'Include\vulkan\vulkan.h')) { Write-Ok "Kit Vulkan portable déjà là" } else {
         $exe = Get-Archive $v.Vulkan.Url "vulkansdk-$($v.Vulkan.Version).exe"
+        # Installateur signé par LunarG : Windows vérifie la signature.
+        $signature = (Get-AuthenticodeSignature $exe).Status
+        if ($signature -ne 'Valid') {
+            Remove-Item -Force $exe
+            throw "Signature du kit Vulkan refusée par Windows ($signature) : fichier effacé. Relance le script."
+        }
         Write-Etape "Copie du kit Vulkan $($v.Vulkan.Version)…"
         $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -ArgumentList @(
             '--root', "`"$vk`"", '--accept-licenses', '--default-answer', '--confirm-command', 'install', 'copy_only=1')
@@ -129,7 +136,10 @@ function Install-OutilsPortables {
     # --- Rust (rustup sans toucher au PATH de Windows) ---
     $cargoExe = Join-Path $o 'cargo\bin\cargo.exe'
     if (Test-Path $cargoExe) { Write-Ok "Rust portable déjà là" } else {
-        $init = Get-Archive $v.Rust.Url 'rustup-init.exe'
+        # rustup publie l'empreinte à côté du programme.
+        $attendue = (Invoke-WebRequest -UseBasicParsing -Uri "$($v.Rust.Url).sha256").Content
+        if ($attendue -is [byte[]]) { $attendue = [Text.Encoding]::ASCII.GetString($attendue) }
+        $init = Get-Archive $v.Rust.Url 'rustup-init.exe' ($attendue.Trim() -split '\s+')[0]
         Write-Etape 'Installation de Rust dans donnees\outils…'
         & $init -y --no-modify-path --profile minimal --default-toolchain stable --default-host x86_64-pc-windows-msvc
         if ($LASTEXITCODE -ne 0) { throw "rustup-init a échoué (code $LASTEXITCODE)." }

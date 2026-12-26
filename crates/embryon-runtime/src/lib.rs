@@ -6,9 +6,11 @@ pub mod contexte;
 pub mod docs;
 pub mod evolution;
 pub mod index;
+pub mod octets;
 pub mod outils;
 pub mod outils_agent;
 pub mod projets;
+pub mod scan;
 pub mod scelles;
 pub mod souvenirs;
 pub mod veille;
@@ -20,10 +22,10 @@ use embryon_llm::{ExpertsRam, LoadOptions};
 pub fn options_chargement(spec: &ModelSpec) -> LoadOptions {
     LoadOptions {
         n_gpu_layers: spec.n_gpu_layers,
-        experts_ram: match (spec.moe_on_cpu, u32::try_from(spec.experts_ram)) {
+        experts_ram: match (spec.moe_on_cpu, spec.moe_couches_ram) {
             (true, _) => ExpertsRam::Toutes,
-            (false, Ok(n)) => ExpertsRam::Couches(n),
-            (false, Err(_)) => ExpertsRam::Auto,
+            (false, Some(n)) => ExpertsRam::Couches(n),
+            (false, None) => ExpertsRam::Auto,
         },
     }
 }

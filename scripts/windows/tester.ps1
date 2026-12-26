@@ -41,9 +41,12 @@ try {
         Write-Host "Code de sortie essai : $LASTEXITCODE"
     }
     if ($Etapes -contains 'voix') {
-        Write-Titre 'Voix : reconnaissance de la phrase d''éveil (Qwen3-ASR)'
-        & $EmbryonExe ecoute (Join-Path $RepoRoot 'data\essai\eveil.wav') --attendre-eveil
-        Write-Host "Code de sortie voix : $LASTEXITCODE"
+        Write-Titre 'Voix : réveil, transcription, écho et interruption (sans micro)'
+        $voix = Join-Path (Split-Path $EmbryonExe) 'embryon-voix.exe'
+        if (Test-Path $voix) {
+            & $voix auto-test
+            Write-Host "Code de sortie voix : $LASTEXITCODE"
+        } else { Write-Host 'embryon-voix.exe absent : lance d''abord VOIX.cmd.' }
     }
     if ($Etapes -contains 'bench') {
         Write-Titre 'Mesure de vitesse'

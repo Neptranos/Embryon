@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
+use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaLoraAdapter, LlamaModel};
@@ -29,6 +30,7 @@ use llama_cpp_2::mtmd::{
     mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
 };
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::LlamaToken;
 use serde::Serialize;
 
 use crate::engine::{Model, SessionOptions};
@@ -167,6 +169,18 @@ pub struct ChatSession<'m> {
     direct: bool,
     /// Le contexte s'arrête entre deux tours (invite lue d'avance) : rien à refermer.
     entre_tours: bool,
+    /// Début d'un message pas encore envoyé, déjà lu dans le cache après `n_past`.
+    avance: Vec<LlamaToken>,
+    /// Couches à fenêtre glissante telles qu'elles étaient à `n_past`, avant l'avance :
+    /// elles seules ne savent pas revenir loin en arrière. Les couches récurrentes, elles, ne
+    /// reviennent jamais en arrière et ont aussi besoin de ce repère.
+    repere: Option<SeqState>,
+    /// Couches récurrentes à la fin de l'avance (modèles hybrides, comme Qwen4).
+    repere_avance: Option<SeqState>,
+    /// Largeur de cette fenêtre (0 : le modèle n'en a pas).
+    fenetre: i32,
+    /// Le modèle a des couches récurrentes.
+    recurrent: bool,
 }
 
 impl<'e> Model<'e> {
@@ -206,8 +220,21 @@ impl<'e> Model<'e> {
             direct: false,
             entre_tours: false,
             famille,
+            avance: Vec::new(),
+            repere: None,
+            repere_avance: None,
+            fenetre: fenetre_glissante(&self.model),
+            recurrent: self.model.is_hybrid() || self.model.is_recurrent(),
         })
     }
+}
+
+fn fenetre_glissante(m: &LlamaModel) -> i32 {
+    m.meta_val_str("general.architecture")
+        .and_then(|a| m.meta_val_str(&format!("{a}.attention.sliding_window")))
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 fn echantillonneur(temperature: f32, famille: Famille) -> LlamaSampler {
@@ -332,7 +359,8 @@ impl<'m> ChatSession<'m> {
 
     /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
     /// même modèle, la même invite système et les mêmes outils).
-    pub fn sauver(&self) -> EtatSession {
+    pub fn sauver(&mut self) -> EtatSession {
+        self.oublier_avance();
         let taille = self.ctx.state_size();
         let mut data = vec![0u8; taille];
         let n = self.ctx.copy_state_data(&mut data);
@@ -351,6 +379,7 @@ impl<'m> ChatSession<'m> {
         if etat.n_past == 0 {
             return Ok(());
         }
+        self.oublier_avance();
         // SAFETY : données produites par `copy_state_data` pour ce même modèle.
         let lu = unsafe { self.ctx.set_state_data(&etat.data) };
         if lu == 0 {
@@ -451,6 +480,9 @@ impl<'m> ChatSession<'m> {
     /// Oublie la conversation (vide le cache KV).
     pub fn reset(&mut self) {
         self.ctx.clear_kv_cache();
+        self.avance.clear();
+        self.repere = None;
+        self.repere_avance = None;
         self.n_past = 0;
         self.occupe = 0;
         self.close_pending = false;
@@ -569,19 +601,207 @@ impl<'m> ChatSession<'m> {
     }
 
     /// Fait entrer des tokens dans le contexte. Rend l'index du dernier dans son lot.
-    fn lire(&mut self, tokens: &[llama_cpp_2::token::LlamaToken]) -> Result<i32> {
+    fn lire(&mut self, tokens: &[LlamaToken]) -> Result<i32> {
+        self.oublier_avance();
+        let dernier = self.lire_a(tokens, self.n_past)?;
+        self.n_past += tokens.len() as i32;
+        self.occupe += tokens.len();
+        Ok(dernier)
+    }
+
+    /// Lit des tokens à partir de `pos`, sans avancer la conversation.
+    fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
         for chunk in tokens.chunks(self.n_batch) {
             batch.clear();
             let last = chunk.len() - 1;
             for (i, &tok) in chunk.iter().enumerate() {
-                batch.add(tok, self.n_past, &[0], i == last)?;
-                self.n_past += 1;
+                batch.add(tok, pos, &[0], i == last)?;
+                pos += 1;
             }
-            self.occupe += chunk.len();
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
+    }
+
+    /// Ne garde du cache que la conversation et les `garder` premiers tokens de l'avance.
+    /// Si les couches à fenêtre glissante ont déjà perdu ce qui précède, l'avance entière
+    /// est abandonnée et ces couches reprennent leur repère.
+    fn reculer(&mut self, garder: usize) {
+        let garder = garder.min(self.avance.len());
+        let pos = self.n_past + garder as i32;
+        let retire = self.ctx.clear_kv_cache_seq(Some(0), Some(pos as u32), None);
+        let intact = matches!(retire, Ok(true))
+            && (self.fenetre == 0
+                || pos == 0
+                // Vide (-1), ou commençant trop tard : la fenêtre a déjà glissé plus loin.
+                || (0..=(pos - self.fenetre).max(0)).contains(&self.ctx.kv_cache_seq_pos_min(0)));
+        if intact {
+            self.avance.truncate(garder);
+            return;
+        }
+        if garder == self.avance.len() && Self::remettre(&mut self.ctx, &self.repere_avance, pos) {
+            return;
+        }
+        self.avance.clear();
+        let remis = Self::remettre(&mut self.ctx, &self.repere, self.n_past);
+        if !remis {
+            tracing::warn!("message lu d'avance impossible à retirer : conversation à relire");
+            self.reset();
+        }
+    }
+
+    /// Remet les couches qui ne reviennent pas en arrière telles qu'elles étaient à `pos`, et
+    /// retire des autres ce qui suit.
+    fn remettre(ctx: &mut LlamaContext<'_>, repere: &Option<SeqState>, pos: i32) -> bool {
+        repere.as_ref().is_some_and(|r| {
+            ctx.state_seq_set(r, 0).is_ok()
+                && matches!(
+                    ctx.clear_kv_cache_seq(Some(0), Some(pos as u32), None),
+                    Ok(true)
+                )
+        })
+    }
+
+    fn oublier_avance(&mut self) {
+        if !self.avance.is_empty() {
+            self.reculer(0);
+        }
+        self.repere = None;
+        self.repere_avance = None;
+    }
+
+    /// Garde de l'avance ce que `tokens` a en commun avec elle. Rend le nombre de tokens
+    /// déjà lus (au moins un reste à lire).
+    fn reprendre_avance(&mut self, tokens: &[LlamaToken]) -> usize {
+        if self.avance.is_empty() {
+            return 0;
+        }
+        self.reculer(communs(&self.avance, tokens).min(tokens.len().saturating_sub(1)));
+        let n = self.avance.len();
+        self.n_past += n as i32;
+        self.occupe += n;
+        self.avance.clear();
+        self.repere = None;
+        self.repere_avance = None;
+        n
+    }
+
+    /// Lit le début d'un message que l'utilisateur n'a pas fini, puis demande au modèle s'il
+    /// veut intervenir (`consigne`). La conversation n'en garde aucune trace ; le début lu
+    /// reste prêt pour [`ask`](Self::ask), qui ne relit alors que la suite.
+    ///
+    /// `None` : interrompu, ou plus assez de place.
+    pub fn sonder(
+        &mut self,
+        debut: &str,
+        consigne: &str,
+        max_tokens: usize,
+        stop: &AtomicBool,
+    ) -> Result<Option<String>> {
+        if self.n_past == 0 {
+            self.prechauffer()?;
+        }
+        let fin = format!("{}\n", self.famille.fin_tour());
+        let fermeture = if self.n_past > 0 && !self.entre_tours {
+            fin.as_str()
+        } else {
+            ""
+        };
+        let tour = |content: String| {
+            self.famille.tours(&[Turn {
+                role: Role::User,
+                content,
+            }])
+        };
+        let ouvert = tour(debut.to_owned());
+        let ouvert = ouvert.strip_suffix(&fin).unwrap_or(&ouvert);
+        let vocab = self.model.vocab();
+        let premier = self.n_past == 0;
+        let mut lus = vocab.tokenize(format!("{fermeture}{ouvert}").as_bytes(), premier, true);
+        // La suite du message peut se coller au dernier mot et en changer le découpage.
+        lus.pop();
+        let texte = format!(
+            "{fermeture}{}{}",
+            tour(format!("{}\n\n{consigne}", debut.trim())),
+            self.famille.ouvrir_reponse(Reflexion {
+                budget: 0,
+                direct: true,
+            })
+        );
+        let tout = vocab.tokenize(texte.as_bytes(), premier, true);
+        let n = communs(&lus, &tout);
+        lus.truncate(n);
+        if self.occupe + tout.len() + max_tokens + RESERVE_MIN > self.n_ctx {
+            return Ok(None);
+        }
+
+        if self.avance.is_empty() {
+            self.repere = if (self.fenetre > 0 || self.recurrent) && self.n_past > 0 {
+                self.ctx
+                    .state_seq_get(0, LlamaStateSeqFlags::PARTIAL_ONLY)
+                    .ok()
+            } else {
+                None
+            };
+        } else {
+            let avant = self.n_past;
+            self.reculer(communs(&self.avance, &lus));
+            if self.n_past != avant {
+                return Ok(None);
+            }
+        }
+        for morceau in lus[self.avance.len()..].chunks(self.n_batch) {
+            if stop.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            self.lire_a(morceau, self.n_past + self.avance.len() as i32)?;
+            self.avance.extend_from_slice(morceau);
+        }
+        self.repere_avance = if self.recurrent {
+            self.ctx
+                .state_seq_get(0, LlamaStateSeqFlags::PARTIAL_ONLY)
+                .ok()
+        } else {
+            None
+        };
+        let r = self.avis(&tout[n..], max_tokens, stop);
+        self.reculer(self.avance.len());
+        r
+    }
+
+    /// La réponse courte de [`sonder`](Self::sonder), écrite après l'avance.
+    fn avis(
+        &mut self,
+        question: &[LlamaToken],
+        max_tokens: usize,
+        stop: &AtomicBool,
+    ) -> Result<Option<String>> {
+        let vocab = self.model.vocab();
+        let mut pos = self.n_past + self.avance.len() as i32;
+        let mut idx = self.lire_a(question, pos)?;
+        pos += question.len() as i32;
+        let mut choix = LlamaSampler::greedy();
+        let mut utf8 = Utf8Buffer::default();
+        let mut avis = String::new();
+        let mut batch = LlamaBatch::new(1, 1);
+        for _ in 0..max_tokens {
+            if stop.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let tok = choix.sample(&self.ctx, idx);
+            if vocab.is_eog(tok) || vocab.is_control(tok) {
+                break;
+            }
+            avis.push_str(&utf8.push(&vocab.token_to_piece(tok, false, None)));
+            batch.clear();
+            batch.add(tok, pos, &[0], true)?;
+            pos += 1;
+            self.ctx.decode(&mut batch).context("avis")?;
+            idx = 0;
+        }
+        avis.push_str(&utf8.flush());
+        Ok(Some(avis.trim().to_owned()))
     }
 
     fn check_room(&self, incoming: usize) -> Result<()> {
@@ -622,11 +842,16 @@ impl<'m> ChatSession<'m> {
             .model
             .vocab()
             .tokenize(text.as_bytes(), self.n_past == 0, true);
-        self.check_room(tokens.len())?;
+        let avant = self.n_past;
+        let lus = self.reprendre_avance(&tokens);
+        if self.n_past != avant + lus as i32 {
+            bail!("conversation à relire");
+        }
+        self.check_room(tokens.len() - lus)?;
 
-        // Lecture du message.
+        // Lecture du message (de ce qui n'en a pas été lu d'avance).
         let t0 = Instant::now();
-        let dernier = self.lire(&tokens)?;
+        let dernier = self.lire(&tokens[lus..])?;
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(tokens.len(), prompt_s, dernier, max_tokens, on_text)
     }
@@ -662,6 +887,7 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
+        self.oublier_avance();
         let refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
         let chunks = vision
             .ctx
@@ -828,6 +1054,11 @@ impl<'m> ChatSession<'m> {
     }
 }
 
+/// Longueur du début commun à deux suites de tokens.
+fn communs(a: &[LlamaToken], b: &[LlamaToken]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
 fn load_bitmaps(vision: &Vision, images: &[ImageInput<'_>]) -> Result<Vec<MtmdBitmap>> {
     let mut bitmaps = Vec::new();
     for img in images {
@@ -884,7 +1115,11 @@ impl<'e> Model<'e> {
             // Qwen4 vise mal en dessous de 1024 tokens par image (avertissement de llama.cpp),
             // et une grande photo en prendrait jusqu'à 4096 : on borne des deux côtés.
             image_min_tokens: if qwen { 1024 } else { -1 },
-            image_max_tokens: if qwen { 1536 } else { -1 },
+            image_max_tokens: if qwen {
+                1536
+            } else {
+                crate::engine::TOKENS_IMAGE
+            },
             ..MtmdContextParams::default()
         };
         let ctx = MtmdContext::init_from_file(p, &self.model, &params)
@@ -926,5 +1161,61 @@ mod tests {
             content: "Salut".into(),
         }];
         assert_eq!(render_gemma4(&turns, false), "<|turn>model\nSalut<turn|>\n");
+    }
+
+    /// Couches récurrentes de Qwen4 : lire un message pendant qu'il s'écrit ne doit laisser
+    /// aucune trace. Le modèle minuscule écrit presque toujours pareil : on compare donc les
+    /// scores de tous les mots, plus sensibles que le texte.
+    #[test]
+    fn lecture_d_avance_sans_trace_avec_qwen4() {
+        let modele = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../embryon-runtime/tests/donnees/qwen4.gguf"
+        );
+        let engine = crate::Engine::new(false).unwrap();
+        let options = crate::LoadOptions {
+            n_gpu_layers: 0,
+            ..Default::default()
+        };
+        let model = engine.load(modele.as_ref(), &options).unwrap();
+        let opts = SessionOptions {
+            n_ctx: 4096,
+            ..Default::default()
+        };
+        let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+        assert!(s.recurrent);
+        let stop = AtomicBool::new(false);
+        let mut scores = |brouillons: &[&str], message: &str| {
+            s.reset();
+            s.ask("Bonjour", 8, |_| {}).unwrap();
+            let (avant, place) = (s.n_past, s.occupe);
+            for b in brouillons {
+                s.sonder(b, "Veux-tu intervenir ?", 8, &stop).unwrap();
+                assert_eq!((s.n_past, s.occupe), (avant, place));
+                assert!(!s.avance.is_empty(), "le début lu reste prêt");
+            }
+            s.ask(message, 1, |_| {}).unwrap();
+            (s.occupe, s.ctx.logits_ith(0).to_vec())
+        };
+        let ecart = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, f32::max)
+        };
+        let long = "je raconte une histoire de bateau et de vent, ".repeat(12);
+        let message = format!("{long}et voila la fin");
+        let (place, attendu) = scores(&[], &message);
+        let sensible = ecart(&attendu, &scores(&[], "un tout autre sujet").1);
+        for brouillons in [
+            &[&long[..90], &long[..300], &long][..],
+            &[&long, &long[..200]],
+            &["un tout autre sujet", "je"],
+        ] {
+            let (p, obtenu) = scores(brouillons, &message);
+            assert_eq!(p, place);
+            let e = ecart(&attendu, &obtenu);
+            assert!(e < sensible / 20.0, "écart {e}, sensibilité {sensible}");
+        }
     }
 }

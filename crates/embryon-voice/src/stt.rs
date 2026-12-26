@@ -6,6 +6,7 @@ use anyhow::{anyhow, Result};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
 
 use crate::config::{ModelPaths, VoiceConfig};
+use crate::text::normalize;
 use crate::SAMPLE_RATE;
 
 /// Transcripteur (parole → texte).
@@ -31,8 +32,32 @@ impl Transcriber {
     }
 
     /// Transcrit un extrait mono 16 kHz.
+    ///
+    /// Le modèle connaît 25 langues et choisit seul : sur une longue phrase, il lui arrive de
+    /// glisser du français vers l'anglais. On recommence alors autrement, et la version la
+    /// moins anglaise est gardée (une vraie phrase en anglais le reste donc).
     pub fn transcribe(&self, samples: &[f32]) -> String {
-        self.transcribe_rate(SAMPLE_RATE, samples)
+        let mut texte = self.transcribe_rate(SAMPLE_RATE, samples);
+        let mut derive = mots_anglais(&texte);
+        if derive >= 2 {
+            let fort = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let gain = 0.9 / fort.max(1e-3);
+            let net: Vec<f32> = samples.iter().map(|x| x * gain).collect();
+            let morceaux: Vec<String> = aux_silences(&net, 5)
+                .iter()
+                .map(|m| self.transcribe_rate(SAMPLE_RATE, m))
+                .collect();
+            for essai in [
+                self.transcribe_rate(SAMPLE_RATE, &net),
+                morceaux.join(" ").trim().to_owned(),
+            ] {
+                let d = mots_anglais(&essai);
+                if d < derive && !essai.is_empty() {
+                    (texte, derive) = (essai, d);
+                }
+            }
+        }
+        texte
     }
 
     /// Transcrit un extrait mono à n'importe quelle fréquence.
@@ -46,6 +71,39 @@ impl Transcriber {
     }
 }
 
+/// Mots anglais courants qui n'existent pas en français.
+fn mots_anglais(texte: &str) -> usize {
+    normalize(texte)
+        .split(' ')
+        .filter(|m| {
+            matches!(
+                *m,
+                "the" | "and" | "which" | "i" | "of" | "would" | "that" | "with" | "is" | "it"
+            )
+        })
+        .count()
+}
+
+/// Découpe un son en morceaux de `max_s` secondes au plus, aux endroits les plus calmes.
+fn aux_silences(son: &[f32], max_s: usize) -> Vec<&[f32]> {
+    let sr = SAMPLE_RATE as usize;
+    let (max, trame) = (max_s * sr, sr / 10);
+    let mut morceaux = Vec::new();
+    let mut reste = son;
+    while reste.len() > max {
+        let energie = |i: usize| reste[i..i + trame].iter().map(|x| x * x).sum::<f32>();
+        let coupe = (max / 2..max - trame)
+            .step_by(trame / 10)
+            .min_by(|a, b| energie(*a).total_cmp(&energie(*b)))
+            .map_or(max, |i| i + trame / 2);
+        let (a, b) = reste.split_at(coupe);
+        morceaux.push(a);
+        reste = b;
+    }
+    morceaux.push(reste);
+    morceaux
+}
+
 /// Chemin en texte, avec une erreur claire si le fichier manque.
 pub(crate) fn path(p: std::path::PathBuf) -> Result<String> {
     if !p.exists() {
@@ -55,4 +113,30 @@ pub(crate) fn path(p: std::path::PathBuf) -> Result<String> {
         ));
     }
     Ok(p.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glissement_vers_l_anglais() {
+        let derive = "I would install the car, parce que le premier is déjà pris";
+        assert!(mots_anglais(derive) >= 2);
+        assert_eq!(
+            mots_anglais("Il y a un second port, et la carte son est dans le premier."),
+            0
+        );
+    }
+
+    #[test]
+    fn decoupe_aux_silences_sans_rien_perdre() {
+        let sr = SAMPLE_RATE as usize;
+        let mut son = vec![0.5f32; 12 * sr];
+        son[4 * sr..4 * sr + sr / 5].fill(0.0);
+        let m = aux_silences(&son, 5);
+        assert_eq!(m.iter().map(|x| x.len()).sum::<usize>(), son.len());
+        assert!((4 * sr..=4 * sr + sr / 5).contains(&m[0].len()));
+        assert!(m.iter().all(|x| x.len() <= 5 * sr));
+    }
 }
