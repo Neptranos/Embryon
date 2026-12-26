@@ -16,12 +16,13 @@
     - rStar-Coder (Microsoft, CC BY 4.0), facultatif (-RStar 6000) : problèmes synthétiques
       aux tests validés par vérification croisée. L'API de lecture de Hugging Face ne sert
       pas encore ce jeu (trop gros) : un échec n'arrête pas l'installation.
+    -RustSeulement : installe seulement la cible Rust, sans les jeux (un examen n'en a pas besoin).
     HumanEval et MBPP 11-510 servent d'examen final : jamais appris ni utilisés la nuit.
     Rangés dans %LOCALAPPDATA%\Embryon\exercices (~60 Mo). L'application elle-même ne
     va jamais sur Internet : c'est ce script qui télécharge.
 #>
 [CmdletBinding()]
-param([switch] $Force, [int] $RStar = 0)
+param([switch] $Force, [int] $RStar = 0, [switch] $RustSeulement)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -34,6 +35,7 @@ $Jeux = @(
     @{ Nom = 'HumanEval.jsonl.gz'; Url = 'https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz';     Min = 40000 },
     @{ Nom = 'cruxeval.jsonl';     Url = 'https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl';   Min = 150000 }
 )
+if ($RustSeulement) { $Jeux = @() }
 foreach ($j in $Jeux) {
     $f = Join-Path $Dest $j.Nom
     if (-not $Force -and (Test-Path $f) -and ((Get-Item $f).Length -ge $j.Min)) { Write-Ok "$($j.Nom) déjà présent"; continue }
@@ -46,7 +48,7 @@ foreach ($j in $Jeux) {
     Move-Item -Force $tmp $f
 }
 # MultiPL-E (Rust), lu ligne par ligne par l'API publique de Hugging Face.
-foreach ($cfg in 'humaneval-rs', 'mbpp-rs') {
+foreach ($cfg in @('humaneval-rs', 'mbpp-rs' | Where-Object { -not $RustSeulement })) {
     $f = Join-Path $Dest "multipl-e-$cfg.jsonl"
     if (-not $Force -and (Test-Path $f) -and ((Get-Item $f).Length -gt 50000)) { Write-Ok "MultiPL-E $cfg déjà présent"; continue }
     Write-Etape "Téléchargement de MultiPL-E $cfg…"
@@ -76,10 +78,13 @@ foreach ($cfg in 'humaneval-rs', 'mbpp-rs') {
 function Get-PagesHf([string] $Jeu, [string] $Config, [string] $Split, [int] $Max, [scriptblock] $Garder, [string] $Fichier, [int] $Min) {
     if (-not $Force -and (Test-Path $Fichier) -and ((Get-Item $Fichier).Length -gt $Min)) { Write-Ok "$Jeu déjà présent"; return }
     Write-Etape "Téléchargement de $Jeu ($Config)…"
-    $lignes = New-Object System.Collections.Generic.List[string]
+    # Écrit page par page : TACO-verified dépasse 1 Go et ne doit pas s'accumuler en mémoire.
+    $partiel = "$Fichier.part"
+    $ecrit = New-Object IO.StreamWriter($partiel, $false, (New-Object System.Text.UTF8Encoding $false))
+    $gardees = 0
     $offset = 0
     $total = $Max
-    do {
+    try { do {
         $u = "https://datasets-server.huggingface.co/rows?dataset=$Jeu&config=$Config&split=$Split&offset=$offset&length=100"
         $r = $null
         foreach ($essai in 1..5) {
@@ -88,23 +93,26 @@ function Get-PagesHf([string] $Jeu, [string] $Config, [string] $Split, [int] $Ma
         if (-not $r) { throw "$Jeu : téléchargement impossible (page $offset)" }
         foreach ($l in $r.rows) {
             if ($l.truncated_cells -and $l.truncated_cells.Count -gt 0) { continue }
-            $lignes.Add(((& $Garder $l.row) | ConvertTo-Json -Compress -Depth 6))
+            $ecrit.WriteLine(((& $Garder $l.row) | ConvertTo-Json -Compress -Depth 6))
+            $gardees++
         }
         $total = [math]::Min($Max, [int]$r.num_rows_total)
         $offset += 100
         if ($offset % 2000 -eq 0) { Write-Etape "  $Jeu : $offset / $total" }
-    } while ($offset -lt $total)
-    if ($lignes.Count -lt 50) { throw "$Jeu incomplet ($($lignes.Count) problèmes)" }
-    [IO.File]::WriteAllLines($Fichier, $lignes, (New-Object System.Text.UTF8Encoding $false))
-    Write-Ok "$Jeu : $($lignes.Count) problèmes"
+    } while ($offset -lt $total) } finally { $ecrit.Dispose() }
+    if ($gardees -lt 50) { Remove-Item -Force $partiel; throw "$Jeu incomplet ($gardees problèmes)" }
+    Move-Item -Force $partiel $Fichier
+    Write-Ok "$Jeu : $gardees problèmes"
 }
-Get-PagesHf -Jeu 'likaixin/TACO-verified' -Config 'default' -Split 'train' -Max 20000 -Min 1000000 `
-    -Fichier (Join-Path $Dest 'taco-verified.jsonl') -Garder {
-        param($x)
-        [ordered]@{ id = $x.id; question = $x.question; solutions = @($x.solutions | Select-Object -First 1);
-                    starter_code = $x.starter_code; input_output = $x.input_output }
-    }
-if ($RStar -gt 0) {
+if (-not $RustSeulement) {
+    Get-PagesHf -Jeu 'likaixin/TACO-verified' -Config 'default' -Split 'train' -Max 20000 -Min 1000000 `
+        -Fichier (Join-Path $Dest 'taco-verified.jsonl') -Garder {
+            param($x)
+            [ordered]@{ id = $x.id; question = $x.question; solutions = @($x.solutions | Select-Object -First 1);
+                        starter_code = $x.starter_code; input_output = $x.input_output }
+        }
+}
+if ($RStar -gt 0 -and -not $RustSeulement) {
   try {
     Get-PagesHf -Jeu 'microsoft/rStar-Coder' -Config 'synthetic_rl_testcase' -Split 'train' -Max $RStar -Min 500000 `
         -Fichier (Join-Path $Dest 'rstar-coder.jsonl') -Garder {
