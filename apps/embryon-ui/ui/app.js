@@ -669,12 +669,13 @@ function decrireOutil(nom, args) {
 }
 
 // ---------------------------------------------------------------- capteurs
-const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires" };
+const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires", applications: "Applications" };
 const AIDE_CAPTEURS = {
   micro: "Micro : Embryon écoute « Réveille-toi Embryon », puis te répond à voix haute",
   ecran: "Écran : Embryon peut regarder ton écran quand c'est utile",
   camera: "Caméra : Embryon peut prendre une photo quand c'est utile",
   accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
+  applications: "Applications : Embryon voit les applications ouvertes et y agit à ta place. Couper arrête sa main tout de suite",
 };
 function afficherCapteurs(etats) {
   const cam = etats.find((e) => e.capteur === "camera");
@@ -931,7 +932,7 @@ $("btn-vision").addEventListener("click", async () => {
 afficherVision();
 
 // ---------------------------------------------------------------- validations
-const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁" };
+const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁", application: "🖱" };
 listen("validation", ({ payload: d }) => {
   const c = document.createElement("div");
   c.className = "validation";

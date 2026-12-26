@@ -56,6 +56,20 @@ Quand elle regarde ton écran, les fenêtres privées sont noircies avant même 
 mots de passe, banque, navigation privée. Pour en ajouter : `fenetres_privees` sous `[avatar]` dans `embryon.toml`
 (ta liste remplace celle d'origine). Elle prend l'écran où tu travailles ; demande-lui l'autre si tu en as deux.
 
+## Agir dans tes applications
+
+« Ferme Claude », « mets la musique sur Tidal », « passe au morceau suivant », « écris ça dans le bloc-notes » :
+elle connaît toutes les applications ouvertes, même cachées ou réduites, et y agit à ta place, le plus souvent sans
+les mettre devant ni toucher à ta souris.
+
+- **Sans demander** : ouvrir, fermer, cliquer, écrire dans un champ, commander la musique.
+- **Avec ton accord** : envoyer, payer, publier, supprimer, installer, changer un réglage de Windows, fermer un travail
+  peut-être pas enregistré, écrire dans un navigateur, un éditeur de code ou un autre assistant.
+- **Jamais** : ses propres fenêtres et réglages, son dossier, les mots de passe, les terminaux, le registre, le
+  gestionnaire des tâches, le menu Démarrer. Tes fenêtres privées ne sont jamais lues.
+- **Pour l'arrêter** : bouge la souris pendant qu'elle s'en sert, clique sur Stop, ou coupe **Applications** en haut de
+  la fenêtre.
+
 ## Sa mémoire
 
 - **Souvenirs** : ce qu'elle a retenu ; tu peux chercher, ajouter, faire oublier.

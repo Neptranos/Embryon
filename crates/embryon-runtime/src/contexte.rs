@@ -449,6 +449,34 @@ pub const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse se
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
 
+/// Le message parle-t-il de ce que Jérémie a sous les yeux ? Lire une image coûte des secondes
+/// d'attente (sur le processeur quand la carte est pleine) : on ne joint l'écran que là.
+/// Sinon, Embryon sait quelle fenêtre est devant et peut regarder d'elle-même.
+pub fn parle_de_ce_quil_voit(message: &str) -> bool {
+    let s = simplifier(message);
+    a_un_mot(
+        &s,
+        &[
+            "ecran", "regard", "affich", "fenetre", "bouton", "onglet", "montre", "cliqu",
+            "curseur",
+        ],
+    ) || s
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|m| ["vois", "voit", "voir", "lis"].contains(&m))
+        || [
+            "devant moi",
+            "quoi, ca",
+            "quoi ca",
+            "ce que je fais",
+            "a gauche",
+            "a droite",
+            "en haut",
+            "en bas",
+        ]
+        .iter()
+        .any(|m| s.contains(m))
+}
+
 /// Réflexion permise avant de répondre à ce message, en tokens (0 : réponse immédiate). Elle
 /// se paie en silence : ~80 tokens par seconde sur la RX 6900 XT, donc 2 048 font attendre 25 s.
 /// À l'oral, personne n'attend si longtemps.
@@ -654,6 +682,25 @@ mod tests {
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn l_ecran_joint_seulement_quand_il_sert() {
+        for m in [
+            "Tu vois cette erreur ?",
+            "C'est quoi, ça ?",
+            "Regarde en haut à droite",
+            "Lis-moi ce message",
+        ] {
+            assert!(parle_de_ce_quil_voit(m), "{m}");
+        }
+        for m in [
+            "Bonjour, bien dormi ?",
+            "Fais une liste de courses",
+            "Ma voiture est chez mon voisin",
+        ] {
+            assert!(!parle_de_ce_quil_voit(m), "{m}");
+        }
     }
 
     #[test]

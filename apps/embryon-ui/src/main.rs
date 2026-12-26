@@ -12,6 +12,7 @@
 mod affichage;
 mod appareils;
 mod avatar;
+mod bureau;
 mod creation;
 mod ecran_direct;
 mod essai_nav;
@@ -79,7 +80,7 @@ fn agent_send(
                 pieces.lock().unwrap().image = Some(i.clone());
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
-            let (note_vision, image) = vision.joindre(image);
+            let (note_vision, image) = vision.joindre(&text, image);
             let contexte = humeur::reunir([
                 avatar.message_envoye(&text),
                 note_vision,
@@ -101,10 +102,13 @@ fn agent_send(
 /// refusée, pour que l'outil qui l'attend rende la main.
 #[tauri::command]
 fn agent_stop(
+    app: tauri::AppHandle,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     approbations: tauri::State<'_, Arc<Approbations>>,
 ) {
+    // En premier : elle a peut-être la souris.
+    bureau::arreter(&app);
     agent.send(Request::Stop);
     voix.se_taire();
     creation::annuler(None);
@@ -588,7 +592,10 @@ fn main() {
             if essai_nav::demande() {
                 essai_nav::lancer(nav.clone(), handle.clone(), cfg.home.clone());
             }
+            let main = bureau::Main::default();
+            app.manage(main.arret());
             let tools = Outils {
+                main,
                 capteurs: capteurs.clone(),
                 approbations: approbations.clone(),
                 nav: nav.clone(),

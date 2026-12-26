@@ -9,8 +9,9 @@
 //! - les changements de fenêtre au premier plan (ses propres fenêtres mises à part) sont
 //!   notés, avec l'heure.
 //!
-//! Chaque message (écrit ou dit) emporte la dernière image et ce qui a changé depuis le
-//! message précédent. Couper l'interrupteur arrête tout aussitôt. Embryon ne peut pas
+//! Chaque message (écrit ou dit) emporte ce qui a changé depuis le précédent, et la dernière
+//! image quand il parle de ce qui est à l'écran : la lire prend plusieurs secondes. Le reste du
+//! temps, Embryon regarde d'elle-même quand elle en a besoin. Couper l'interrupteur arrête tout aussitôt. Embryon ne peut pas
 //! l'allumer elle-même : seul Jérémie le fait, depuis la fenêtre.
 
 use std::collections::VecDeque;
@@ -211,25 +212,31 @@ impl EcranDirect {
         );
     }
 
-    /// Image et note à joindre à un message, si le suivi tourne.
-    pub fn joindre(&self) -> Option<(String, Vec<u8>)> {
+    /// Note à joindre à un message si le suivi tourne, avec l'image si `voir`.
+    pub fn joindre(&self, voir: bool) -> Option<(String, Option<Vec<u8>>)> {
         if !self.marche.load(Ordering::SeqCst) {
             return None;
         }
         let mut e = self.etat.lock().unwrap();
         let (quand, image) = e.image.clone()?;
         let journal: Vec<String> = e.journal.drain(..).collect();
+        let quoi = if voir {
+            format!(
+                "l'image jointe est l'écran de Jérémie il y a {} s, fenêtres privées noircies",
+                quand.elapsed().as_secs()
+            )
+        } else {
+            "tu le suis ; pour en voir l'image, regarder_ecran, sans demander".to_owned()
+        };
         let mut note = format!(
-            "(Écran en direct : l'image jointe est l'écran de Jérémie il y a {} s, fenêtres \
-             privées noircies. Fenêtre au premier plan : {}.",
-            quand.elapsed().as_secs(),
+            "(Écran en direct : {quoi}. Fenêtre au premier plan : {}.",
             if e.fenetre.is_empty() {
                 "inconnue".into()
             } else {
                 e.fenetre.clone()
             }
         );
-        if let Some(d) = &e.derriere {
+        if let Some(d) = e.derriere.as_ref().filter(|_| voir) {
             note.push_str(&format!(
                 " Tes fenêtres sont devant : l'image montre la fenêtre juste dessous, {d}."
             ));
@@ -241,7 +248,7 @@ impl EcranDirect {
             ));
         }
         note.push(')');
-        Some((note, image))
+        Some((note, voir.then_some(image)))
     }
 }
 

@@ -421,7 +421,7 @@ impl Voix {
                     id
                 };
                 let indices = self.humeur.indices_voix();
-                let (note_vision, image) = self.vision.joindre(None);
+                let (note_vision, image) = self.vision.joindre(&texte, None);
                 // La page prépare la bulle de ce numéro avant que la réponse n'arrive.
                 self.emettre(EvVoix::Requete {
                     texte: texte.clone(),
@@ -440,6 +440,7 @@ impl Voix {
                 return;
             }
             VoiceEvent::Interrupted => {
+                crate::bureau::arreter(&self.app);
                 let mut e = self.etat.lock().unwrap();
                 e.a_dire.clear();
                 e.dire = false;

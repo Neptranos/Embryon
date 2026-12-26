@@ -76,7 +76,11 @@ impl VisionDirecte {
     }
 
     /// Joint l'image en direct à un message sans image. Rend la note qui l'explique.
-    pub fn joindre(&self, image: Option<Vec<u8>>) -> (Option<String>, Option<Vec<u8>>) {
+    pub fn joindre(
+        &self,
+        message: &str,
+        image: Option<Vec<u8>>,
+    ) -> (Option<String>, Option<Vec<u8>>) {
         if image.is_some() {
             return (None, image);
         }
@@ -88,10 +92,14 @@ impl VisionDirecte {
             .and_then(|(f, _)| f.derniere());
         match derniere {
             Some(img) => (Some(NOTE.to_owned()), Some(img)),
-            None => match self.ecran.get().and_then(|e| e.joindre()) {
-                Some((note, img)) => (Some(note), Some(img)),
-                None => (None, None),
-            },
+            None => {
+                match self.ecran.get().and_then(|e| {
+                    e.joindre(embryon_runtime::contexte::parle_de_ce_quil_voit(message))
+                }) {
+                    Some((note, img)) => (Some(note), img),
+                    None => (None, None),
+                }
+            }
         }
     }
 
