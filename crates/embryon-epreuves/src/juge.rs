@@ -490,7 +490,8 @@ pub fn bbeh_juste(reponse: &str, attendu: &str) -> bool {
         || r.strip_suffix('?') == Some(a)
 }
 
-/// Réponse courte sans sa ponctuation ni ses majuscules ; les accents comptent.
+/// Réponse courte sans sa ponctuation, ses majuscules ni son pronom sujet ; les accents
+/// comptent.
 fn courte(r: &str) -> String {
     let r = r
         .replace('’', "'")
@@ -500,8 +501,19 @@ fn courte(r: &str) -> String {
         )
         .to_lowercase();
     let r = r.split_whitespace().collect::<Vec<_>>().join(" ");
-    r.trim_matches(|c: char| matches!(c, ' ' | '.' | ':' | '!' | ','))
-        .to_owned()
+    let r = r.trim_matches(|c: char| matches!(c, ' ' | '.' | ':' | '!' | ','));
+    // « je bous » vaut « bous ».
+    let r = r
+        .strip_prefix("que ")
+        .or_else(|| r.strip_prefix("qu'"))
+        .unwrap_or(r);
+    [
+        "je ", "j'", "tu ", "il ", "elle ", "on ", "nous ", "vous ", "ils ", "elles ",
+    ]
+    .iter()
+    .find_map(|p| r.strip_prefix(p))
+    .unwrap_or(r)
+    .to_owned()
 }
 
 /// Met les appels d'outils d'un modèle, et le texte qui les accompagne, sous la forme que
@@ -667,6 +679,8 @@ mod tests {
     #[test]
     fn reponses_courtes() {
         assert_eq!(courte(" **« Quoi qu’ »**."), "quoi qu'");
+        assert_eq!(courte("Que nous croyions."), courte("croyions"));
+        assert_eq!(courte("Il les leur donne."), courte("il les leur donne"));
         assert_ne!(courte("coute"), courte("coûté"));
     }
 
