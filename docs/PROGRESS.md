@@ -14,7 +14,8 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `cwl5c5` (PR 13) puis `lytwp4` | état d'esprit, initiatives, limites choisies par elle ; branchement dans l'agent | PR 13 acceptée par Jérémie ; `lytwp4` contient la PR 13, PR à ouvrir |
+| `lytwp4` (PR 15) | branchement de l'état d'esprit (PR 13, fusionnée) dans l'agent | PR ouverte |
+| `cwl5c5` (PR 16) | apprendre n'importe quel sujet : objectifs qu'elle se donne (demande, projet, lacune, curiosité), recettes de données écrites par elle, examen à elle, part de la nuit ; tout téléchargement avec l'accord de Jérémie ; sources libres choisies par elle ; TACO lu ligne par ligne | PR à accepter par Jérémie |
 | `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir après la PR 8 |
 | `q17k4j` (PR 11) | cœur au choix, Gemma 4 ou Qwen4, moteur llama.cpp récent | tests au vert, attend l'accord de Jérémie |
 | `t7z5f8` (PR 10) | naissance | branchement écrit, à compiler et à essayer |

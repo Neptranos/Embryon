@@ -220,6 +220,35 @@ pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
             Err(e) => tout.lignes.push(format!("Professeur (cœur) : {e:#}")),
         }
     }
+    // Ses objectifs d'apprentissage (n'importe quel sujet) : une part de la nuit, partagée
+    // entre eux par elle selon leur raison.
+    if let Some(mem) = s.memoire {
+        let carnet = crate::objectifs::charger(mem);
+        if !carnet.ouverts().is_empty() && !s.arret.load(Ordering::Relaxed) {
+            let modele = if coeur.is_file() {
+                coeur.clone()
+            } else {
+                bases[0].clone()
+            };
+            match s
+                .engine
+                .load(&modele, &options_coeur(s.engine, s.cfg, &modele))
+            {
+                Ok(model) => {
+                    let mut gen = Gen {
+                        model: &model,
+                        expert: None,
+                        n_ctx: 4096,
+                    };
+                    match crate::objectifs::seance(s, &mut gen, total.mul_f64(0.25)) {
+                        Ok(l) => tout.lignes.extend(l),
+                        Err(e) => tout.lignes.push(format!("Objectifs : {e:#}")),
+                    }
+                }
+                Err(e) => tout.lignes.push(format!("Objectifs : {e:#}")),
+            }
+        }
+    }
     let n = bases.len();
     for (i, b) in bases.into_iter().enumerate() {
         if s.arret.load(Ordering::Relaxed) {

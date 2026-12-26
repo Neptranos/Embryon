@@ -44,9 +44,17 @@ pub fn veiller(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let messages = memory.messages_depuis(depuis)?;
-    let Some(dernier) = messages.last().map(|m| m.0) else {
+    // Sans échange nouveau, elle creuse encore ses objectifs et son programme.
+    let dernier = messages.last().map(|m| m.0);
+    if dernier.is_none()
+        && crate::objectifs::sujets_de_veille(memory).is_empty()
+        && embryon_esprit::programme(memory)
+            .ok()
+            .flatten()
+            .is_none_or(|p| p.sujets.is_empty())
+    {
         return Ok(Vec::new());
-    };
+    }
     let echanges: Vec<(String, String)> = messages
         .iter()
         .map(|(_, _, role, texte)| (role.clone(), texte.clone()))
@@ -61,19 +69,24 @@ pub fn veiller(
     progres("Veille : je relis la journée…");
     let stop = Some(Arc::clone(arret));
     let place = (session.n_ctx() * 2).min(20_000);
-    let (r, stats) = session.a_part(veille::SYSTEME_SUJETS, &[], 0.0, stop.clone(), |s| {
-        s.ask(
-            &format!(
-                "Échanges de la journée :\n\n{}",
-                veille::transcription(&echanges, place)
-            ),
-            700,
-            |_| {},
-        )
-    })?;
-    if stats.interrompue {
-        return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
-    }
+    let r = if echanges.is_empty() {
+        String::new()
+    } else {
+        let (r, stats) = session.a_part(veille::SYSTEME_SUJETS, &[], 0.0, stop.clone(), |s| {
+            s.ask(
+                &format!(
+                    "Échanges de la journée :\n\n{}",
+                    veille::transcription(&echanges, place)
+                ),
+                700,
+                |_| {},
+            )
+        })?;
+        if stats.interrompue {
+            return Ok(Vec::new()); // Jérémie est revenu : la journée sera relue une autre fois.
+        }
+        r
+    };
     let sujets = veille::lire_sujets(&r);
     // Pas de nombre imposé : ceux qu'elle a choisis, ou ceux de son programme, bornés seulement
     // par le temps qu'elle s'est donné.
@@ -92,6 +105,16 @@ pub fn veiller(
             });
         }
     }
+    // Ses objectifs ouverts qui veulent découvrir ou retenir : n'importe quel sujet.
+    let mut lies: Vec<(String, String)> = Vec::new();
+    for (sujet, pourquoi, recherche, id) in crate::objectifs::sujets_de_veille(memory) {
+        lies.push((sujet.clone(), id));
+        sujets.push(veille::Sujet {
+            sujet,
+            pourquoi,
+            recherche,
+        });
+    }
     let sujets = deja.choisir(sujets, max, &jour);
     let fin = programme.filter(|p| p.curiosite_min > 0).map(|p| {
         std::time::Instant::now() + std::time::Duration::from_secs(p.curiosite_min as u64 * 60)
@@ -104,6 +127,20 @@ pub fn veiller(
     }
     let prives = embryon_esprit::prives(memory).unwrap_or_default();
     let mut politesse = embryon_esprit::Politesse::new(cfg.esprit.politesse_ms);
+    // Sources libres retenues par elle, réglage des licences, questions d'examen à écarter.
+    let mut registre = registre_des_sources(memory);
+    let reglage = embryon_evolution::sources::Reglage {
+        nc: cfg.evolution.licences_nc,
+        nd: cfg.evolution.licences_nd,
+    };
+    let examen = embryon_evolution::decontamination::Index::examen(
+        &cfg.evolution.exercices_dir.join("examen"),
+    )
+    .ok();
+    // Disque presque plein : elle lit encore, mais ne range plus de pages.
+    let disque_plein = embryon_esprit::mesurer(&cfg.home)
+        .bloque(&embryon_esprit::Bornes::from(&cfg.esprit))
+        .is_some_and(|r| r.contains("disque"));
     let mut faits = Vec::new();
     for s in sujets {
         if arret.load(Ordering::SeqCst) || fin.is_some_and(|f| std::time::Instant::now() >= f) {
@@ -121,13 +158,26 @@ pub fn veiller(
             &permis,
             0.3,
             stop.clone(),
-            |session| chercher_garde(session, tools, &consigne, arret, &prives, &mut politesse),
+            |session| {
+                chercher_sources(
+                    session,
+                    tools,
+                    &consigne,
+                    arret,
+                    &prives,
+                    &mut politesse,
+                    &mut registre,
+                    reglage,
+                )
+            },
         );
         if arret.load(Ordering::SeqCst) {
             break; // recherche inachevée : ni fiche, ni sujet marqué comme vu
         }
         if let Ok(t) = &trouve {
-            ranger_sources(memory, embedder.as_deref_mut(), &t.sources);
+            if !disque_plein {
+                ranger_sources_garde(memory, embedder.as_deref_mut(), &t.sources, examen.as_ref());
+            }
         }
         match trouve.map(|t| veille::lire_fiche(&t.reponse)) {
             Ok(Some(fiche)) => {
@@ -141,6 +191,10 @@ pub fn veiller(
                     &texte,
                 )?;
                 let _ = memory.journal_add("veille", &format!("fiche « {} »", s.sujet));
+                if let Some((_, id)) = lies.iter().find(|(x, _)| *x == s.sujet) {
+                    let debut: String = fiche.chars().take(200).collect();
+                    let _ = crate::objectifs::fiche_rangee(memory, id, &debut);
+                }
                 faits.push(s.sujet.clone());
             }
             Ok(None) => {
@@ -153,13 +207,58 @@ pub fn veiller(
     }
     if !arret.load(Ordering::SeqCst) {
         // Interrompue : la journée sera relue, sans refaire les sujets déjà vus.
-        memory.set_meta(META_DERNIER, &dernier.to_string())?;
+        if let Some(d) = dernier {
+            memory.set_meta(META_DERNIER, &d.to_string())?;
+        }
     }
     memory.set_meta(META_DEJA, &serde_json::to_string(&deja)?)?;
+    memory.set_meta(META_SOURCES, &serde_json::to_string(&registre)?)?;
     if !faits.is_empty() {
         memory.set_meta(META_A_DIRE, &serde_json::to_string(&faits)?)?;
     }
     Ok(faits)
+}
+
+/// Clé coffre du registre des sources libres qu'elle a examinées.
+pub const META_SOURCES: &str = "sources_libres";
+
+/// Registre des sources libres (vide au départ : la liste de départ s'applique).
+pub fn registre_des_sources(memory: &Memory) -> embryon_evolution::sources::Registre {
+    memory
+        .meta(META_SOURCES)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+/// Examine un site (texte de sa page de licence) et note dans le registre la décision et pourquoi.
+pub fn examiner_source(
+    cfg: &Config,
+    memory: &Memory,
+    url: &str,
+    texte_licence: &str,
+    raison: &str,
+) -> Result<embryon_evolution::sources::Source> {
+    let mut r = registre_des_sources(memory);
+    let reglage = embryon_evolution::sources::Reglage {
+        nc: cfg.evolution.licences_nc,
+        nd: cfg.evolution.licences_nd,
+    };
+    let s = r
+        .examiner(url, texte_licence, raison, reglage, &aujourdhui())
+        .clone();
+    memory.set_meta(META_SOURCES, &serde_json::to_string(&r)?)?;
+    memory.journal_add(
+        "source",
+        &format!(
+            "{} {} : {}",
+            s.site,
+            if s.retenue { "retenue" } else { "refusée" },
+            s.pourquoi
+        ),
+    )?;
+    Ok(s)
 }
 
 /// Le modèle de la session, comme [`embryon_esprit::Penseur`] (session à part, interruptible).
@@ -249,7 +348,7 @@ pub struct Source {
     pub adresse: String,
     pub titre: String,
     pub texte: String,
-    pub licence: &'static str,
+    pub licence: String,
 }
 
 /// Ce qu'une recherche rapporte.
@@ -262,9 +361,30 @@ pub struct Trouvaille {
 /// Range les pages de sources libres dans la base de savoir (une entrée par adresse).
 pub fn ranger_sources(
     memory: &mut Memory,
-    mut embedder: Option<&mut Embedder<'_>>,
+    embedder: Option<&mut Embedder<'_>>,
     sources: &[Source],
 ) {
+    ranger_sources_garde(memory, embedder, sources, None);
+}
+
+/// [`ranger_sources`], en écartant les pages qui recopient l'examen (décontamination 13 mots) :
+/// la base de savoir ne doit jamais lui souffler une réponse d'épreuve.
+pub fn ranger_sources_garde(
+    memory: &mut Memory,
+    mut embedder: Option<&mut Embedder<'_>>,
+    sources: &[Source],
+    examen: Option<&embryon_evolution::decontamination::Index>,
+) {
+    let sources: Vec<&Source> = sources
+        .iter()
+        .filter(|s| {
+            let sale = examen.is_some_and(|i| i.contamine(&s.texte));
+            if sale {
+                let _ = memory.journal_add("source", &format!("écartée (examen) : {}", s.adresse));
+            }
+            !sale
+        })
+        .collect();
     // Plusieurs parties d'une même page : réunies.
     let mut par_page: Vec<(String, String, String, &str)> = Vec::new();
     for s in sources {
@@ -279,7 +399,7 @@ pub fn ranger_sources(
                 s.adresse.clone(),
                 s.titre.clone(),
                 s.texte.clone(),
-                s.licence,
+                s.licence.as_str(),
             )),
         }
     }
@@ -326,6 +446,32 @@ pub fn chercher_garde(
     prives: &[String],
     politesse: &mut embryon_esprit::Politesse,
 ) -> Result<Trouvaille> {
+    let mut registre = embryon_evolution::sources::Registre::default();
+    chercher_sources(
+        session,
+        tools,
+        consigne,
+        arret,
+        prives,
+        politesse,
+        &mut registre,
+        embryon_evolution::sources::Reglage::default(),
+    )
+}
+
+/// [`chercher_garde`], en gardant les pages des sources libres de son registre (celles
+/// qu'elle a retenues après lecture de leur licence) en plus de la liste de départ.
+#[allow(clippy::too_many_arguments)]
+pub fn chercher_sources(
+    session: &mut ChatSession<'_>,
+    tools: &mut dyn ToolBox,
+    consigne: &str,
+    arret: &AtomicBool,
+    prives: &[String],
+    politesse: &mut embryon_esprit::Politesse,
+    registre: &mut embryon_evolution::sources::Registre,
+    reglage: embryon_evolution::sources::Reglage,
+) -> Result<Trouvaille> {
     let (mut texte, _) = session.ask(consigne, 1200, |_| {})?;
     let mut sources = Vec::new();
     let mut etapes = 0;
@@ -370,7 +516,40 @@ pub fn chercher_garde(
                     .to_owned()
             };
             let adresse = champ("adresse");
-            if let Some(licence) = veille::source_libre(&adresse) {
+            // Site encore inconnu : elle lit sa licence sur la page même (pied de page,
+            // mentions) et note sa décision et pourquoi dans le registre.
+            if registre.licence_de(&adresse, reglage).is_none()
+                && !registre
+                    .sources
+                    .iter()
+                    .any(|x| x.site == embryon_evolution::sources::domaine(&adresse))
+            {
+                // Seul le pied de page compte : un article qui parle de licences ne fait
+                // pas d'un site une source libre.
+                let texte = champ("texte");
+                let debut = texte
+                    .char_indices()
+                    .rev()
+                    .nth(1500)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let pied = &texte[debut..];
+                let licence = embryon_evolution::sources::lire_licence(pied);
+                if licence != embryon_evolution::sources::Licence::Inconnue {
+                    let raison = format!(
+                        "trouvée en cherchant : {}",
+                        consigne
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(120)
+                            .collect::<String>()
+                    );
+                    registre.examiner(&adresse, pied, &raison, reglage, &aujourdhui());
+                }
+            }
+            if let Some(licence) = registre.licence_de(&adresse, reglage) {
                 let texte = champ("texte");
                 if texte.len() > 200 {
                     sources.push(Source {
