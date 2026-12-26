@@ -926,14 +926,22 @@ impl Outils {
             "chercher_web" => {
                 let q = call.str("requete").unwrap_or_default();
                 let nav = self.nav.get()?;
-                nav.chercher(q)?;
-                self.page(nav.lire(1)?, format!("recherche « {q} »"))
+                let (lue, obstacles) = nav.chercher_partout(q)?;
+                let mut resume = format!("recherche « {q} »");
+                if !obstacles.is_empty() {
+                    resume.push_str(&format!(" (autre moteur : {})", obstacles.join(" ; ")));
+                }
+                self.page(lue, resume)
             }
             "ouvrir_page" => {
                 let url = call.str("adresse").unwrap_or_default();
                 let nav = self.nav.get()?;
                 let finale = nav.naviguer(url)?;
-                self.page(nav.lire(1)?, finale)
+                let lue = nav.lire(1)?;
+                if let Some(r) = nav.obstacle(&lue) {
+                    anyhow::bail!("{r} : ce n'est pas le contenu demandé");
+                }
+                self.page(lue, finale)
             }
             "lire_page" => {
                 let nav = self.nav.get()?;

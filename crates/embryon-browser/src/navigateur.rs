@@ -75,6 +75,9 @@ pub enum BrowserEvent {
     Controle { embryon: bool },
     /// Pubs et traqueurs bloqués depuis le démarrage.
     Shields { bloques: u64 },
+    /// La page n'est pas ce qu'Embryon cherchait (vérification humaine, refus…) :
+    /// Jérémie peut la voir dans le panneau.
+    Obstacle { url: String, raison: String },
     /// Navigateur fermé.
     Ferme,
 }
@@ -148,6 +151,9 @@ struct Shared {
     liaison: String,
     /// Les événements d'entrée jusqu'à cet instant viennent d'Embryon.
     entree_agent_jusqua: Mutex<Instant>,
+    /// Moment où le réseau de la page s'est calmé (événement « networkAlmostIdle »),
+    /// remis à zéro à chaque navigation.
+    reseau_calme: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -306,8 +312,10 @@ impl Navigateur {
             page_url: Mutex::new(String::new()),
             liaison: nom_aleatoire(),
             entree_agent_jusqua: Mutex::new(Instant::now()),
+            reseau_calme: Mutex::new(None),
         });
         shared.call("Page.enable", json!({}))?;
+        let _ = shared.call("Page.setLifecycleEventsEnabled", json!({"enabled": true}));
         shared.call("Runtime.enable", json!({}))?;
         shared.call("Runtime.addBinding", json!({"name": shared.liaison}))?;
         shared.call(
@@ -457,6 +465,15 @@ impl Navigateur {
             }
             std::thread::sleep(Duration::from_millis(150));
         }
+        // Vraie fin du chargement : le réseau s'est calmé (les pages de résultats arrivent
+        // souvent en plusieurs fois après « complete »), au plus 8 s de plus.
+        let t2 = Instant::now();
+        while self.shared.reseau_calme.lock().expect("reseau").is_none()
+            && t2.elapsed() < Duration::from_secs(8)
+            && t0.elapsed() < timeout + Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         // Les pages modernes finissent leur rendu juste après.
         std::thread::sleep(Duration::from_millis(300));
         // Un envoi attend la réponse de Jérémie : la suite de la page en dépend.
@@ -511,6 +528,7 @@ impl Navigateur {
         self.refuser_reseau_local(&url)?;
         self.check(self.shared.garde.url(&url))?;
         let t0 = Instant::now();
+        *self.shared.reseau_calme.lock().expect("reseau") = None;
         let r = self
             .shared
             .cdp
@@ -554,6 +572,53 @@ impl Navigateur {
     pub fn chercher(&self, requete: &str) -> Result<String> {
         let q: String = url_encode(requete);
         self.naviguer(&self.cfg.recherche.replace("{q}", &q))
+    }
+
+    /// Obstacle sur la page lue (vérification humaine, refus, page vide…), signalé à
+    /// Jérémie dans le panneau.
+    pub fn obstacle(&self, lue: &PageLue) -> Option<String> {
+        let o = crate::obstacles::reconnaitre(&lue.titre, &lue.texte)?;
+        let raison = o.raison(&crate::adresses::hote(&lue.url).unwrap_or_default());
+        tracing::warn!("navigateur : obstacle sur {} : {raison}", lue.url);
+        self.shared.emit(BrowserEvent::Obstacle {
+            url: lue.url.clone(),
+            raison: raison.clone(),
+        });
+        Some(raison)
+    }
+
+    /// Cherche avec le moteur des réglages puis, s'il oppose un obstacle ou échoue, avec
+    /// les moteurs de secours, dans l'ordre. Renvoie la première vraie page de résultats
+    /// et les obstacles rencontrés en chemin.
+    pub fn chercher_partout(&self, requete: &str) -> Result<(PageLue, Vec<String>)> {
+        let q: String = url_encode(requete);
+        let mut moteurs = vec![self.cfg.recherche.clone()];
+        moteurs.extend(
+            crate::obstacles::MOTEURS_DE_SECOURS
+                .iter()
+                .filter(|m| **m != self.cfg.recherche)
+                .map(|m| m.to_string()),
+        );
+        let mut notes = Vec::new();
+        for m in moteurs {
+            let url = m.replace("{q}", &q);
+            let lue = match self.naviguer(&url).and_then(|_| self.lire(1)) {
+                Ok(l) => l,
+                Err(e) => {
+                    let hote = crate::adresses::hote(&url).unwrap_or_default();
+                    notes.push(format!("{hote} : {e:#}"));
+                    continue;
+                }
+            };
+            match self.obstacle(&lue) {
+                Some(r) => notes.push(r),
+                None => return Ok((lue, notes)),
+            }
+        }
+        bail!(
+            "aucun moteur de recherche n'a donné de résultats : {}",
+            notes.join(" ; ")
+        )
     }
 
     /// Page précédente.
@@ -1101,6 +1166,13 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
                     });
                 });
             }
+        }
+        "Page.lifecycleEvent"
+            if ev.session_id.as_deref() == Some(&shared.session)
+                && ev.params["name"] == "networkAlmostIdle"
+                && ev.params["frameId"] == shared.target_id.as_str() =>
+        {
+            *shared.reseau_calme.lock().expect("reseau") = Some(Instant::now());
         }
         "Page.frameNavigated" if ev.session_id.as_deref() == Some(&shared.session) => {
             let frame = &ev.params["frame"];

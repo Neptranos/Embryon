@@ -82,7 +82,10 @@ pub fn reconnaitre(titre: &str, texte: &str) -> Option<Obstacle> {
     let corps = texte.trim();
     let court = corps.chars().count() < 1500;
     let debut: String = corps.chars().take(1500).collect::<String>().to_lowercase();
-    let cherche = |l: &[&str]| l.iter().any(|m| t.contains(m) || (court && debut.contains(m)));
+    let cherche = |l: &[&str]| {
+        l.iter()
+            .any(|m| t.contains(m) || (court && debut.contains(m)))
+    };
     if cherche(VERIFICATION) {
         return Some(Obstacle::Verification);
     }
@@ -113,19 +116,41 @@ mod tests {
 
     #[test]
     fn pages_obstacles() {
-        let r = reconnaitre("Captcha", "Vérification que vous n'êtes pas un robot. Faites glisser le curseur.");
+        let r = reconnaitre(
+            "Captcha",
+            "Vérification que vous n'êtes pas un robot. Faites glisser le curseur.",
+        );
         assert_eq!(r, Some(Obstacle::Verification));
-        assert_eq!(reconnaitre("Just a moment...", "Checking your browser before accessing"), Some(Obstacle::Verification));
-        assert_eq!(reconnaitre("Erreur", "429 Too Many Requests"), Some(Obstacle::Refus));
+        assert_eq!(
+            reconnaitre("Just a moment...", "Checking your browser before accessing"),
+            Some(Obstacle::Verification)
+        );
+        assert_eq!(
+            reconnaitre("Erreur", "429 Too Many Requests"),
+            Some(Obstacle::Refus)
+        );
         assert_eq!(reconnaitre("", "  "), Some(Obstacle::Vide));
-        assert_eq!(reconnaitre("Compte", "Veuillez vous connecter pour accéder à cette page."), Some(Obstacle::Connexion));
+        assert_eq!(
+            reconnaitre(
+                "Compte",
+                "Veuillez vous connecter pour accéder à cette page."
+            ),
+            Some(Obstacle::Connexion)
+        );
     }
 
     #[test]
     fn vraies_pages() {
-        let article = format!("Le CAPTCHA est un test… {}", "Texte de l'article sur les tests de Turing. ".repeat(60));
-        assert_eq!(reconnaitre("CAPTCHA — Wikipédia", &article).is_some(), true, "le titre compte");
-        assert_eq!(reconnaitre("Histoire des tests", &article), None, "un long article n'est pas un obstacle");
+        let article = format!(
+            "Le CAPTCHA est un test… {}",
+            "Texte de l'article sur les tests de Turing. ".repeat(60)
+        );
+        assert!(reconnaitre("CAPTCHA — Wikipédia", &article).is_some(), "le titre compte");
+        assert_eq!(
+            reconnaitre("Histoire des tests", &article),
+            None,
+            "un long article n'est pas un obstacle"
+        );
         let resultats = "Rust (langage) — Wikipédia\nRust est un langage de programmation compilé multi-paradigme conçu par Graydon Hore.";
         assert_eq!(reconnaitre("langage Rust - Recherche", resultats), None);
         assert!(MOTEURS_DE_SECOURS.iter().all(|m| m.contains("{q}")));

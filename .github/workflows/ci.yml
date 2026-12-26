@@ -314,6 +314,19 @@ jobs:
       - name: La fenêtre compile (sans Vulkan)
         shell: pwsh
         run: cargo build --release -p embryon-ui --no-default-features
+      - name: "Vrai onglet du navigateur de la fenêtre (WebView2) : ouvrir, chercher, lire"
+        shell: pwsh
+        # Essai sans coffre ni modèle (essai_nav.rs) ; chaque étape est chronométrée.
+        continue-on-error: true
+        env:
+          EMBRYON_ESSAI_NAVIGATEUR: "1"
+        run: |
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" target\release\ -Force
+          $p = Start-Process target\release\embryon-fenetre.exe -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); Write-Host "::error::la fenêtre n'a pas fini en 4 min" }
+          Get-Content "$env:EMBRYON_HOME\journaux\essai-navigateur.txt" -ErrorAction SilentlyContinue
+          Get-Content "$env:EMBRYON_HOME\journaux\embryon.log" -Tail 40 -ErrorAction SilentlyContinue | Select-String "navigateur"
+          if ($p.ExitCode -ne 0) { throw "essai du navigateur de la fenêtre : échec ($($p.ExitCode))" }
       - name: Reconnaissance des sons ambiants (extraits fournis avec le modèle)
         shell: pwsh
         # Les DLL sherpa-onnx doivent être à côté de l'exécutable de test, sinon Windows charge

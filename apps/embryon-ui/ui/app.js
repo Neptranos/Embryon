@@ -1043,6 +1043,11 @@ listen("navigateur", ({ payload: ev }) => {
     case "shields":
       $("nav-shields").textContent = "🛡 " + ev.bloques;
       break;
+    case "obstacle":
+      // Vérification humaine, refus… : Embryon ne la contourne pas, Jérémie peut la faire.
+      $("panneau-nav").hidden = false;
+      bulle("info", "🧭 " + ev.raison + ".");
+      break;
     case "avertissement":
       bulle("info", ev.message);
       break;
