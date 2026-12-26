@@ -20,6 +20,7 @@ pub mod corps;
 pub mod curiosite;
 pub mod etat;
 pub mod facteurs;
+pub mod habitudes;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -129,6 +130,19 @@ pub fn conscience(m: &Memory) -> conscience::Conscience {
 
 pub fn sauver_conscience(m: &Memory, c: &conscience::Conscience) -> Result<()> {
     m.set_meta(META_CONSCIENCE, &serde_json::to_string(c)?)
+}
+
+/// Ses habitudes à lui (carnet du coffre).
+pub fn routines(m: &Memory) -> habitudes::Routines {
+    m.meta(habitudes::META)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+pub fn sauver_routines(m: &Memory, r: &habitudes::Routines) -> Result<()> {
+    m.set_meta(habitudes::META, &serde_json::to_string(r)?)
 }
 
 /// Ce qui l'entoure côté machine : système, mémoire, disque (une ligne chacun).
