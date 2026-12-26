@@ -149,7 +149,7 @@ fn zone(w: HWND) -> [i32; 4] {
 }
 
 /// Suspendue ou sur un autre bureau virtuel : Windows la dit visible, mais ne l'affiche pas.
-fn voilee(w: HWND) -> bool {
+pub(super) fn voilee(w: HWND) -> bool {
     let mut v = 0u32;
     // SAFETY: entier local de la taille annoncée.
     let lu = unsafe { DwmGetWindowAttribute(w, DWMWA_CLOAKED, (&raw mut v).cast(), 4) };

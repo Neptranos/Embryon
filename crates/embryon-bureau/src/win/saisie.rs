@@ -10,15 +10,15 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow,
-    GetWindowThreadProcessId, IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos,
-    ShowWindowAsync, WindowFromPoint, EVENT_OBJECT_STATECHANGE, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, OBJID_WINDOW, SET_WINDOW_POS_FLAGS,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE,
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WindowFromPoint, EVENT_OBJECT_STATECHANGE, GA_ROOT,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
+    OBJID_WINDOW, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
 };
 
-use super::fenetres::{classe, est_a_moi, pid};
+use super::fenetres::{classe, est_a_moi, pid, voilee};
 use super::h;
 use crate::fenetres::Fenetre;
 use crate::mains::{Continuer, Reprise};
@@ -106,7 +106,24 @@ pub enum Montree {
     Reduite(HWND),
     /// Elle était entièrement couverte : passée au-dessus un instant. La fenêtre qui était juste
     /// devant elle dit où la remettre.
-    Couverte(HWND, HWND),
+    Couverte(HWND, Option<HWND>),
+}
+
+/// La vraie fenêtre juste au-dessus. Ni une invisible, ni une « toujours devant » : se ranger
+/// derrière l'une de celles-là rendrait la nôtre « toujours devant » aussi.
+fn juste_devant(w: HWND) -> Option<HWND> {
+    let mut x = w;
+    // SAFETY: lecture seule, bornée.
+    unsafe {
+        for _ in 0..2000 {
+            x = GetWindow(x, GW_HWNDPREV).ok()?;
+            let style = GetWindowLongPtrW(x, GWL_EXSTYLE) as u32;
+            if IsWindowVisible(x).as_bool() && style & WS_EX_TOPMOST.0 == 0 && !voilee(x) {
+                return Some(x);
+            }
+        }
+    }
+    None
 }
 
 /// Chromium ne remarque pas un simple changement d'empilement : cet événement lui fait revoir ce
@@ -126,7 +143,7 @@ impl Montree {
         // SAFETY: fenêtre de la liste ; une fenêtre disparue est ignorée.
         unsafe {
             if !f.reduite {
-                let devant = GetWindow(w, GW_HWNDPREV).unwrap_or(HWND_TOP);
+                let devant = juste_devant(w);
                 let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SANS_BOUGER);
                 signaler(w);
                 return Self::Couverte(w, devant);
@@ -155,7 +172,7 @@ impl Drop for Montree {
                 }
                 Self::Couverte(w, devant) => {
                     let _ = SetWindowPos(w, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SANS_BOUGER);
-                    if active != w {
+                    if let Some(devant) = devant.filter(|_| active != w) {
                         let _ = SetWindowPos(w, Some(devant), 0, 0, 0, 0, SANS_BOUGER);
                         signaler(w);
                     }
