@@ -176,6 +176,13 @@ jobs:
             }
           }
           throw 'Python est encore visible.'
+      - name: Lavapipe seulement, accepter une adresse mémoire mal alignée
+        # Le pilote logiciel de Windows rend parfois une adresse alignée à moins de 32 octets, et
+        # llama.cpp s'arrête. Sans effet sur une vraie carte : la branche ajoutée n'y sert jamais.
+        shell: pwsh
+        run: |
+          git -C vendor/llama-cpp-sys-2/llama.cpp apply --ignore-whitespace "$PWD\scripts\correctifs\llama-lavapipe-alignement.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'Correctif Lavapipe non appliqué.' }
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
