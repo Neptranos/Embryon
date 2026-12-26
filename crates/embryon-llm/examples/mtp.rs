@@ -14,7 +14,10 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let ngl: u32 = a[3].parse().unwrap();
     let n: usize = a[4].parse().unwrap();
-    let b = LlamaBackend::builder().with_void_logging(true).init().unwrap();
+    let b = LlamaBackend::builder()
+        .with_void_logging(true)
+        .init()
+        .unwrap();
     let mp = LlamaModelParams::default().with_n_gpu_layers(ngl);
     let m = LlamaModel::load_from_file(&b, &a[1], &mp).unwrap();
     let d = LlamaModel::load_from_file(&b, &a[2], &mp).unwrap();

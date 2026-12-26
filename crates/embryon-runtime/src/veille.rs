@@ -110,11 +110,11 @@ pub fn veiller(
             break;
         }
         progres(&format!("Veille : je me renseigne sur « {} »…", s.sujet));
-        let profil: Vec<String> =
-            crate::souvenirs::recall(cfg, memory, embedder.as_deref_mut(), &s.sujet)?
-                .into_iter()
-                .map(|m| m.content)
-                .collect();
+        let sens = crate::index::sens(embedder.as_deref_mut(), &s.sujet)?;
+        let profil: Vec<String> = crate::souvenirs::recall(cfg, memory, sens.as_deref(), &s.sujet)?
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
         let consigne = veille::consigne(&s, &profil);
         let trouve = session.a_part(
             veille::SYSTEME_RECHERCHE,

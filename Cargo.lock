@@ -2233,6 +2233,7 @@ dependencies = [
  "llama-cpp-sys-2",
  "serde",
  "serde_json",
+ "sysinfo",
  "thiserror 2.0.21",
  "tracing",
 ]

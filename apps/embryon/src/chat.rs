@@ -8,7 +8,7 @@ use embryon_core::Config;
 use embryon_llm::{Embedder, Engine, SessionOptions};
 use embryon_memory::{Memory, MemoryKind};
 
-use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::index::{load_embedder_model, prepare_index, sens};
 use embryon_runtime::{docs, souvenirs};
 
 use crate::coffre;
@@ -190,9 +190,10 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
 
             let prompt = match &store {
                 Some(m) => {
-                    let found = souvenirs::recall(cfg, m, embedder.as_mut(), line)?;
+                    let sens = sens(embedder.as_mut(), line)?;
+                    let found = souvenirs::recall(cfg, m, sens.as_deref(), line)?;
                     let extracts =
-                        docs::recall(m, embedder.as_mut(), line, 3, cfg.memory.max_distance)?;
+                        docs::recall(m, sens.as_deref(), line, 3, cfg.memory.max_distance)?;
                     if verbose && (!found.is_empty() || !extracts.is_empty()) {
                         eprintln!(
                             "  (souvenirs rappelés : {}, extraits de documents : {})",

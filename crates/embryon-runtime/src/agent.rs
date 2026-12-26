@@ -23,7 +23,7 @@ use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vau
 use serde::{Deserialize, Serialize};
 
 use crate::contexte::{self, Fil};
-use crate::index::{load_embedder_model, prepare_index};
+use crate::index::{load_embedder_model, prepare_index, sens};
 use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
 
@@ -452,6 +452,17 @@ fn charger_modele<'e>(
             }
         }
     }
+}
+
+/// Reste-t-il assez de mémoire vive pour le second niveau, sans gêner le reste du PC ?
+fn place_pour_second(chemin: &Path) -> bool {
+    let besoin = Poids::lire(chemin).map_or(0, |p| p.ram_sur_processeur()) + (1 << 30);
+    let libre = embryon_llm::ram_libre();
+    let ok = libre.is_none_or(|l| l as u64 >= besoin);
+    if !ok {
+        tracing::info!("second niveau : {libre:?} octets libres, il en faut {besoin}");
+    }
+    ok
 }
 
 /// Ouvre la session, avec un contexte plus petit si la carte n'a pas la place.
@@ -1007,7 +1018,7 @@ fn run(
         let poids = Poids::lire(&path).unwrap_or_default();
         let couches_ram = spec.moe_couches_ram.unwrap_or_else(|| {
             poids
-                .couches_en_ram(engine.gpu_free_memory())
+                .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre())
                 .max(couches_min)
         });
         couches_min = 0;
@@ -1252,6 +1263,10 @@ fn run(
                             continue;
                         }
                         let calme = derniere_activite.elapsed();
+                        // Le second niveau ne garde pas sa mémoire quand on ne s'en sert plus.
+                        if calme >= Duration::from_secs(5 * 60) {
+                            drop(second.take());
+                        }
                         // Un échec a déjà été annoncé à l'ouverture : pas de rappel chaque minute.
                         sauvegarder(cfg, &memory, &|_| {});
                         // Un autre programme (navigateur, jeu) remplit la carte : lui laisser de
@@ -1511,6 +1526,13 @@ fn run(
                                 .as_ref()
                                 .filter(|_| image.is_none())
                                 .filter(|c| delegables.iter().any(|e| e.id == c.expert))
+                                // Sans la mémoire qu'il lui faut, Windows passerait son temps à
+                                // relire le disque : le cœur répond.
+                                .filter(|_| {
+                                    second.is_some()
+                                        || cfg.evolution.delegation_ngl > 0
+                                        || place_pour_second(&chemin2)
+                                })
                                 .map(|c| c.expert.clone());
                             let voulu = choix
                                 .as_ref()
@@ -1535,10 +1557,11 @@ fn run(
                                 registre.compter_utilisation(&experts[i].0, &aujourdhui());
                                 let _ = registre.sauver(&dossier_experts);
                             }
-                            let found = souvenirs::recall(cfg, &memory, embedder.as_mut(), &text)?;
+                            let sens = sens(embedder.as_mut(), &text)?;
+                            let found = souvenirs::recall(cfg, &memory, sens.as_deref(), &text)?;
                             let extracts = docs::recall(
                                 &memory,
-                                embedder.as_mut(),
+                                sens.as_deref(),
                                 &text,
                                 3,
                                 cfg.memory.max_distance,
@@ -1605,6 +1628,7 @@ fn run(
                                         &chemin2,
                                         &LoadOptions {
                                             n_gpu_layers: cfg.evolution.delegation_ngl,
+                                            sur_disque: true,
                                             ..LoadOptions::default()
                                         },
                                     )?;

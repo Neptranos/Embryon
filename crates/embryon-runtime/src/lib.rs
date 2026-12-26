@@ -28,5 +28,6 @@ pub fn options_chargement(spec: &ModelSpec) -> LoadOptions {
             (false, Some(n)) => ExpertsRam::Couches(n),
             (false, None) => ExpertsRam::Auto,
         },
+        sur_disque: false,
     }
 }
