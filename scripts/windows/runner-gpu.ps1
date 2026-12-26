@@ -120,6 +120,9 @@ if (-not (Test-Path (Join-Path $Dossier '.runner'))) {
 #    Une PR venant d'un fork ne peut donc jamais exécuter de code sur ce PC, même si elle
 #    modifie les workflows.
 $Proprietaire = $Depot.Split('/')[0]
+# Mémoire de la carte déjà prise (Mo) au-delà de laquelle un essai est refusé. Le bureau prend 1,5 à
+# 1,8 Go et le cœur en 32K environ 13,6 Go sur 16 : ajustable si des jobs sont refusés à tort.
+$OccupationMaxMo = 2300
 $garde = Join-Path $Dossier 'garde-embryon.ps1'
 @"
 `$ok = (`$env:GITHUB_REPOSITORY -eq '$Depot') -and
@@ -130,13 +133,57 @@ if (-not `$ok) {
     Write-Host "Job refusé par la garde d'Embryon : dépôt=`$env:GITHUB_REPOSITORY, événement=`$env:GITHUB_EVENT_NAME, auteur=`$env:GITHUB_ACTOR / `$env:GITHUB_TRIGGERING_ACTOR"
     exit 1
 }
+# La carte de Jérémie d'abord : pas d'essai si Embryon est ouvert ou si la carte est déjà
+# occupée. Une carte saturée fait tomber le pilote AMD (arrivé le 25/12).
+`$ouverts = @(Get-Process -Name 'embryon*' -ErrorAction SilentlyContinue)
+if (`$ouverts.Count -gt 0) {
+    Write-Host "Job refusé par la garde d'Embryon : `$((`$ouverts.Name | Sort-Object -Unique) -join ', ') est ouvert sur le PC. Relance le job une fois Embryon fermé."
+    exit 1
+}
+try {
+    `$carte = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction Stop |
+        Sort-Object DedicatedUsage -Descending | Select-Object -First 1
+} catch { `$carte = `$null }
+if (`$null -eq `$carte) {
+    Write-Host "Job refusé par la garde d'Embryon : mémoire de la carte illisible, essai trop risqué."
+    exit 1
+}
+`$occupe = [int](`$carte.DedicatedUsage / 1MB)
+if (`$occupe -gt $OccupationMaxMo) {
+    Write-Host "Job refusé par la garde d'Embryon : carte déjà occupée (`$occupe Mo, limite $OccupationMaxMo Mo). Ferme les jeux ou programmes qui l'utilisent, puis relance le job."
+    exit 1
+}
+# Surveillance pendant tout le job (surveille-gpu.ps1). Sans elle, pas d'essai.
+`$n = `$PID; `$worker = `$null
+while (`$n -and -not `$worker) {
+    `$p = Get-CimInstance Win32_Process -Filter "ProcessId=`$n"
+    if (`$p.Name -eq 'Runner.Worker.exe') { `$worker = `$n } elseif (`$p) { `$n = [int]`$p.ParentProcessId } else { `$n = 0 }
+}
+Remove-Item '$Dossier\surveillance-active.txt', '$Dossier\surveillance-raison.txt' -ErrorAction SilentlyContinue
+if (`$worker) {
+    Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ```"$Dossier\surveille-gpu.ps1```" -Worker `$worker -Dossier ```"$Dossier```""
+    foreach (`$i in 1..30) { if (Test-Path '$Dossier\surveillance-active.txt') { break }; Start-Sleep -Milliseconds 500 }
+}
+if (-not (Test-Path '$Dossier\surveillance-active.txt')) {
+    Write-Host "Job refusé par la garde d'Embryon : la surveillance de la carte n'a pas démarré."
+    exit 1
+}
 Write-Host "Garde d'Embryon : job autorisé (`$env:GITHUB_EVENT_NAME par `$env:GITHUB_ACTOR)."
 "@ | Set-Content -Path $garde -Encoding UTF8
-$envRunner = @("ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde")
+Copy-Item (Join-Path $PSScriptRoot 'surveille-gpu.ps1') $Dossier -Force
+# Compte rendu à la fin du job : dit pourquoi la surveillance l'a arrêté, le cas échéant.
+$finJob = Join-Path $Dossier 'fin-embryon.ps1'
+@"
+if (Test-Path '$Dossier\surveillance-raison.txt') {
+    Write-Host "Job arrêté par la surveillance d'Embryon : `$(Get-Content '$Dossier\surveillance-raison.txt' -Raw -Encoding UTF8)"
+}
+exit 0
+"@ | Set-Content -Path $finJob -Encoding UTF8
+$envRunner = @("ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde", "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$finJob")
 # Mode portable : les jobs réutilisent les outils et modèles de « donnees » (voir portable.ps1).
 if ($ModePortable) { $envRunner += "EMBRYON_PORTABLE=$PortableDir" }
 $envRunner | Set-Content -Path (Join-Path $Dossier '.env') -Encoding ASCII
-Write-Ok 'Garde locale installée (seuls tes envois sur ce dépôt peuvent lancer un job)'
+Write-Ok 'Garde locale installée (seuls tes envois lancent un job, et jamais si Embryon est ouvert ou la carte occupée)'
 
 # 2) Réglages GitHub du dépôt : approbation obligatoire des workflows de contributeurs
 #    extérieurs, et jeton des workflows en lecture seule par défaut.

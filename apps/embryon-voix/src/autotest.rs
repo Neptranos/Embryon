@@ -57,6 +57,150 @@ impl Report {
     }
 }
 
+/// Conversation simulée en boucle fermée : quand elle suspend sa phrase, son écho
+/// s'arrête aussi, comme en vrai.
+struct Conversation {
+    /// Coupée avant que l'utilisateur ne parle.
+    avant: bool,
+    /// Délais depuis le début de la voix : premier silence, puis coupure.
+    silence_s: Option<f32>,
+    coupee_s: Option<f32>,
+    /// Ce que l'écoute a reçu, écho retiré.
+    entendu: Vec<f32>,
+}
+
+impl Conversation {
+    /// Elle dit `reponse` ; `voix` commence 2,5 s plus tard. Le micro capte l'écho à
+    /// l'intensité `echo` (0 : casque), 40 ms après.
+    fn jouer(l: &mut Listener, reponse: &[f32], voix: &[f32], echo: f32) -> Self {
+        let sr = SAMPLE_RATE as usize;
+        let pas = sr / 50;
+        let mut aec = embryon_voice::aec::EchoCanceller::new();
+        let debut_flux = sr * 5 / 2;
+        let debut_voix = debut_flux + voix.iter().position(|x| x.abs() > 0.02).unwrap_or(0);
+        let mut r = Self {
+            avant: false,
+            silence_s: None,
+            coupee_s: None,
+            entendu: Vec::new(),
+        };
+        let mut ligne = std::collections::VecDeque::from(vec![0.0f32; sr * 4 / 100]);
+        let (mut lu, mut t) = (0, 0);
+        let mut suspendue = false;
+        let mut graine = 1u32;
+        let fin = (debut_flux + voix.len()).max(reponse.len()) + 3 * sr;
+        while t < fin && r.coupee_s.is_none() && !r.avant {
+            let joue = lu < reponse.len();
+            let rendu: Vec<f32> = (0..pas)
+                .map(|i| {
+                    if suspendue {
+                        0.0
+                    } else {
+                        reponse.get(lu + i).copied().unwrap_or(0.0)
+                    }
+                })
+                .collect();
+            if !suspendue {
+                lu += pas;
+            }
+            let micro: Vec<f32> = rendu
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    ligne.push_back(*x);
+                    let e = ligne.pop_front().unwrap_or(0.0) * echo;
+                    let v = (t + i)
+                        .checked_sub(debut_flux)
+                        .and_then(|k| voix.get(k))
+                        .copied()
+                        .unwrap_or(0.0);
+                    // Souffle léger du micro.
+                    graine = graine.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    e + v + (graine as f32 / u32::MAX as f32 - 0.5) * 1e-3
+                })
+                .collect();
+            aec.push_render(&rendu);
+            let net = aec.process_capture(&micro);
+            t += pas;
+            let depuis = (t > debut_voix).then(|| (t - debut_voix) as f32 / sr as f32);
+            for h in l.feed(&net, joue) {
+                match h {
+                    Heard::Suspendre => {
+                        suspendue = true;
+                        r.silence_s = depuis;
+                    }
+                    Heard::Reprendre => {
+                        suspendue = false;
+                        r.silence_s = None;
+                    }
+                    Heard::BargeIn { .. } => match depuis {
+                        Some(d) => {
+                            r.silence_s.get_or_insert(d);
+                            r.coupee_s = Some(d);
+                        }
+                        None => r.avant = true,
+                    },
+                    _ => {}
+                }
+            }
+            r.entendu.extend(net);
+        }
+        l.feed(&vec![0.0; sr], false);
+        l.flush();
+        r
+    }
+}
+
+/// Elle prend la parole pendant qu'il parle, dès qu'elle a pu lire quinze mots.
+#[derive(Default)]
+struct Intervention {
+    lue_s: Option<f32>,
+    /// Durée dite avant de se taire, s'il a continué.
+    coupee_s: Option<f32>,
+    phrases: Vec<String>,
+}
+
+impl Intervention {
+    /// `cede` : il s'arrête une seconde après l'avoir entendue commencer.
+    fn jouer(l: &mut Listener, voix: &[f32], mot: &[f32], cede: bool) -> Self {
+        let pas = SAMPLE_RATE as usize / 50;
+        let secondes = |n: usize| n as f32 / SAMPLE_RATE as f32;
+        let mut r = Self::default();
+        // Elle commence une demi-seconde après avoir décidé.
+        let mut debut = None;
+        let mut suspendue = 0;
+        let mut muette = false;
+        for t in (0..voix.len() + 12 * SAMPLE_RATE as usize).step_by(pas) {
+            let dite = debut.map_or(0, |d| t.saturating_sub(d + suspendue));
+            let joue = dite > 0 && dite < mot.len() && r.coupee_s.is_none();
+            if joue && muette {
+                suspendue += pas;
+            }
+            let parle = !cede || dite < SAMPLE_RATE as usize;
+            let son: Vec<f32> = (t..t + pas)
+                .map(|i| voix.get(i).copied().filter(|_| parle).unwrap_or(0.0))
+                .collect();
+            for h in l.feed(&son, joue) {
+                match h {
+                    Heard::EnCours { text } => {
+                        if debut.is_none() && text.split_whitespace().count() >= 15 {
+                            r.lue_s = Some(secondes(t));
+                            l.intervenir();
+                            debut = Some(t + SAMPLE_RATE as usize / 2);
+                        }
+                    }
+                    Heard::Suspendre => muette = true,
+                    Heard::Reprendre => muette = false,
+                    Heard::BargeIn { .. } => r.coupee_s = Some(secondes(dite)),
+                    Heard::Speech { text, .. } => r.phrases.push(text),
+                    Heard::SpeechStart => {}
+                }
+            }
+        }
+        r
+    }
+}
+
 fn silence(s: f32) -> Vec<f32> {
     vec![0.0; (s * SAMPLE_RATE as f32) as usize]
 }
@@ -85,6 +229,9 @@ fn wer(reference: &str, hyp: &str) -> f32 {
     levenshtein(&a, &b) as f32 / r.len().max(1) as f32
 }
 
+/// Dans `synth`, la voix d'Embryon elle-même (et non une voix de Supertonic).
+const EMBRYON: i32 = -1;
+
 pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     let mut rep = Report {
         md: String::from("## Test de la voix d'Embryon\n\n| | Vérification |\n|---|---|\n"),
@@ -92,30 +239,51 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     };
 
     let t = Instant::now();
-    let mut tts = Synthesizer::load(v)?;
-    let mut listener = Listener::load(v, None)?;
-    println!("Modèles chargés en {:.1} s", t.elapsed().as_secs_f32());
+    // La voix d'Embryon (moteur choisi) et, pour jouer l'utilisateur et l'autre personne,
+    // les voix variées de Supertonic.
+    let embryon = Synthesizer::load(v)?;
+    let mut voices = Synthesizer::load(&VoiceConfig {
+        moteur: "supertonic".into(),
+        ..v.clone()
+    })?;
+    let mut listener = Listener::load(
+        &VoiceConfig {
+            en_cours: true,
+            ..v.clone()
+        },
+        None,
+    )?;
+    println!(
+        "Modèles chargés en {:.1} s (voix d'Embryon : {})",
+        t.elapsed().as_secs_f32(),
+        embryon.engine_name()
+    );
 
+    let embryon_name = embryon.engine_name();
     let to16 = |s: &embryon_voice::Speech| {
         Resampler::new(s.sample_rate, SAMPLE_RATE as u32).process(&s.samples, true)
     };
     let mut synth = |voice: i32, text: &str| -> Result<(Vec<f32>, f32)> {
-        tts.set_voice(voice);
         let t = Instant::now();
-        let s = tts.speak(text)?;
+        let s = if voice == EMBRYON {
+            embryon.speak(text)?
+        } else {
+            voices.set_voice(voice);
+            voices.speak(text)?
+        };
         let rtf = t.elapsed().as_secs_f32() / s.duration_s();
         Ok((to16(&s), rtf))
     };
 
     // 1. Synthèse : vitesse.
     let (embryon_voice_audio, rtf_tts) = synth(
-        v.voice,
+        EMBRYON,
         "Bien sûr. Je vais t'expliquer tout cela calmement, étape par étape, sans me presser.",
     )?;
     let _ = writeln!(
         rep.md,
-        "| ℹ️ | Synthèse (voix {}) : {:.2} s de calcul par seconde de parole |",
-        v.voice, rtf_tts
+        "| ℹ️ | Synthèse ({}) : {:.2} s de calcul par seconde de parole |",
+        embryon_name, rtf_tts
     );
     rep.perf(
         rtf_tts < 1.0,
@@ -249,6 +417,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
             Outcome::Wake { request: Some(_) } => "réveil+demande",
             Outcome::Wake { request: None } => "réveil",
             Outcome::Request(_) => "demande",
+            Outcome::Stop => "stop",
             Outcome::Sleep => "veille",
         })
         .collect();
@@ -273,7 +442,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
     //    pas, mais la voix de l'utilisateur oui, même mêlée à la sienne
     //    (haut-parleurs sans casque : le micro entend les deux).
     let (echo2, _) = synth(
-        v.voice,
+        EMBRYON,
         "Je reprends depuis le début : il faut d'abord préparer les données, puis lancer l'entraînement, \
          et enfin vérifier les résultats avec soin.",
     )?;
@@ -281,80 +450,163 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
         a.utilisateur,
         "Attends, attends, arrête-toi une seconde s'il te plaît.",
     )?;
-    // Ce qui est joué (référence) et ce que capte le micro : l'écho arrive
-    // 40 ms plus tard, 10 dB sous la voix de l'utilisateur (plus près du
-    // micro que les haut-parleurs), et l'utilisateur parle par-dessus.
-    let mut render = silence(0.5);
-    render.extend(&echo2);
-    let delay = SAMPLE_RATE as usize * 4 / 100;
-    let mut mix = vec![0.0f32; delay];
-    mix.extend(render.iter().map(|x| x * 0.3));
-    // Début réel de la voix (la synthèse commence par un court silence).
-    let lead = user.iter().position(|x| x.abs() > 0.02).unwrap_or(0);
-    let user_start = SAMPLE_RATE as usize / 2 + 2 * SAMPLE_RATE as usize;
-    let total = mix.len().max(user_start + user.len()) + SAMPLE_RATE as usize / 2;
-    mix.resize(total, 0.0);
-    render.resize(total, 0.0);
-    for (i, x) in user.iter().enumerate() {
-        mix[user_start + i] += x;
-    }
-    // Annulation d'écho, comme dans la conversation en direct.
-    let mut aec = embryon_voice::aec::EchoCanceller::new();
-    let mut cleaned = Vec::with_capacity(mix.len());
-    for (r, c) in render.chunks(chunk).zip(mix.chunks(chunk)) {
-        aec.push_render(r);
-        cleaned.extend(aec.process_capture(c));
-    }
-    let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32;
-    let echo_zone = SAMPLE_RATE as usize..user_start;
-    let reduction = 10.0 * (energy(&cleaned[echo_zone.clone()]) / energy(&mix[echo_zone])).log10();
-    rep.check(
-        reduction < -10.0,
-        &format!("annulation d'écho : {reduction:.0} dB"),
-    );
-    if let Some(dir) = &a.wav {
-        embryon_voice::write_wav(&dir.join("interruption-micro.wav"), &mix, SAMPLE_RATE)?;
-        embryon_voice::write_wav(
-            &dir.join("interruption-sans-echo.wav"),
-            &cleaned,
-            SAMPLE_RATE,
+    let couper = |rep: &mut Report,
+                  listener: &mut Listener,
+                  nom: &str,
+                  echo: f32,
+                  voix: &[f32]|
+     -> Result<()> {
+        let c = Conversation::jouer(listener, &echo2, voix, echo);
+        if let Some(dir) = &a.wav {
+            let f = nom.replace([' ', ',', '«', '»', '\''], "-");
+            embryon_voice::write_wav(
+                &dir.join(format!("coupure-{f}.wav")),
+                &c.entendu,
+                SAMPLE_RATE,
+            )?;
+        }
+        rep.check(
+            !c.avant,
+            &format!("{nom} : son propre écho ne la coupe pas"),
+        );
+        match (c.silence_s, c.coupee_s) {
+            (Some(s), Some(t)) => {
+                rep.check(
+                    true,
+                    &format!("{nom} : silence en {s:.2} s, coupée en {t:.2} s"),
+                );
+                // Avec des haut-parleurs, l'annuleur mange souvent le premier mot.
+                let max = if echo > 0.0 { 2.0 } else { 1.0 };
+                rep.perf(
+                    s < max,
+                    &format!("{nom} : silence en moins de {max} s ({s:.2} s)"),
+                );
+            }
+            _ => rep.check(false, &format!("{nom} : l'utilisateur lui coupe la parole")),
+        }
+        Ok(())
+    };
+    let print = listener.take_voiceprint();
+    couper(
+        &mut rep,
+        &mut listener,
+        "casque, sans empreinte",
+        0.0,
+        &user,
+    )?;
+    // Des ordres d'un ou deux mots : trop courts pour être confirmés autrement que par
+    // leur transcription. (« Stop » seul : la voix de synthèse n'en fait qu'un claquement.)
+    for ordre in ["Arrête !", "Tais-toi !", "Stop Embryon !", "Attends !"] {
+        let (voix, _) = synth(a.utilisateur, ordre)?;
+        couper(
+            &mut rep,
+            &mut listener,
+            &format!("casque, sans empreinte, « {ordre} »"),
+            0.0,
+            &voix,
         )?;
     }
-    let mix = cleaned;
-    let mut barge_at = None;
-    let mut false_barge = false;
-    for (i, c) in mix.chunks(chunk).enumerate() {
-        let pos = (i + 1) * chunk;
-        for h in listener.feed(c, true) {
-            if let Heard::BargeIn { score } = h {
-                let voice_start = user_start + lead;
-                if pos <= voice_start {
-                    false_barge = true;
-                } else if barge_at.is_none() {
-                    barge_at = Some(((pos - voice_start) as f32 / SAMPLE_RATE as f32, score));
-                }
+    couper(
+        &mut rep,
+        &mut listener,
+        "haut-parleurs, sans empreinte",
+        0.3,
+        &user,
+    )?;
+    let seule = Conversation::jouer(&mut listener, &echo2, &[], 0.3);
+    rep.check(
+        seule.coupee_s.is_none() && !seule.avant,
+        "haut-parleurs, sans empreinte : personne ne parle, elle va au bout",
+    );
+    listener.set_voiceprint(print);
+    couper(
+        &mut rep,
+        &mut listener,
+        "casque, avec empreinte",
+        0.0,
+        &user,
+    )?;
+    couper(
+        &mut rep,
+        &mut listener,
+        "haut-parleurs, avec empreinte",
+        0.3,
+        &user,
+    )?;
+    let (tele, _) = synth(
+        a.autre,
+        "Et maintenant, la météo de demain avec un grand soleil sur tout le pays.",
+    )?;
+    let c = Conversation::jouer(&mut listener, &echo2, &tele, 0.0);
+    rep.check(
+        c.coupee_s.is_none(),
+        "avec empreinte : une autre voix ne la coupe pas",
+    );
+
+    // 6. Phrase dite en deux fois, avec une hésitation de plus d'une seconde.
+    let (p1, _) = synth(a.utilisateur, "Explique-moi comment fonctionne le")?;
+    let (p2, _) = synth(a.utilisateur, "moteur de ma voiture.")?;
+    let mut flux = p1;
+    flux.extend(silence(1.2));
+    flux.extend(p2);
+    flux.extend(silence(2.0));
+    let mut phrases = Vec::new();
+    for c in flux.chunks(chunk) {
+        for h in listener.feed(c, false) {
+            if let Heard::Speech { text, .. } = h {
+                phrases.push(text);
             }
         }
     }
-    listener.flush();
-    rep.check(!false_barge, "l'écho de sa propre voix ne l'interrompt pas");
-    match barge_at {
-        Some((s, sc)) => {
-            // Fonctionnel : l'interruption arrive pendant que l'utilisateur parle.
-            let spoken = (user.len() - lead) as f32 / SAMPLE_RATE as f32;
-            rep.check(
-                s < spoken,
-                &format!(
-                    "l'utilisateur lui coupe la parole (voix mêlées) en {s:.2} s (ressemblance {sc:.2}, phrase de {spoken:.1} s)"
-                ),
-            );
-            // Délai visé, variable d'une machine à l'autre : mesure de performance.
-            rep.perf(
-                s < 2.5,
-                &format!("interruption en moins de 2.5 s ({s:.2} s)"),
-            );
+    rep.check(
+        phrases.len() == 1 && normalize(&phrases[0]).contains("voiture"),
+        &format!("une hésitation ne coupe pas la phrase : {phrases:?}"),
+    );
+
+    // 7. Elle intervient avant la fin d'une longue phrase (casque) : s'il s'arrête, elle va
+    //    au bout et sa phrase n'est pas perdue ; s'il continue, elle lui laisse la parole.
+    //    Elle parle assez longtemps pour qu'il reprenne avant sa fin, même après une pause.
+    let (mot, _) = synth(
+        EMBRYON,
+        "Attends, ce port est quatre fois plus lent que le premier. Ta carte y perdrait une bonne \
+         partie de sa vitesse, et tu le verrais tout de suite dans les jeux.",
+    )?;
+    let debut =
+        "Je voudrais installer la nouvelle carte dans le second port de la machine, parce que le \
+                 premier est déjà pris par la carte son que j'utilise tous les jours";
+    let (longue, _) = synth(
+        a.utilisateur,
+        &format!(
+            "{debut}, et puis il faudrait aussi vérifier que le boîtier se referme bien, que les \
+             câbles passent derrière, et que le ventilateur du bas tourne encore."
+        ),
+    )?;
+    for (nom, cede) in [("il s'arrête", true), ("il continue", false)] {
+        let i = Intervention::jouer(&mut listener, &longue, &mot, cede);
+        rep.check(
+            i.lue_s.is_some(),
+            &format!(
+                "intervention, {nom} : phrase lue avant sa fin ({:?} s)",
+                i.lue_s
+            ),
+        );
+        rep.check(
+            {
+                let t = normalize(&i.phrases.join(" "));
+                t.contains("carte") && (cede || t.contains("encore"))
+            },
+            &format!(
+                "intervention, {nom} : rien de ce qu'il dit n'est perdu : {:?}",
+                i.phrases
+            ),
+        );
+        match i.coupee_s {
+            None => rep.check(cede, &format!("intervention, {nom} : elle va au bout")),
+            Some(t) => rep.check(
+                !cede && t >= 1.4,
+                &format!("intervention, {nom} : elle se tait après {t:.1} s"),
+            ),
         }
-        None => rep.check(false, "l'utilisateur lui coupe la parole (voix mêlées)"),
     }
 
     let summary = format!("\n{} vérification(s) en échec.\n", rep.failures);

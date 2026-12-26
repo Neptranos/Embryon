@@ -37,7 +37,9 @@ use embryon_evolution::registre::{aujourdhui, horodatage, Expert, Registre, Stat
 use embryon_evolution::rust::{Executeurs, RustWasi};
 use embryon_evolution::tri::{self, Avis};
 use embryon_evolution::{Exemple, Generateur, Message, Verification};
-use embryon_llm::{Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn};
+use embryon_llm::{
+    couches_en_ram, Engine, LlamaLoraAdapter, LoadOptions, Model, Role, SessionOptions, Turn,
+};
 use embryon_memory::{Memory, MemoryKind};
 
 use crate::scelles::{self, charger_lora};
@@ -197,6 +199,16 @@ pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
         .unwrap_or(Duration::from_secs(s.cfg.evolution.duree_max_min * 60));
     let debut = Instant::now();
     let mut tout = Rapport::default();
+    // Le cœur 26B ne sait pas (encore) s'entraîner sur la carte : il sert de professeur.
+    // Il résout ce qu'E4B a raté ; ses solutions vérifiées par les tests rejoignent les
+    // exemples communs, et E4B s'entraîne dessus juste après (distillation vérifiée).
+    let coeur = s.cfg.model_path(&s.cfg.core.file);
+    if coeur.is_file() && !bases.contains(&coeur) && s.cfg.evolution.base.as_os_str().is_empty() {
+        match professeur(s, &coeur, total.mul_f64(0.3)) {
+            Ok(l) => tout.lignes.extend(l),
+            Err(e) => tout.lignes.push(format!("Professeur (cœur) : {e:#}")),
+        }
+    }
     let n = bases.len();
     for (i, b) in bases.into_iter().enumerate() {
         if s.arret.load(Ordering::Relaxed) {
@@ -222,8 +234,107 @@ pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
     Ok(tout)
 }
 
+/// Le cœur résout les exercices ratés par E4B (`echecs-<langage>.txt`) ; seules ses
+/// solutions qui passent les tests deviennent des exemples. Renvoie les lignes du rapport.
+fn professeur(s: &Seance<'_>, coeur: &Path, duree: Duration) -> Result<Vec<String>> {
+    let debut = Instant::now();
+    let racine = dossier_experts(s.cfg);
+    let mut rapport = Rapport::default();
+    let verif = executeurs(s.cfg, &mut rapport)?;
+    let tous = code::charger_dossier(&s.cfg.evolution.exercices_dir)?;
+    let mut a_faire: Vec<(Langage, Vec<Exercice>, PathBuf)> = Vec::new();
+    for l in verif.langages() {
+        let rates: HashSet<String> =
+            std::fs::read_to_string(racine.join(format!("echecs-{}.txt", l.id())))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        let fichier = fichier_exemples(&racine, l);
+        let deja: HashSet<String> = lire_exemples(&fichier)?
+            .into_iter()
+            .map(|e| e.origine)
+            .collect();
+        let v: Vec<Exercice> = tous
+            .iter()
+            .filter(|e| {
+                e.partie == Partie::Entrainement
+                    && e.langage == l
+                    && rates.contains(&e.id)
+                    && !deja.contains(&e.id)
+            })
+            .cloned()
+            .collect();
+        if !v.is_empty() {
+            a_faire.push((l, v, fichier));
+        }
+    }
+    if a_faire.is_empty() {
+        return Ok(rapport.lignes);
+    }
+    (s.progres)(&format!(
+        "Chargement du professeur ({})…",
+        nom_fichier(coeur)
+    ));
+    let model = s
+        .engine
+        .load(coeur, &options_coeur(s.engine, s.cfg, coeur))?;
+    let mut gen = Gen {
+        model: &model,
+        expert: None,
+        n_ctx: 4096,
+    };
+    for (l, v, fichier) in a_faire {
+        let mut b_total = BilanSeance::default();
+        let mut n_ex = 0;
+        for paquet in v.chunks(5) {
+            if s.arret.load(Ordering::Relaxed) || debut.elapsed() > duree {
+                break;
+            }
+            let (ex, b) = s_exercer(
+                &mut gen,
+                &verif,
+                paquet,
+                &HashSet::new(),
+                &Pratique {
+                    controles: 0,
+                    ..Pratique::default()
+                },
+                &aujourdhui(),
+                |_, _, _| {},
+            )?;
+            ajouter_exemples(&fichier, &ex)?;
+            n_ex += ex.len();
+            b_total.tentes += b.tentes;
+            b_total.echecs += b.echecs;
+        }
+        rapport.noter(format!(
+            "Professeur (cœur) en {} : {} exercices ratés par E4B repris, {} résolus → {} exemples vérifiés pour E4B.",
+            l.nom(),
+            b_total.tentes,
+            b_total.tentes - b_total.echecs,
+            n_ex
+        ));
+    }
+    Ok(rapport.lignes)
+}
+
 fn dossier_experts(cfg: &Config) -> PathBuf {
     cfg.training.adapters_dir.clone()
+}
+
+/// Charger le cœur comme l'agent le fait : quelques couches d'experts en RAM si d'autres
+/// programmes occupent la carte.
+fn options_coeur(engine: &Engine, cfg: &Config, fichier: &Path) -> LoadOptions {
+    let poids = std::fs::metadata(fichier).map_or(0, |m| m.len());
+    LoadOptions {
+        n_gpu_layers: cfg.core.n_gpu_layers,
+        moe_on_cpu: cfg.core.moe_on_cpu,
+        moe_couches_ram: cfg
+            .core
+            .moe_couches_ram
+            .unwrap_or_else(|| couches_en_ram(engine.gpu_free_memory(), poids)),
+    }
 }
 
 fn nom_fichier(p: &Path) -> String {
@@ -650,13 +761,7 @@ pub fn comparer_coeurs(
     let charte = embryon_core::DEFAULT_CHARTER;
     let mesurer_un = |f: &Path| -> Result<Mesure> {
         progres(&format!("Chargement de {}…", nom_fichier(f)));
-        let model = engine.load(
-            f,
-            &LoadOptions {
-                n_gpu_layers: cfg.core.n_gpu_layers,
-                moe_on_cpu: cfg.core.moe_on_cpu,
-            },
-        )?;
+        let model = engine.load(f, &options_coeur(engine, cfg, f))?;
         let mut gen = Gen {
             model: &model,
             expert: None,
@@ -868,7 +973,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         .filter(|e| e.partie == Partie::Banc)
         .cloned()
         .collect();
-    // Même nombre d'exercices de banc pour chaque langage, toujours les mêmes.
+    // Même nombre d'exercices de banc pour chaque langage, tirés à neuf chaque nuit
+    // (les mêmes pour toutes les versions mesurées cette nuit). L'examen final (HumanEval,
+    // MBPP 11-510…) n'en fait jamais partie.
+    let graine_banc = aujourdhui()
+        .bytes()
+        .fold(0xBA_4Cu64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64));
     let mut banc_code = Vec::new();
     for l in Langage::tous() {
         let du: Vec<Exercice> = banc_tous
@@ -876,7 +986,11 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             .filter(|e| e.langage == l)
             .cloned()
             .collect();
-        banc_code.extend(code::echantillon(&du, s.banc_code.unwrap_or(ev.banc_code)));
+        banc_code.extend(code::tirage(
+            &du,
+            s.banc_code.unwrap_or(ev.banc_code),
+            graine_banc,
+        ));
     }
     let a_apprendre: Vec<Exercice> = exercices
         .iter()
@@ -902,6 +1016,7 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
             &LoadOptions {
                 n_gpu_layers: ev.n_gpu_layers,
                 moe_on_cpu: false,
+                ..Default::default()
             },
         )
     };
@@ -939,10 +1054,15 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
         let par_langage = s.exercices.unwrap_or(ev.exercices) / langages.len().max(1);
         for &l in &langages {
             let fichier_code = fichier_exemples(&racine, l);
-            let deja: HashSet<String> = lire_exemples(&fichier_code)?
+            // Exercices acquis (réussis à chaque essai) : plus rien à y apprendre.
+            let fichier_acquis = racine.join(format!("acquis-{}.txt", l.id()));
+            let mut deja: HashSet<String> = lire_exemples(&fichier_code)?
                 .into_iter()
                 .map(|e| e.origine)
                 .collect();
+            if let Ok(t) = std::fs::read_to_string(&fichier_acquis) {
+                deja.extend(t.lines().map(str::to_owned));
+            }
             let restants: Vec<Exercice> = a_apprendre
                 .iter()
                 .filter(|e| e.langage == l && !deja.contains(&e.id))
@@ -974,6 +1094,27 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     |_, _, _| {},
                 )?;
                 ajouter_exemples(&fichier_code, &ex)?;
+                if !b.acquis_ids.is_empty() {
+                    use std::io::Write as _;
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&fichier_acquis)?;
+                    for id in &b.acquis_ids {
+                        writeln!(f, "{id}")?;
+                    }
+                }
+                total.acquis += b.acquis;
+                if !b.echecs_ids.is_empty() {
+                    use std::io::Write as _;
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(racine.join(format!("echecs-{}.txt", l.id())))?;
+                    for id in &b.echecs_ids {
+                        writeln!(f, "{id}")?;
+                    }
+                }
                 nouveaux.extend(ex);
                 total.tentes += b.tentes;
                 total.premier_coup += b.premier_coup;
@@ -988,11 +1129,12 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                 ));
             }
             rapport.noter(format!(
-                "Exercices de code {} : {} tentés, {} réussis du premier coup, {} après plusieurs essais, \
-                 {} après correction de l'erreur, {} échecs → {} nouvelles solutions vérifiées.",
+                "Exercices de code {} : {} tentés, {} réussis du premier coup (dont {} acquis, sans exemple), \
+                 {} après plusieurs essais, {} après correction de l'erreur, {} échecs → {} nouveaux exemples vérifiés.",
                 l.nom(),
                 total.tentes,
                 total.premier_coup,
+                total.acquis,
                 total.apres_essais,
                 total.apres_correction,
                 total.echecs,
@@ -1528,13 +1670,9 @@ pub fn seance(s: &Seance<'_>) -> Result<Rapport> {
                     mesurer(&mut g, &juge, &python, s.progres, "second niveau")?
                 };
                 let m1 = {
-                    let model = s.engine.load(
-                        &coeur,
-                        &LoadOptions {
-                            n_gpu_layers: cfg.core.n_gpu_layers,
-                            moe_on_cpu: cfg.core.moe_on_cpu,
-                        },
-                    )?;
+                    let model = s
+                        .engine
+                        .load(&coeur, &options_coeur(s.engine, cfg, &coeur))?;
                     let mut model = model;
                     // Le cœur avec son propre expert du domaine, s'il en a un.
                     let reg1 = Registre::charger(&racine).unwrap_or_default();

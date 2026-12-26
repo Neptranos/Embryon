@@ -8,14 +8,20 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 pdf-extract.workspace = true
+# Pages des documents scannés.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 embryon-medias.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
 embryon-evolution.workspace = true
 embryon-sandbox.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

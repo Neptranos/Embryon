@@ -32,6 +32,8 @@ pub mod charte;
 pub mod code;
 pub mod compilation;
 pub mod comprehension;
+pub mod concours;
+pub mod decontamination;
 pub mod entrainement;
 pub mod exemple;
 pub mod experience;
