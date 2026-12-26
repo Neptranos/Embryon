@@ -14,11 +14,10 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` (PR réunie) | état d'esprit et initiatives (PR 13), cœur au choix Gemma 4 ou Qwen4 et moteur llama.cpp récent (PR 11), avatar libre (`52s7mx`), plusieurs écrans, fenêtres privées noircies | tests automatiques en cours ; à accepter par Jérémie ; rien d'essayé sur la carte |
-| `navigateur-ecran-…` (sur `lytwp4`) | retours de l'essai du 26/12 : navigateur qui bloquait (onglet caché, pages anti-robot), écran en direct, accord pour l'écran donné une fois | navigateur essayé sur le PC (5/5) ; écran en direct compilé, pas encore essayé sur le PC |
-| `9skflb` | agir dans les applications du PC, même cachées (`embryon-bureau`) | essai sur un vrai Windows en CI ; rien d'essayé sur le PC (Tidal, Claude) |
+| `lytwp4` (PR 15) | version réunie : état d'esprit, cœur au choix, avatar, plusieurs écrans | acceptée, fusionnée dès que ses contrôles sont verts |
+| `lytwp4`, ensuite | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet (PR 16) | essayé sur de petits modèles ; rien d'essayé sur la carte |
 | `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir |
-| `t7z5f8` (PR 10) | naissance | vient après la PR réunie, par-dessus |
+| `t7z5f8` (PR 10) | naissance | vient après, par-dessus |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
