@@ -15,6 +15,7 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
 | `lytwp4` (PR réunie) | état d'esprit et initiatives (PR 13), cœur au choix Gemma 4 ou Qwen4 et moteur llama.cpp récent (PR 11), avatar libre (`52s7mx`), plusieurs écrans, fenêtres privées noircies | tests automatiques en cours ; à accepter par Jérémie ; rien d'essayé sur la carte |
+| `9skflb` | agir dans les applications du PC, même cachées (`embryon-bureau`) | essai sur un vrai Windows en CI ; rien d'essayé sur le PC (Tidal, Claude) |
 | `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir |
 | `t7z5f8` (PR 10) | naissance | vient après la PR réunie, par-dessus |
 

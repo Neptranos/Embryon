@@ -12,6 +12,7 @@
 mod affichage;
 mod appareils;
 mod avatar;
+mod bureau;
 mod creation;
 mod hello;
 mod humeur;
@@ -99,10 +100,13 @@ fn agent_send(
 /// refusée, pour que l'outil qui l'attend rende la main.
 #[tauri::command]
 fn agent_stop(
+    app: tauri::AppHandle,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     approbations: tauri::State<'_, Arc<Approbations>>,
 ) {
+    // En premier : elle a peut-être la souris.
+    bureau::arreter(&app);
     agent.send(Request::Stop);
     voix.se_taire();
     creation::annuler(None);
@@ -568,7 +572,10 @@ fn main() {
             }
             let pieces: creation::PiecesPartagees = Default::default();
             let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
+            let main = bureau::Main::default();
+            app.manage(main.arret());
             let tools = Outils {
+                main,
                 capteurs: capteurs.clone(),
                 approbations: approbations.clone(),
                 nav: nav.clone(),

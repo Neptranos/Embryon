@@ -124,6 +124,21 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
 - **Jamais relue** : d'une question à l'autre, seul le nouveau message est lu (test `la_conversation_n_est_jamais_relue`),
   sauf quand le contexte est plein (résumé). Avec Qwen4, tout relire coûte ~17 s à 9 200 tokens.
 
+## Agir dans les applications du PC (26/12, branche `claude/project-thread-9skflb`)
+
+Demande de Jérémie après l'essai : une main et une souris dans tout Windows, applications en arrière-plan comprises,
+sans connecteur par application. Remplace la règle « l'avatar ne lance jamais de programme » pour ce qu'il demande.
+
+- `embryon-bureau` : liste des fenêtres (`fenetres.rs`), lecture et actions par UI Automation (`win/uia.rs`), lecteurs par
+  les commandes multimédias de Windows (`win/medias.rs`), menu Démarrer (`win/lancer.rs`), souris et clavier (`win/saisie.rs`).
+  `bureau.rs` enchaîne trouver, juger, demander, agir, vérifier ; il se teste sans Windows (faux `Mains`).
+- Trois outils, toujours chargés pour éviter un aller-retour : `applications`, `lire_application`, `agir_application`.
+- Barrières (`garde.rs`) : l'absence de souris protégeait jusque-là les cartes d'accord et `embryon.toml`. Refus sans
+  accord possible pour ses fenêtres et celles de ses enfants, ses dossiers, les terminaux, la coquille de Windows, les outils
+  d'administration, les mots de passe. La cible est relue après la réponse de Jérémie, avant d'agir.
+- Un texte lu dans une application (ou une page web) rend toute action dans une AUTRE application soumise à accord.
+- Interrupteur « Applications », allumé au départ. Coupé, tout est refusé, sans carte.
+
 ## Phase 1 — Fondations
 
 | Élément | État |

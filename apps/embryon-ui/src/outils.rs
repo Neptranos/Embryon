@@ -304,7 +304,7 @@ impl NavHolder {
 }
 
 /// Les nombres d'un cadre écrit par le modèle (« 10, 20, 300, 400 », crochets ou non).
-fn nombres(s: &str) -> Vec<f64> {
+pub(crate) fn nombres(s: &str) -> Vec<f64> {
     s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .filter_map(|x| x.parse().ok())
         .collect()
@@ -388,6 +388,8 @@ pub struct Outils {
     pub vue_zone: Option<[i32; 4]>,
     /// Éléments posés dans la discussion.
     pub affichage: crate::affichage::Affichage,
+    /// Sa main dans les applications du PC.
+    pub main: crate::bureau::Main,
     /// Provenance de ce que cette réponse a lu.
     pub provenance: Provenance,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
@@ -400,6 +402,8 @@ pub struct Outils {
 #[derive(Debug, Default)]
 pub struct Provenance {
     externe: bool,
+    /// Texte lu dans une application du PC (messagerie, navigateur externe…).
+    application: bool,
     prive: bool,
     /// Liens de la dernière page lue : les suivre n'envoie rien de nouveau.
     liens: Vec<String>,
@@ -430,9 +434,16 @@ const SENSIBLES: &[&str] = &[
     "cle_ranger",
     "appareil_http",
     "appareil_serie",
+    "lire_application",
 ];
 
 impl Provenance {
+    /// Une page web a-t-elle été lue ?
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn page_lue(&self) -> bool {
+        self.externe
+    }
+
     /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
     fn risque(
         &self,
@@ -444,7 +455,7 @@ impl Provenance {
                 "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
             );
         }
-        if self.externe && self.prive {
+        if (self.externe || self.application) && self.prive {
             let texte = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
             let parti = match nom {
                 "ouvrir_page" => {
@@ -464,7 +475,7 @@ impl Provenance {
                 _ => None,
             }?;
             return Some(format!(
-                "Embryon a lu du contenu privé et une page web dans la même réponse. Elle veut \
+                "Embryon a lu du contenu privé et un texte venu d'ailleurs dans la même réponse. Elle veut \
                  envoyer : {parti}"
             ));
         }
@@ -473,6 +484,7 @@ impl Provenance {
 
     fn noter(&mut self, nom: &str) {
         self.externe |= LISENT_LE_WEB.contains(&nom);
+        self.application |= crate::bureau::OUTILS.contains(&nom);
         self.prive |= SENSIBLES.contains(&nom);
     }
 }
@@ -586,6 +598,9 @@ impl Outils {
     fn run(&mut self, call: &ToolCall) -> Result<ToolOutput> {
         if let Some(r) = self.appareil(call) {
             return r;
+        }
+        if crate::bureau::OUTILS.contains(&call.name.as_str()) {
+            return self.bureau(call);
         }
         if call.name == "comprendre_media" {
             return self.comprendre_media(call);
@@ -1510,6 +1525,7 @@ impl ToolBox for Outils {
             ),
         ];
         v.extend(crate::appareils::specs());
+        v.extend(crate::bureau::specs());
         v.push(crate::medias::spec());
         v
     }
@@ -1551,7 +1567,7 @@ impl ToolBox for Outils {
                la faire revenir, la cacher ou la réafficher (deplacer_avatar), montrer une chose \
                à l'écran en l'éclairant (après avoir regardé l'écran), et changer ta lumière. \
                Quand il te demande quelque chose sur ta lumière, fais-le au lieu de dire que tu \
-               ne peux pas. Elle ne lance aucun programme et ne clique jamais. Ne cite jamais \
+               ne peux pas. Ne cite jamais \
                le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
                humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
                émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
@@ -1563,6 +1579,7 @@ impl ToolBox for Outils {
                Ta façon d'interagir visuellement t'appartient aussi : compose tes propres gestes \
                (faire_un_geste), invente-en, garde ceux qui marchent avec lui et change-les selon \
                ses réactions ; avec mesure, pas à chaque message."
+            + crate::bureau::CONSIGNES
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {
@@ -1584,10 +1601,11 @@ impl ToolBox for Outils {
     fn debut_reponse(&mut self) {
         self.provenance = Provenance::default();
         self.vue = None;
+        self.main.debut();
     }
 
     fn contenu_externe(&self) -> bool {
-        self.provenance.externe
+        self.provenance.externe || self.provenance.application
     }
 
     fn call(&mut self, call: &ToolCall) -> ToolOutput {
@@ -1598,6 +1616,7 @@ impl ToolBox for Outils {
                 "ecouter_sons" => "écouter autour d'elle",
                 "ouvrir_page" | "chercher_web" => "envoyer cette demande sur Internet",
                 "cle_lister" | "cle_lire" | "cle_ranger" => "utiliser ta clé USB",
+                "lire_application" => "lire une de tes applications",
                 "appareil_http" | "appareil_serie" => "parler à un de tes appareils",
                 _ => "utiliser un fichier que tu as joint",
             };
@@ -1642,6 +1661,17 @@ mod tests {
         let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
         assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
         assert!(p.risque("lire_page", &rien).is_none());
+
+        // Un message piégé lu dans une application : pas d'envoi chargé de données non plus.
+        let mut p = Provenance::default();
+        p.noter("lire_application");
+        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
+        assert!(p
+            .risque("ouvrir_page", &aller("https://a.fr/page"))
+            .is_none());
+        assert!(p.risque("regarder_ecran", &rien).is_none());
+        p.noter("ouvrir_page");
+        assert!(p.risque("lire_application", &rien).is_some());
     }
 
     #[test]

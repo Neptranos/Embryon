@@ -393,6 +393,7 @@ impl Voix {
                 return;
             }
             VoiceEvent::Interrupted => {
+                crate::bureau::arreter(&self.app);
                 let mut e = self.etat.lock().unwrap();
                 e.a_dire.clear();
                 e.dire = false;

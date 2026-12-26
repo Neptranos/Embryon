@@ -29,6 +29,11 @@
 - Le moteur est copié dans `vendor/` : lire `vendor/llama-cpp-sys-2/README.md` avant d'en changer la version.
 - Le kit Vulkan fournit aussi Shaderc ; llama.cpp demande glslang 16.6.0 au moins, juste ce qu'a le kit 1.4.363.1.
 
+- Agir dans Windows (`embryon-bureau`) : accessibilité (UI Automation) d'abord, souris et clavier en dernier recours.
+  Une nouvelle action passe par `garde.rs`, avec un test du refus. Les applications lancées le sont par `explorer.exe` :
+  un enfant d'Embryon compterait parmi ses propres fenêtres. Une action partie n'est jamais refaite à la souris (elle
+  cliquerait deux fois). Chromium ne construit son contenu accessible qu'à la première lecture : attendre.
+
 ## Points de vigilance CI
 
 - Dépôt **public** depuis le 2026-12-15 (minutes Actions illimitées). Le runner GPU est verrouillé
