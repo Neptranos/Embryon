@@ -4,11 +4,12 @@
 
 pub mod approbation;
 pub mod config;
+pub mod reglages;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{
     AvatarConfig, BrowserConfig, Config, EspritConfig, EvolutionConfig, MemoryConfig, ModelSpec,
-    PerceptionConfig, VoiceConfig,
+    PerceptionConfig,
 };
 
 /// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).

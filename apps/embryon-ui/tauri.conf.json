@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data: blob: http://embryon-cadre.localhost embryon-cadre:; media-src 'self' blob: http://embryon-cadre.localhost embryon-cadre:; style-src 'self' 'unsafe-inline'; frame-src http://embryon-cadre.localhost embryon-cadre:"
     }
   },
   "bundle": {

@@ -95,22 +95,6 @@ pub fn lire(dossier: &Path) -> Result<Vec<(String, String)>> {
     Ok(v)
 }
 
-/// Fichiers à plat (le bac à sable n'accepte pas de sous-dossiers pour l'instant).
-pub fn a_plat(fichiers: &[(String, String)]) -> Result<Vec<(&str, &str)>> {
-    fichiers
-        .iter()
-        .map(|(n, c)| {
-            if n.contains('/') {
-                bail!(
-                    "{n} : pour être vérifié dans le bac à sable, le projet doit avoir ses \
-                     fichiers de code à plat (sans sous-dossier)"
-                );
-            }
-            Ok((n.as_str(), c.as_str()))
-        })
-        .collect()
-}
-
 /// Lit les fichiers donnés par le modèle : chaque fichier commence par une ligne
 /// `=== chemin/du/fichier ===`, suivie de son contenu.
 pub fn lire_fichiers(texte: &str) -> Vec<(String, String)> {
@@ -159,8 +143,6 @@ mod tests {
         let v = lire(&d).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].0, "doc/LISEZMOI.md");
-        assert!(a_plat(&v).is_err());
-        assert!(a_plat(&v[1..]).is_ok());
         for mauvais in ["../x", "/etc/x", "C:/x", "a//b", "./x", ""] {
             assert!(
                 ecrire(&r, "p", &[(mauvais.into(), "x".into())]).is_err(),

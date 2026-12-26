@@ -85,6 +85,7 @@ impl ToolBox for OutilsEssai {
         vec![Box::new(move || {
             println!("  [carte graphique libérée : « dessin » factice]");
             faite.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
         })]
     }
 }

@@ -13,7 +13,7 @@ use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
 use embryon_voice::{VoiceConfig, VoiceEvent, VoicePrint, VoiceSession};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::vision::VisionDirecte;
 
@@ -22,6 +22,11 @@ pub const CLE_EMPREINTE: &str = "empreinte_vocale";
 
 /// Numéros des messages dits : au-dessus de ceux que la page donne aux messages tapés.
 const PREMIER_NUMERO: u64 = 1 << 40;
+
+/// Consigne jointe à un message dit : la réponse sera lue, pas regardée.
+const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse sera lue par ta voix : \
+    réponds comme à l'oral, en une à quatre phrases courtes, sans titre, liste, tableau ni \
+    adresse. S'il faut du code ou un long détail, dis l'essentiel et propose de l'écrire à l'écran.";
 
 /// Événement « voix » envoyé à la page.
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +49,26 @@ pub enum EvVoix {
     },
     Interrompue,
     VoixInconnue,
+    /// Elle parle (`true`) ou s'est tue (`false`) : Stop reste actif tant qu'elle parle.
+    Parle {
+        oui: bool,
+    },
+    /// On lui a parlé pendant sa veille, sans la phrase de réveil.
+    Endormie,
+    /// Le micro ne donne aucun son, ou de nouveau quelque chose.
+    MicroMuet {
+        oui: bool,
+    },
+    /// Empreinte vocale : phrase à lire.
+    Empreinte {
+        numero: usize,
+        total: usize,
+        phrase: &'static str,
+        refaire: bool,
+    },
+    EmpreinteFaite {
+        coherence: f32,
+    },
     /// Micro coupé (session arrêtée).
     Arretee,
     Erreur {
@@ -66,6 +91,8 @@ struct Etat {
     /// La réponse en cours est à dire.
     dire: bool,
     commencee: bool,
+    /// Se mettre en veille une fois sa phrase finie.
+    veille_apres: bool,
 }
 
 pub struct Voix {
@@ -109,12 +136,32 @@ impl Voix {
         let _ = self.app.emit("voix", e);
     }
 
+    fn session(&self) -> Option<Arc<VoiceSession>> {
+        self.etat.lock().unwrap().session.clone()
+    }
+
+    /// Met l'écoute en veille, après la phrase en cours. `false` : le micro est coupé.
+    pub fn mettre_en_veille(&self) -> bool {
+        let mut e = self.etat.lock().unwrap();
+        let Some(s) = e.session.clone() else {
+            return false;
+        };
+        if e.dire {
+            e.veille_apres = true;
+        } else {
+            drop(e);
+            s.sleep();
+        }
+        true
+    }
+
     /// Coupe la parole et abandonne les réponses à dire.
     pub fn se_taire(&self) {
         let mut e = self.etat.lock().unwrap();
         e.a_dire.clear();
         e.dire = false;
         e.commencee = false;
+        e.veille_apres = false;
         let s = e.session.clone();
         drop(e);
         if let Some(s) = s {
@@ -147,6 +194,17 @@ impl Voix {
                 self.etat.lock().unwrap().empreinte = Some(print);
                 self.actualiser();
                 return false;
+            }
+            Event::Intervention { texte, voix: true } => {
+                let e = self.etat.lock().unwrap();
+                // Sa demande est déjà partie : la vraie réponse arrive.
+                if e.dire || !e.a_dire.is_empty() {
+                    return true;
+                }
+                if let Some(s) = e.session.clone() {
+                    drop(e);
+                    s.interject(texte);
+                }
             }
             Event::Debut { id } => {
                 let mut e = self.etat.lock().unwrap();
@@ -182,6 +240,10 @@ impl Voix {
                             if matches!(ev, Event::Echec { .. }) {
                                 s.say("Désolée, je n'ai pas réussi à répondre.");
                             }
+                        }
+                        // Rien à dire : pas de fin de phrase à attendre.
+                        if !e.commencee && std::mem::take(&mut e.veille_apres) {
+                            s.sleep();
                         }
                         s.end_answer();
                     }
@@ -280,7 +342,29 @@ impl Voix {
                 self.humeur.ton_entendu(p);
                 return;
             }
+            VoiceEvent::Unfinished(texte) => {
+                let ferme = self
+                    .app
+                    .try_state::<Arc<crate::verrou::Verrou>>()
+                    .is_some_and(|v| v.est_ferme());
+                if !ferme && embryon_runtime::contexte::assez_dit(&texte) {
+                    if let Some(a) = self.agent() {
+                        a.send(Request::Brouillon { texte, voix: true });
+                    }
+                }
+                return;
+            }
             VoiceEvent::Request(texte) => {
+                // Verrouillée, elle n'écoute que la voix de Jérémie, si elle la connaît.
+                if let Some(v) = self.app.try_state::<Arc<crate::verrou::Verrou>>() {
+                    let connue = matches!(self.etat.lock().unwrap().empreinte, Some(Some(_)));
+                    if v.est_ferme() && !connue {
+                        return;
+                    }
+                    if connue {
+                        v.activite();
+                    }
+                }
                 let Some(agent) = self.agent() else { return };
                 let id = {
                     let mut e = self.etat.lock().unwrap();
@@ -300,7 +384,11 @@ impl Voix {
                     text: texte,
                     image,
                     id,
-                    contexte: crate::humeur::reunir([note_vision, crate::humeur::note(&indices)]),
+                    contexte: crate::humeur::reunir([
+                        Some(NOTE_ORALE.into()),
+                        note_vision,
+                        crate::humeur::note(&indices),
+                    ]),
                 });
                 return;
             }
@@ -309,6 +397,7 @@ impl Voix {
                 e.a_dire.clear();
                 e.dire = false;
                 e.commencee = false;
+                e.veille_apres = false;
                 drop(e);
                 // Inutile de finir d'écrire une réponse qu'il a coupée.
                 if let Some(a) = self.agent() {
@@ -318,7 +407,40 @@ impl Voix {
             }
             VoiceEvent::StrangerIgnored { .. } => EvVoix::VoixInconnue,
             VoiceEvent::Error(message) => EvVoix::Erreur { message },
-            VoiceEvent::Overheard(_) | VoiceEvent::SpokenDone => return,
+            VoiceEvent::Overheard(_) => EvVoix::Endormie,
+            VoiceEvent::Speaking => EvVoix::Parle { oui: true },
+            VoiceEvent::SpokenDone => {
+                let mut e = self.etat.lock().unwrap();
+                if std::mem::take(&mut e.veille_apres) {
+                    if let Some(s) = e.session.clone() {
+                        s.sleep();
+                    }
+                }
+                EvVoix::Parle { oui: false }
+            }
+            VoiceEvent::Silent(oui) => EvVoix::MicroMuet { oui },
+            VoiceEvent::Enrolling {
+                index,
+                total,
+                phrase,
+                retry,
+            } => EvVoix::Empreinte {
+                numero: index + 1,
+                total,
+                phrase,
+                refaire: retry,
+            },
+            VoiceEvent::Enrolled(p) => {
+                if let Some(a) = self.agent() {
+                    a.send(Request::SetMeta {
+                        key: CLE_EMPREINTE.into(),
+                        value: p.to_json(),
+                    });
+                }
+                let coherence = p.self_score;
+                self.etat.lock().unwrap().empreinte = Some(Some(p));
+                EvVoix::EmpreinteFaite { coherence }
+            }
         };
         self.emettre(pour_page);
     }
@@ -335,4 +457,32 @@ impl Voix {
         drop(s);
         drop(u);
     }
+}
+
+/// Réveille Embryon d'un clic, sans la phrase.
+#[tauri::command]
+pub fn voix_reveiller(voix: tauri::State<'_, Arc<Voix>>) {
+    if let Some(s) = voix.session() {
+        s.wake();
+    }
+}
+
+/// Enregistre l'empreinte vocale (cinq phrases à lire), ou abandonne.
+#[tauri::command]
+pub fn voix_empreinte(
+    voix: tauri::State<'_, Arc<Voix>>,
+    agent: tauri::State<'_, AgentHandle>,
+    annuler: bool,
+) -> Result<(), String> {
+    let s = voix
+        .session()
+        .ok_or("Allume d'abord le micro, avec son bouton en haut de la fenêtre.")?;
+    if annuler {
+        s.cancel_enroll();
+    } else {
+        agent.send(Request::Stop);
+        voix.se_taire();
+        s.enroll();
+    }
+    Ok(())
 }

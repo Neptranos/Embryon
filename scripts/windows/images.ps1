@@ -35,6 +35,7 @@ if ($Force -or -not (Test-Path $Cli)) {
     try {
         $zip = Join-Path $tmp $asset.name
         Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+        Assert-Empreinte $zip $asset.digest
         Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
         $exe = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Include 'sd-cli.exe', 'sd.exe' | Select-Object -First 1
         if (-not $exe) { throw "sd-cli.exe introuvable dans $($asset.name)." }
@@ -50,12 +51,16 @@ if ($SansModeles) { return }
 function Get-FichierHf([string[]] $Depots, [string[]] $Motifs, [string] $Nom, [string] $Dossier = $Modeles) {
     $dest = Join-Path $Dossier $Nom
     if (-not $Force -and -not $VerifierSeulement -and (Test-Path $dest)) { Write-Ok "$Nom déjà présent"; return }
-    $fichier = $null; $Depot = $null
+    $fichier = $null; $Depot = $null; $empreinte = $null
     foreach ($d in $Depots) {
-        try { $info = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$d" -Headers @{ 'User-Agent' = 'embryon-installer' } } catch { continue }
+        try { $info = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$d`?blobs=true" -Headers @{ 'User-Agent' = 'embryon-installer' } } catch { continue }
         foreach ($m in $Motifs) {
             $fichier = $info.siblings.rfilename | Where-Object { $_ -like $m } | Select-Object -First 1
-            if ($fichier) { $Depot = $d; break }
+            if ($fichier) {
+                $Depot = $d
+                $empreinte = ($info.siblings | Where-Object { $_.rfilename -eq $fichier } | Select-Object -First 1).lfs.sha256
+                break
+            }
         }
         if ($fichier) { break }
     }
@@ -65,6 +70,7 @@ function Get-FichierHf([string[]] $Depots, [string[]] $Motifs, [string] $Nom, [s
     $part = "$dest.part"
     curl.exe -L --fail --retry 4 --retry-delay 3 -sS -o $part "https://huggingface.co/$Depot/resolve/main/$fichier"
     if ($LASTEXITCODE -ne 0) { throw "Téléchargement de $fichier impossible." }
+    Assert-Empreinte $part $empreinte
     Move-Item -Force $part $dest
     Write-Ok "$Nom ($fichier)"
 }
@@ -96,6 +102,10 @@ if ($ModePortable) {
         Write-Etape 'Téléchargement de FFmpeg (portable)…'
         $z = Join-Path $env:TEMP 'ffmpeg.zip'
         Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $z
+        # gyan.dev publie l'empreinte à côté de l'archive.
+        $attendue = (Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256').Content
+        if ($attendue -is [byte[]]) { $attendue = [Text.Encoding]::ASCII.GetString($attendue) }
+        Assert-Empreinte $z ($attendue.Trim() -split '\s+')[0]
         $x = Join-Path $env:TEMP 'ffmpeg-x'
         Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
         Expand-Archive -Path $z -DestinationPath $x -Force

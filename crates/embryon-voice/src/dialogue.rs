@@ -1,7 +1,7 @@
 //! Logique de conversation, indépendante de l'audio (testable) : veille,
 //! réveil, demandes, mise en veille, voix étrangères.
 
-use crate::text::{find_phrase, is_sleep_request};
+use crate::text::{find_phrase, is_sleep_request, is_stop_request};
 
 /// À qui appartient la voix entendue.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +25,8 @@ pub enum Outcome {
     Wake { request: Option<String> },
     /// Demande de l'utilisateur (éveillée).
     Request(String),
+    /// « Stop », « attends »… : se taire, sans rien demander d'autre.
+    Stop,
     /// Retour en veille demandé.
     Sleep,
 }
@@ -66,12 +68,13 @@ impl Dialogue {
     }
 
     /// Un extrait de parole complet a été transcrit.
-    /// `turn_active` : Embryon réfléchit ou parle encore.
+    /// `pendant_lecture` : entendu pendant qu'elle parlait, sans que ce soit quelqu'un
+    /// à coup sûr (voir [`crate::coupure`]).
     pub fn on_speech(
         &mut self,
         text: &str,
         speaker: Speaker,
-        turn_active: bool,
+        pendant_lecture: bool,
         now: f64,
     ) -> Outcome {
         if speaker == Speaker::Stranger {
@@ -95,10 +98,13 @@ impl Dialogue {
         }
         // Éveillée. Sans empreinte, pendant qu'elle parle, ce qu'on entend
         // peut être sa propre voix dans le haut-parleur : on l'ignore.
-        if turn_active && speaker == Speaker::Unknown {
+        if pendant_lecture && speaker == Speaker::Unknown {
             return Outcome::Ignore;
         }
         self.last_activity = now;
+        if is_stop_request(text) {
+            return Outcome::Stop;
+        }
         if is_sleep_request(text) {
             self.awake = false;
             return Outcome::Sleep;
@@ -112,6 +118,10 @@ impl Dialogue {
 
     /// À appeler régulièrement : vrai si elle doit se rendormir (inactivité).
     pub fn tick(&mut self, turn_active: bool, now: f64) -> bool {
+        // Le temps où elle réfléchit ou parle ne compte pas.
+        if turn_active {
+            self.last_activity = now;
+        }
         if self.awake && !turn_active && now - self.last_activity > self.idle_timeout_s {
             self.awake = false;
             return true;
@@ -191,12 +201,27 @@ mod tests {
     }
 
     #[test]
+    fn se_taire_n_est_pas_une_demande() {
+        let mut d = d();
+        d.set_awake(true, 0.0);
+        assert_eq!(
+            d.on_speech("Stop !", Speaker::Unknown, false, 1.0),
+            Outcome::Stop
+        );
+        assert!(d.is_awake());
+    }
+
+    #[test]
     fn rendormie_apres_inactivite() {
         let mut d = d();
         d.set_awake(true, 0.0);
         assert!(!d.tick(false, 30.0));
         assert!(!d.tick(true, 100.0), "pas pendant qu'elle parle");
-        assert!(d.tick(false, 100.0));
+        assert!(
+            !d.tick(false, 150.0),
+            "le délai repart de la fin de sa réponse"
+        );
+        assert!(d.tick(false, 161.0));
         assert!(!d.is_awake());
     }
 }

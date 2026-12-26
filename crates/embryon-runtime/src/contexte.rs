@@ -29,10 +29,14 @@ pub struct Groupe {
 pub const GROUPES: &[Groupe] = &[
     Groupe {
         nom: "navigation",
-        quoi: "cliquer, écrire et défiler dans une page web",
+        quoi: "cliquer, écrire, choisir, joindre un fichier et défiler dans une page web",
         outils: &[
             "cliquer",
             "ecrire",
+            "choisir_option",
+            "survoler",
+            "touche",
+            "joindre_fichier",
             "page_precedente",
             "defiler",
             "voir_page",
@@ -217,6 +221,107 @@ pub fn groupe(nom: &str) -> Option<&'static Groupe> {
     GROUPES.iter().find(|g| g.nom == n)
 }
 
+/// Élément posé dans une discussion (outil `afficher`), pour le revoir à sa réouverture.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Pose {
+    /// Nombre de messages de la discussion quand il a été posé.
+    pub apres: usize,
+    pub element: serde_json::Value,
+}
+
+/// Ce qu'il faut garder d'un appel à `afficher`.
+pub fn pose(
+    args: &serde_json::Map<String, serde_json::Value>,
+    reponse: &serde_json::Value,
+) -> serde_json::Value {
+    let mut e = args.clone();
+    if let Some(id) = reponse.get("element") {
+        e.insert("id".into(), id.clone());
+    }
+    if let Some(f) = reponse.get("fichier") {
+        e.insert("chemin".into(), f.clone());
+    }
+    e.into()
+}
+
+fn cle_poses(conversation: i64) -> String {
+    format!("affichage:{conversation}")
+}
+
+pub fn lire_poses(m: &embryon_memory::Memory, conversation: i64) -> Vec<Pose> {
+    m.meta(&cle_poses(conversation))
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+/// Range les éléments posés pendant une réponse ; le même id remplace ce qui a changé.
+pub fn ranger_poses(
+    m: &embryon_memory::Memory,
+    conversation: i64,
+    nouvelles: Vec<serde_json::Value>,
+) -> anyhow::Result<()> {
+    if nouvelles.is_empty() {
+        return Ok(());
+    }
+    let mut toutes = lire_poses(m, conversation);
+    let apres = m.messages(conversation)?.len() + 1;
+    for n in nouvelles {
+        let ancienne = toutes
+            .iter_mut()
+            .find(|p| p.element.get("id") == n.get("id"))
+            .and_then(|p| p.element.as_object_mut());
+        match (ancienne, n) {
+            (Some(a), serde_json::Value::Object(n)) => a.extend(n),
+            (_, n) => toutes.push(Pose { apres, element: n }),
+        }
+    }
+    m.set_meta(&cle_poses(conversation), &serde_json::to_string(&toutes)?)?;
+    Ok(())
+}
+
+/// La réponse se termine-t-elle sur une action promise pour plus tard ? Embryon ne fait
+/// rien entre deux messages : une telle promesse ne serait jamais tenue.
+pub fn promesse(reponse: &str) -> bool {
+    let fin: String = {
+        let c: Vec<char> = reponse.trim().chars().collect();
+        c[c.len().saturating_sub(300)..].iter().collect()
+    };
+    // Une question ou une condition à la fin : elle attend Jérémie, à raison.
+    if fin.ends_with('?') || fin.contains("```") {
+        return false;
+    }
+    let s = simplifier(&fin);
+    const PROMESSES: &[&str] = &[
+        "je te dirai quand",
+        "je te dis quand",
+        "je te previens quand",
+        "je te previendrai",
+        "je reviens vers toi",
+        "je te l'envoie des que",
+        "je te le donne des que",
+        "je te tiens au courant",
+        "je m'en occupe",
+        "je m'y mets",
+        "je prepare",
+        "je lance",
+        "je commence tout de suite",
+        "laisse-moi un instant",
+        "laisse-moi quelques",
+        "je vais creer",
+        "je vais ecrire",
+        "je vais generer",
+        "je vais preparer",
+        "je vais chercher",
+        "je vais verifier",
+        "je vais lancer",
+        "je vais m'en occuper",
+    ];
+    const ATTENDENT: &[&str] = &["si tu", "quand tu", "des que tu", "dis-moi", "veux-tu"];
+    PROMESSES.iter().any(|p| s.contains(p)) && !ATTENDENT.iter().any(|p| s.contains(p))
+}
+
 /// Groupe auquel appartient un outil.
 pub fn groupe_de(outil: &str) -> Option<&'static Groupe> {
     GROUPES.iter().find(|g| g.outils.contains(&outil))
@@ -263,6 +368,35 @@ pub fn groupes_de_depart(n_ctx: usize) -> BTreeSet<&'static str> {
     } else {
         BTreeSet::new()
     }
+}
+
+/// Jérémie en a-t-il dit assez pour qu'Embryon puisse intervenir ? Une quinzaine de mots, ou
+/// trois phrases.
+pub fn assez_dit(debut: &str) -> bool {
+    let mots = debut
+        .split_whitespace()
+        .filter(|m| m.contains(char::is_alphanumeric))
+        .count();
+    let phrases = debut
+        .split_inclusive(['.', '!', '?', '…'])
+        .filter(|p| p.ends_with(['.', '!', '?', '…']) && p.split_whitespace().count() >= 2)
+        .count();
+    mots >= 15 || phrases >= 3
+}
+
+/// Ce qu'Embryon veut dire tout de suite, d'après son avis (`RIEN` : le laisser finir).
+pub fn intervention(avis: &str) -> Option<String> {
+    let phrase = avis
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .trim_matches(['"', '«', '»', ' ', '\u{a0}', '*']);
+    let rien = phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|m| m == "RIEN" || m == "Rien");
+    // Trop long pour une interruption : c'est une réponse, elle attendra la fin.
+    (!rien && phrase.chars().count() <= 260 && phrase.split_whitespace().count() >= 2)
+        .then(|| phrase.to_owned())
 }
 
 /// Le message mérite-t-il qu'Embryon réfléchisse avant de répondre ? Les échanges
@@ -457,6 +591,43 @@ mod tests {
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn quand_intervenir() {
+        assert!(!assez_dit("Bonjour. Ça va ?"));
+        assert!(assez_dit("J'ai fini. Il pleut fort. Je rentre à pied."));
+        assert!(assez_dit(
+            "je voudrais installer la carte dans le second port parce que le premier est pris par"
+        ));
+        assert_eq!(intervention("RIEN"), None);
+        assert_eq!(intervention("RIEN."), None);
+        assert_eq!(intervention("Rien, il n'a pas fini."), None);
+        assert_eq!(intervention(""), None);
+        assert_eq!(
+            intervention("« Attends, ce port est quatre fois plus lent. »").as_deref(),
+            Some("Attends, ce port est quatre fois plus lent.")
+        );
+        assert_eq!(intervention(&"mot ".repeat(100)), None);
+    }
+
+    #[test]
+    fn promesses_sans_suite() {
+        for p in [
+            "Bonne idée. Je prépare le code, je te dirai quand il sera prêt.",
+            "D’accord, je m’en occupe !",
+            "Je vais créer le fichier PDF.",
+        ] {
+            assert!(promesse(p), "{p}");
+        }
+        for p in [
+            "Paris est la capitale de la France.",
+            "Je vais créer le fichier. Quel nom veux-tu ?",
+            "Si tu es d'accord, je prépare le code.",
+            "Voilà le programme :\n```python\n# je lance\n```",
+        ] {
+            assert!(!promesse(p), "{p}");
+        }
     }
 
     #[test]
