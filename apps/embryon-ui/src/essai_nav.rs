@@ -52,8 +52,32 @@ pub fn lancer(nav: Arc<NavHolder>, app: AppHandle, home: std::path::PathBuf) {
                     .map(|(p, obstacles)| format!("« {} » ; obstacles : {obstacles:?}", p.titre)),
                 t,
             );
-            // L'onglet doit être visible par Jérémie, à la taille du panneau.
+            // L'onglet doit être visible par Jérémie, à la taille du panneau. La page ne le
+            // montre que si l'écran de discussion est affiché (pas pendant le chargement du
+            // modèle ni devant le verrou) : l'attendre, et dire laquelle des deux manque.
             use tauri::Manager;
+            let t = Instant::now();
+            while !nav.place().visible && t.elapsed() < Duration::from_secs(120) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let p = nav.place();
+            etape(
+                "place donnée par la page",
+                if p.visible {
+                    Ok(format!(
+                        "{:.0} × {:.0} en ({:.0}, {:.0})",
+                        p.largeur, p.hauteur, p.x, p.y
+                    ))
+                } else {
+                    Err(anyhow::anyhow!(
+                        "la page n'a pas montré le panneau en 120 s ({:.0} × {:.0}) : écran de discussion pas affiché ?",
+                        p.largeur,
+                        p.hauteur
+                    ))
+                },
+                t,
+            );
+            std::thread::sleep(Duration::from_millis(300));
             let taille = app
                 .get_webview(crate::outils::ONGLET)
                 .ok_or_else(|| anyhow::anyhow!("onglet introuvable"))

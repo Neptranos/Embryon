@@ -465,14 +465,33 @@ impl Navigateur {
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        // Vraie fin du chargement : le réseau s'est calmé (les pages de résultats arrivent
-        // souvent en plusieurs fois après « complete »), au plus 8 s de plus.
+        // Vraie fin du chargement : les pages de résultats arrivent souvent en plusieurs fois
+        // après « complete ». On lit dès que le texte est présent et ne bouge plus (trois
+        // relevés égaux, 0,5 s), ou quand le réseau s'est calmé ; au plus 8 s de plus. Le
+        // réseau seul ne suffit pas : certains sites (Brave, 26/12) gardent des connexions
+        // ouvertes et ne sont jamais « au repos ».
         let t2 = Instant::now();
+        let mut precedent = -1i64;
+        let mut stables = 0;
         while self.shared.reseau_calme.lock().expect("reseau").is_none()
             && t2.elapsed() < Duration::from_secs(8)
             && t0.elapsed() < timeout + Duration::from_secs(8)
         {
-            std::thread::sleep(Duration::from_millis(100));
+            let n = self
+                .eval_court("document.body ? document.body.innerText.length : 0")
+                .ok()
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1);
+            if n > 0 && n == precedent {
+                stables += 1;
+                if stables >= 2 {
+                    break;
+                }
+            } else {
+                stables = 0;
+            }
+            precedent = n;
+            std::thread::sleep(Duration::from_millis(250));
         }
         // Les pages modernes finissent leur rendu juste après.
         std::thread::sleep(Duration::from_millis(300));
