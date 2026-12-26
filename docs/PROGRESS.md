@@ -419,6 +419,38 @@ montré au cœur au message suivant. E4B tourne sur le processeur par défaut (`
    d'autres capacités (pas seulement les langages) ; vecteur moyen des questions par expert (bge-m3) ; mesure des
    modèles candidats ; déléguer à E4B + expert si le cœur ne s'entraîne pas.
 
+### Apprendre avec ce qui existe en ligne (Jérémie, 25/12 : « ce qu'il y a de plus poussé »), PR 6
+
+Mesure réparée d'abord (audit) :
+- **E13** : marque tirée au hasard affichée après le dernier test ; un programme qui s'arrête avant
+  (`sys.exit(0)`, `os._exit(0)`, `process::exit`) est faux. Un langage appris la donne par `afficher` dans sa recette.
+- **E14** : « que renvoie f(x) ? » n'accepte qu'une valeur (`ast.literal_eval`).
+- **E1** : version gardée seulement si elle gagne nettement plus d'exercices qu'elle n'en perd, exercice
+  par exercice (test des signes exact, risque 5 %), plus la marge de 1 %.
+- **E16** : banc de 150 exercices tiré à neuf chaque nuit (les mêmes pour toutes les versions de la nuit).
+- **Examen final** (fil « tests exigeants », dossier `exercices/examen/` à lui) : HumanEval, MBPP 11-510 et
+  leurs traductions MultiPL-E sont en `Partie::Examen`, jamais appris ni utilisés la nuit. Tout exercice
+  qui partage 13 mots d'affilée avec l'examen est écarté (`decontamination.rs`). À exclure aussi s'ils
+  arrivent un jour : CodeContests test/valid, Exercism, ClassEval, BBEH, GPQA, reasoning-gym.
+
+Données libres ajoutées (`scripts/windows/evolution.ps1`, `concours.rs`) : **TACO-verified** (MIT,
+12 898 problèmes aux solutions vérifiées, téléchargés en entier en CI Windows) et, en option
+(`-RStar 6000`), **rStar-Coder** `synthetic_rl_testcase` (Microsoft, CC BY 4.0) : l'API de lecture de
+Hugging Face ne le sert pas (trop gros), il faudra passer par ses fichiers parquet. Tests d'entrée standard ou de fonction, comparés mot à mot ; 15 % de chaque source
+réservés au banc de nuit. Écartées : KodCode (CC BY-NC), LiveCodeBench (licence floue), traces longues
+d'OpenCodeReasoning (trop longues pour E4B, à reprendre).
+
+Méthodes (`pratique.rs`) :
+- **à la limite du niveau** : une réussite du premier coup est contrôlée par 2 réponses variées ; toutes
+  justes → acquis (`acquis-<langage>.txt`), plus d'exemple ; une ratée → exemple ;
+- **auto-débogage** : 2 tours de correction à partir de la vraie trace ; le code corrigé et le dialogue
+  « code faux → erreur → code juste » deviennent des exemples ;
+- **professeur** : tant que le cœur 26B ne s'entraîne pas sur la carte, il passe 30 % de la nuit à
+  résoudre ce qu'E4B a raté (`echecs-<langage>.txt`) ; ses solutions vérifiées entraînent E4B.
+
+Reste : problèmes à entrée standard en Rust et langages appris (le bac doit fournir une entrée par test),
+préférences (DPO) si l'outil d'entraînement le permet, traces de raisonnement courtes.
+
 ### Sans censure : plan retenu (pour la reprise, à la fin du projet)
 
 Objectif de Jérémie (24-25/12) : 0 censure et **0 % de perte**. Constat des mesures publiées : toutes

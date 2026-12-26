@@ -313,8 +313,12 @@ mod tests {
         let v = charger_cruxeval(r#"{"code": "def f(x):\n    return x * 2", "input": "3", "output": "6", "id": "sample_1"}"#).unwrap();
         assert_eq!(v[0].partie, Partie::Entrainement);
         let p = v[0].programme("```python\n6\n```");
-        assert!(p.ends_with("assert f(3) == (6), 'mauvaise prédiction'\n"));
+        assert!(p.contains("__ast.literal_eval(\"6\")"), "{p}");
+        assert!(p.ends_with("assert f(3) == __prediction, 'mauvaise prédiction'\n"));
         let p = v[0].programme("f(3) == 6");
-        assert!(p.contains("assert f(3) == (6)"));
+        assert!(p.contains("literal_eval(\"6\")"));
+        // Recopier l'appel n'est pas une valeur : `literal_eval` le refusera.
+        let p = v[0].programme("f(3)");
+        assert!(p.contains("literal_eval(\"f(3)\")"));
     }
 }
