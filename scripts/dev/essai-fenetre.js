@@ -65,6 +65,17 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await der.locator('.code-tete .copier').click();ok((await p.evaluate(()=>navigator.clipboard.readText()))==='def f(x):\n    return x  # double\n','copier le code');
  await der.locator('a',{hasText:'lien'}).first().click();ok((await p.evaluate(()=>S.findLast(s=>s[0]==='navigateur_aller')?.[1].url))==='https://exemple.fr'&&p.url()==='http://localhost:8123/','lien dans le navigateur d\'Embryon');
  await p.click('#nav-fermer');await photo('c');
+ // --- images dans la réponse : icônes et dessins, montrés pendant l'écriture
+ const svg='<svg viewBox="0 0 200 100"><title>Une colline</title><defs><linearGradient id="body"><stop stop-color="#6ea8ff"/><stop offset="1" stop-color="#ffd68c"/></linearGradient></defs><image href="http://localhost:8123/fuite.png" width="9" height="9"/><script>window.PIEGE=1</script><rect width="200" height="100" rx="8" fill="url(#body)" onclick="window.PIEGE=1"/>\n\n<path d="M0 90 Q100 10 200 90Z" fill="#4cd28a"/><text x="60" y="60">Colline</text></svg>';
+ await p.fill('#message','Dessine');await p.keyboard.press('Enter');
+ const idD=await p.evaluate(()=>numero),dessin=p.locator('.bulle.embryon').last();
+ await p.evaluate(([id,m])=>{ev({type:'debut',id});ev({type:'token',text:m})},[idD,'Beau temps ![un soleil](☀️)\n\n'+F+'svg\n'+svg.slice(0,560)]);await p.waitForTimeout(400);
+ ok(await dessin.locator('.icone').getAttribute('aria-label')==='un soleil'&&await dessin.locator('.dessin img').evaluate(i=>i.complete&&i.naturalWidth===200&&(i.marque=1)),'icône, et dessin visible avant d\'être fini');
+ await p.evaluate(([a,m])=>ev({...a,text:m}),[an(idD,''),'Beau temps ![un soleil](☀️)\n\n'+F+'svg\n'+svg+'\n'+F+'\n\nVoilà.']);await p.waitForTimeout(200);
+ ok(await dessin.locator('.dessin img').evaluate(i=>i.marque===1&&i.naturalWidth===200&&i.alt==='Une colline'&&!/script|onclick|fuite/.test(decodeURIComponent(i.src))),'dessin fini sur place, sans script ni adresse');
+ ok(await p.evaluate(()=>!window.PIEGE)&&await dessin.locator('details .copier').count()===1&&(await dessin.innerText()).includes('Voilà.'),'code du dessin à portée, rien d\'exécuté');
+ await photo('dessin');
+ ok(await p.evaluate(()=>{const e=document.createElement('div');Texte.formater(e,'Avant\n\n<svg viewBox="0 0 24 24">\n\n<circle r="9"/>\n</svg>\n\nAprès ![x](https://pub.fr/a.png)');const i=e.querySelector('.dessin img');Texte.formater(e,'```svg\nrien\n```');return i&&i.width===160&&!e.querySelector('.dessin')&&!!e.querySelector('.code-cadre')}),'dessin sans bloc de code ; dessin raté montré comme du code');
  // --- réponse longue : temps de rendu
  const long=(md+'\n\n').repeat(40);const ms=await p.evaluate(async m=>{const t0=performance.now();const el=document.createElement('div');Texte.formater(el,m);return performance.now()-t0},long);console.log('rendu de',long.length,'caractères :',ms.toFixed(0),'ms');
  // --- défilement respecté
@@ -75,7 +86,7 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await photo('d');ok(await p.locator('#liste-historique .effacer').count()===1,'la conversation ouverte ne s\'efface pas');
  await p.click('#liste-historique .effacer');ok(!(await p.evaluate(()=>S.some(s=>s[1]?.request?.type==='delete_conversation'))),'un clic ne suffit pas');
  await p.click('#liste-historique .effacer');ok(await p.evaluate(()=>S.some(s=>s[1]?.request?.type==='delete_conversation')),'second clic : effacée');
- await p.locator('.conversation').nth(1).click();ok(await p.evaluate(()=>S.at(-1)[1].request.id===1),'rouvrir');
+ await p.locator('.conversation').nth(1).click();ok(await p.evaluate(()=>S.findLast(s=>s[0]==='agent_send')[1].request.id===1),'rouvrir');
  await p.evaluate(()=>ev({type:'conversation',id:1,messages:[{role:'user',content:'Bonjour'},{role:'assistant',content:'**Salut**'}]}));
  ok(await p.locator('#fil .bulle').count()===2&&await p.locator('#fil strong').count()===1,'conversation affichée');
  // --- savoir, réglages

@@ -1,6 +1,6 @@
 // Mise en forme des réponses : Markdown (marked), nettoyé (DOMPurify), code en couleurs
 // (highlight.js). Rien ne vient d'Internet : les bibliothèques sont dans lib/, et ni image
-// distante, ni HTML écrit par le modèle ne passent.
+// distante, ni HTML écrit par le modèle ne passent. Ses icônes et ses dessins : dessins.js.
 "use strict";
 
 const Texte = (() => {
@@ -11,7 +11,12 @@ const Texte = (() => {
     renderer: {
       // Du HTML hors d'un bloc de code est montré tel quel, jamais interprété.
       html: ({ text }) => proteger(text),
-      image: ({ href, text }) => proteger(`[image : ${text || href}]`),
+      image: ({ href, text }) => {
+        const s = Dessins.symbole(href);
+        return s
+          ? `<span class="icone" role="img" aria-label="${proteger(text)}">${proteger(s)}</span>`
+          : proteger(`[image : ${text || href}]`);
+      },
     },
   });
   // Formules : $…$, \\(…\\), $$…$$ et \\[…\\], en MathML, que WebView2 sait dessiner seul.
@@ -20,6 +25,17 @@ const Texte = (() => {
   const EN_LIGNE = /^(?:\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\$(?! )((?:\\.|[^$\\\n])+?)(?<! )\$(?!\d)|\\\(([\s\S]+?)\\\))/;
   md.use({
     extensions: [
+      {
+        // Dessin écrit sans bloc de code autour ; à la fin du texte, il est encore en cours.
+        name: "dessinNu",
+        level: "block",
+        start: (s) => s.match(/(?:^|\n) {0,3}<svg[\s>]/)?.index,
+        tokenizer(s) {
+          const m = /^ {0,3}<svg[\s>][\s\S]*?(?:<\/svg>[^\S\n]*(?:\n|$)|$)/.exec(s);
+          return m && { type: "dessinNu", raw: m[0], text: m[0].trim() };
+        },
+        renderer: (t) => `<pre><code class="language-svg">${proteger(t.text)}</code></pre>`,
+      },
       {
         name: "formuleBloc",
         level: "block",
@@ -64,8 +80,22 @@ const Texte = (() => {
       cadre.append(t);
     }
     for (const c of f.querySelectorAll("input")) if (c.type !== "checkbox") c.remove(); else c.disabled = true;
+    const anciens = [...el.querySelectorAll(".dessin > img")];
+    let rang = 0;
     for (const code of f.querySelectorAll("pre > code")) {
       const l = langage(code);
+      const dessin = l === "svg" || (l === "xml" && /^\s*<svg[\s>]/.test(code.textContent))
+        ? Dessins.poser(code.textContent, anciens[rang++], fini)
+        : null;
+      if (dessin) {
+        code.parentElement.replaceWith(dessin);
+        if (!fini) continue;
+        const d = document.createElement("details");
+        const s = document.createElement("summary");
+        s.textContent = "Code du dessin";
+        d.append(s, code.parentElement);
+        dessin.append(d);
+      }
       const cadre = document.createElement("div");
       cadre.className = "code-cadre";
       const tete = document.createElement("div");

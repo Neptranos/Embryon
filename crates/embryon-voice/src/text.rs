@@ -257,6 +257,10 @@ pub fn est_acquiescement(heard: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct SentenceSplitter {
     buf: String,
+    /// Dans un bloc de code : longueur de la barrière qui l'a ouvert.
+    code: Option<usize>,
+    /// Dans un dessin SVG écrit sans bloc de code.
+    dessin: bool,
 }
 
 impl SentenceSplitter {
@@ -274,10 +278,7 @@ impl SentenceSplitter {
         let mut out = Vec::new();
         while let Some(cut) = self.find_cut() {
             let sentence: String = self.buf.drain(..cut).collect();
-            let s = sentence.trim();
-            if !s.is_empty() {
-                out.push(s.to_string());
-            }
+            out.extend(self.a_dire(sentence.trim()));
         }
         out
     }
@@ -285,8 +286,45 @@ impl SentenceSplitter {
     /// Fin du flux : renvoie le reste.
     pub fn finish(&mut self) -> Option<String> {
         let s = std::mem::take(&mut self.buf);
-        let s = s.trim();
-        (!s.is_empty()).then(|| s.to_string())
+        self.a_dire(s.trim())
+    }
+
+    /// Ce qui se dit de ce morceau : ni bloc de code, ni dessin, même répartis sur
+    /// plusieurs morceaux.
+    fn a_dire(&mut self, s: &str) -> Option<String> {
+        let barriere = s.len() - s.trim_start_matches('`').len();
+        if let Some(n) = self.code {
+            if barriere >= n && barriere == s.len() {
+                self.code = None;
+            }
+            return None;
+        }
+        if !self.dessin && barriere >= 3 && !s[barriere..].contains('`') {
+            self.code = Some(barriere);
+            return None;
+        }
+        let mut dit = String::new();
+        let mut reste = s;
+        loop {
+            let (cherche, fin) = if self.dessin {
+                ("</svg>", 6)
+            } else {
+                ("<svg", 0)
+            };
+            let Some(i) = reste.find(cherche) else {
+                if !self.dessin {
+                    dit.push_str(reste);
+                }
+                break;
+            };
+            if !self.dessin {
+                dit.push_str(&reste[..i]);
+            }
+            reste = &reste[i + fin..];
+            self.dessin = !self.dessin;
+        }
+        let dit = dit.trim();
+        (!dit.is_empty()).then(|| dit.to_owned())
     }
 
     fn find_cut(&self) -> Option<usize> {
@@ -405,14 +443,18 @@ pub fn clean_for_speech(text: &str) -> String {
         s.push_str(t);
         s.push(' ');
     }
-    // Liens Markdown [texte](url) → texte.
+    // Liens Markdown [texte](url) → texte ; une image ![texte](…) se voit, elle ne se dit pas.
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(open) = rest.find('[') {
         if let Some(mid) = rest[open..].find("](") {
             if let Some(close) = rest[open + mid..].find(')') {
-                out.push_str(&rest[..open]);
-                out.push_str(&rest[open + 1..open + mid]);
+                if let Some(avant) = rest[..open].strip_suffix('!') {
+                    out.push_str(avant);
+                } else {
+                    out.push_str(&rest[..open]);
+                    out.push_str(&rest[open + 1..open + mid]);
+                }
                 rest = &rest[open + mid + close + 1..];
                 continue;
             }
@@ -564,6 +606,29 @@ mod tests {
                 "Fin"
             ]
         );
+    }
+
+    #[test]
+    fn ni_code_ni_dessin_a_voix_haute() {
+        let texte = "Il fait beau ![un soleil](☀️) à midi.\n\n```svg\n<svg viewBox=\"0 0 9 9\">\n\
+                     <text>Oui. Non.</text>\n</svg>\n```\nSors ! <svg><text>Vu. Lu.</text>\n</svg> Bonne balade.";
+        // Quel que soit le découpage des morceaux reçus.
+        for n in [1, 3, 7, 500] {
+            let c: Vec<char> = texte.chars().collect();
+            let mut s = SentenceSplitter::new();
+            let mut dit = Vec::new();
+            for p in c.chunks(n) {
+                dit.extend(s.push(&p.iter().collect::<String>()));
+            }
+            dit.extend(s.finish());
+            let dit = dit
+                .iter()
+                .map(|p| clean_for_speech(p))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mots = dit.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(mots, "Il fait beau à midi. Sors ! Bonne balade.", "{n}");
+        }
     }
 
     #[test]
