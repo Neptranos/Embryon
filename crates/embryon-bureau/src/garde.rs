@@ -725,10 +725,12 @@ impl Garde {
             };
         }
         let nom = simplifier(&e.nom);
-        if nom.is_empty() && simplifier(&e.id).is_empty() {
-            return Accord(
-                "Cet élément n'a pas de nom : elle ne sait pas exactement ce qu'il fait.".into(),
-            );
+        // Un identifiant sans lettres (« 66066 ») ne dit rien ; un cadre, un dessin ou une page
+        // entière non plus : ce qui est dessous reste inconnu.
+        if (nom.is_empty() && !e.id.contains(char::is_alphabetic))
+            || matches!(e.genre, Genre::Autre | Genre::Document)
+        {
+            return Accord("Embryon ne sait pas exactement ce qu'il y a à cet endroit.".into());
         }
         if boite {
             return if matches!(
@@ -1100,6 +1102,17 @@ mod tests {
             ..el(Genre::Bouton, "")
         };
         assert!(accord(&g.juger(&Acte::Cliquer(&sans_nom), &tidal, None)));
+        let aveugle = [
+            Element {
+                id: "66066".into(),
+                ..el(Genre::Bouton, "")
+            },
+            el(Genre::Autre, "Jeu"),
+            el(Genre::Document, "Page"),
+        ];
+        for e in &aveugle {
+            assert!(accord(&g.juger(&Acte::Cliquer(e), &tidal, None)), "{e:?}");
+        }
         assert!(accord(&g.juger(
             &Acte::Cliquer(&el(Genre::Case, "Wi-Fi")),
             &fen("SystemSettings", "Paramètres"),

@@ -16,15 +16,18 @@ pub enum Capteur {
     Micro,
     /// Appareils branchés (USB, audio, écrans).
     Accessoires,
+    /// Les applications ouvertes : les lire et y agir (souris et clavier compris).
+    Applications,
 }
 
 impl Capteur {
     /// Tous les capteurs, dans l'ordre d'affichage.
-    pub const TOUS: [Capteur; 4] = [
+    pub const TOUS: [Capteur; 5] = [
         Capteur::Micro,
         Capteur::Ecran,
         Capteur::Camera,
         Capteur::Accessoires,
+        Capteur::Applications,
     ];
 
     /// Nom affiché.
@@ -34,12 +37,14 @@ impl Capteur {
             Capteur::Camera => "caméra",
             Capteur::Micro => "micro",
             Capteur::Accessoires => "accessoires",
+            Capteur::Applications => "applications",
         }
     }
 
-    /// Allumé au démarrage ? Seul le micro (mot d'éveil).
+    /// Allumé au démarrage ? Le micro (mot d'éveil), et les applications : Jérémie veut
+    /// qu'elle les connaisse et y agisse sans l'accorder chaque fois (26/12).
     pub fn allume_par_defaut(self) -> bool {
-        matches!(self, Capteur::Micro)
+        matches!(self, Capteur::Micro | Capteur::Applications)
     }
 }
 
@@ -175,6 +180,7 @@ mod tests {
     fn defauts_et_voyant() {
         let c = Capteurs::new();
         assert!(c.est_allume(Capteur::Micro));
+        assert!(c.est_allume(Capteur::Applications));
         assert!(!c.est_allume(Capteur::Ecran));
         assert!(!c.est_allume(Capteur::Camera));
         assert!(!c.est_allume(Capteur::Accessoires));
