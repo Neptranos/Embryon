@@ -422,6 +422,17 @@ fn unlock_loop(
     None
 }
 
+/// Place sur la carte : tout le cœur dessus si possible, sinon quelques couches d'experts en
+/// RAM (`min` au moins). Choisi de nouveau à chaque chargement.
+fn placer_couches(engine: &Engine, chemin: &Path, spec: &ModelSpec, min: u32) -> u32 {
+    spec.moe_couches_ram.unwrap_or_else(|| {
+        Poids::lire(chemin)
+            .unwrap_or_default()
+            .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre())
+            .max(min)
+    })
+}
+
 /// Charge un modèle, en réessayant : juste après une création d'image ou une séance, la
 /// carte graphique peut mettre quelques secondes à rendre sa mémoire.
 fn charger_modele<'e>(
@@ -942,12 +953,41 @@ fn run(
     signaux: &Signaux,
     emit: &dyn Fn(Event),
 ) -> Result<()> {
-    let Some(mut memory) = unlock_loop(cfg, rx, signaux, emit) else {
-        emit(Event::Closed {
-            retained: Vec::new(),
+    let engine = Engine::new(false)?;
+    let mut spec = if use_reflex { &cfg.reflex } else { &cfg.core };
+    let mut path = cfg.model_path(&spec.file);
+    // Les modèles se chargent pendant que Jérémie tape son mot de passe : ils n'ont rien de
+    // secret, et l'attente ensuite est plus courte d'autant.
+    let depart = std::thread::scope(|s| {
+        let charge = s.spawn(|| {
+            let sens = load_embedder_model(cfg, &engine);
+            let ram = placer_couches(&engine, &path, spec, 0);
+            (sens, (ram, charger_modele(&engine, &path, spec, ram)))
         });
+        let Some(memory) = unlock_loop(cfg, rx, signaux, emit) else {
+            // Annoncé avant la fin du chargement : la fenêtre se ferme sans l'attendre.
+            emit(Event::Closed {
+                retained: Vec::new(),
+            });
+            return None;
+        };
+        if !charge.is_finished() {
+            emit(Event::Progress {
+                message: format!(
+                    "Chargement de {} (jusqu'à une minute)…",
+                    spec.file.display()
+                ),
+            });
+        }
+        let charge = charge
+            .join()
+            .unwrap_or_else(|_| (None, (0, Err(anyhow::anyhow!("chargement interrompu")))));
+        Some((memory, charge))
+    });
+    let Some((mut memory, (emb_model, coeur))) = depart else {
         return Ok(());
     };
+    let mut coeur = Some(coeur);
     sauvegarder(cfg, &memory, emit);
     // La date va avec chaque message : elle reste juste si la fenêtre reste ouverte des jours.
     let charte = memory
@@ -955,14 +995,6 @@ fn run(
         .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
     let charte = embryon_core::charte_pour(cfg.coeur, &charte);
 
-    emit(Event::Progress {
-        message: "Démarrage du moteur…".into(),
-    });
-    let engine = Engine::new(false)?;
-    emit(Event::Progress {
-        message: "Chargement de la mémoire (bge-m3)…".into(),
-    });
-    let emb_model = load_embedder_model(cfg, &engine);
     let mut embedder = match &emb_model {
         Some(m) => Some(m.embedder()?),
         None => None,
@@ -971,14 +1003,6 @@ fn run(
         prepare_index(cfg, &mut memory, e)?;
     }
 
-    let mut spec = if use_reflex { &cfg.reflex } else { &cfg.core };
-    let mut path = cfg.model_path(&spec.file);
-    emit(Event::Progress {
-        message: format!(
-            "Chargement de {} (jusqu'à une minute)…",
-            spec.file.display()
-        ),
-    });
     let mut n_ctx: Option<u32> = None;
     // Travaux terminés dont Embryon n'a pas encore parlé.
     let mut suites: VecDeque<crate::outils::Suite> = VecDeque::new();
@@ -1019,16 +1043,13 @@ fn run(
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut dernier_message: Option<Instant> = None;
     loop {
-        // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches
-        // d'experts en RAM. Choisi de nouveau à chaque chargement.
+        let min = std::mem::take(&mut couches_min);
         let poids = Poids::lire(&path).unwrap_or_default();
-        let couches_ram = spec.moe_couches_ram.unwrap_or_else(|| {
-            poids
-                .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre())
-                .max(couches_min)
+        let (couches_ram, charge) = coeur.take().unwrap_or_else(|| {
+            let ram = placer_couches(&engine, &path, spec, min);
+            (ram, charger_modele(&engine, &path, spec, ram))
         });
-        couches_min = 0;
-        let mut model = match charger_modele(&engine, &path, spec, couches_ram) {
+        let mut model = match charge {
             Ok(m) => m,
             // Le cœur ne se charge pas : mieux vaut répondre avec le petit modèle que se taire.
             Err(e) if spec.file != cfg.reflex.file => {

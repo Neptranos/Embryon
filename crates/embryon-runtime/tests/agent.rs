@@ -259,6 +259,20 @@ fn apres_une_panne_la_discussion_reprend() {
 }
 
 #[test]
+fn fermer_sans_mot_de_passe() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("sans-mdp");
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(config(&d, "bavard.gguf"), false, None, move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::Quit);
+    let vus: Vec<Event> = rx.iter().collect();
+    assert!(vus.iter().any(|e| matches!(e, Event::Closed { .. })));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn coeur_illisible_le_petit_modele_repond() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let d = dossier("secours");
