@@ -46,6 +46,14 @@ pub struct Element {
     pub form_search: bool,
     /// Visible à l'écran ?
     pub visible: bool,
+    /// Valeur actuelle (choix d'une liste, case cochée, texte d'un champ).
+    pub etat: String,
+    /// Choix d'une liste.
+    pub options: Vec<String>,
+    /// Champ de carte bancaire, d'IBAN ou de code reçu par message.
+    pub carte: bool,
+    /// Site du cadre où il se trouve, si ce n'est pas la page elle-même.
+    pub cadre: String,
 }
 
 impl Element {
@@ -57,12 +65,23 @@ impl Element {
             ("input", "checkbox") => "case à cocher",
             ("input", "radio") => "choix",
             ("input", "password") => "champ mot de passe",
+            ("input", "file") => "fichier à joindre",
             ("input", _) | ("textarea", _) => "champ",
             ("select", _) => "liste",
             _ if self.role == "link" => "lien",
             _ => "bouton",
         };
-        format!("[{}] {what} « {} »", self.id, self.label)
+        let mut d = format!("[{}] {what} « {} »", self.id, self.label);
+        if !self.etat.is_empty() && self.etat != self.label {
+            d.push_str(&format!(" = {}", self.etat));
+        }
+        if !self.options.is_empty() {
+            d.push_str(&format!(" (choix : {})", self.options.join(", ")));
+        }
+        if !self.cadre.is_empty() {
+            d.push_str(&format!(" [cadre {}]", self.cadre));
+        }
+        d
     }
 
     /// Clic qui envoie le formulaire ?
@@ -352,6 +371,15 @@ impl Garde {
 
     /// Écrire dans un champ (et l'envoyer si `envoyer`).
     pub fn saisie(&self, e: &Element, texte: &str, envoyer: bool) -> Verdict {
+        if e.carte {
+            return Verdict::AValider(
+                "achat",
+                format!(
+                    "remplir un champ de carte, d'IBAN ou de code (« {} »)",
+                    e.label
+                ),
+            );
+        }
         if e.kind == "password" || e.form_password {
             return Verdict::AValider(
                 "connexion",
@@ -472,6 +500,12 @@ mod tests {
         assert!(matches!(
             g.saisie(&el("input", "search", "Recherche"), "chats", true),
             Verdict::AValider("formulaire", _)
+        ));
+        let mut carte = el("input", "text", "Numéro");
+        carte.carte = true;
+        assert!(matches!(
+            g.saisie(&carte, "4970", false),
+            Verdict::AValider("achat", _)
         ));
         assert_eq!(g.requete("GET", "https://a.fr/"), Verdict::Libre);
         assert!(matches!(

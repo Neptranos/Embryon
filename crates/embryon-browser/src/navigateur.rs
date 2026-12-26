@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use crate::cdp::{Cdp, CdpEvent};
 use crate::externe::{self, LaunchOptions};
-use crate::extraction::{self, ANNOTATE_JS, HTML_JS};
+use crate::extraction::{self, ELEMENTS_MAX, HTML_JS, TEXTE_JS};
 use crate::garde::{Element, Garde, Verdict};
 use crate::shields::{self, Shields};
 
@@ -106,6 +106,18 @@ pub struct PageLue {
 type EventSink = Arc<dyn Fn(BrowserEvent) + Send + Sync>;
 type JournalSink = Arc<dyn Fn(JournalEntry) + Send + Sync>;
 
+/// Où vit un élément : session DevTools et monde isolé d'Embryon dans son cadre.
+#[derive(Debug, Clone)]
+struct Cible {
+    session: String,
+    contexte: i64,
+}
+
+/// Cadres lus au plus dans une page.
+const CADRES_MAX: usize = 25;
+/// Un cadre qui ne répond pas ne doit pas retenir la lecture.
+const DELAI_CADRE: Duration = Duration::from_secs(3);
+
 struct Shared {
     cdp: Cdp,
     session: String,
@@ -121,7 +133,9 @@ struct Shared {
     question: Mutex<()>,
     /// Envois retenus en attendant la réponse de Jérémie.
     retenus: AtomicUsize,
-    elements: Mutex<Vec<Element>>,
+    elements: Mutex<Vec<(Element, Cible)>>,
+    /// Cadres d'un autre site : session → (cadre, session parente).
+    cadres: Mutex<HashMap<String, (String, String)>>,
     popups: Mutex<HashSet<String>>,
     on_event: Mutex<Option<EventSink>>,
     on_journal: Mutex<Option<JournalSink>>,
@@ -266,6 +280,7 @@ impl Navigateur {
             question: Mutex::new(()),
             retenus: AtomicUsize::new(0),
             elements: Mutex::new(Vec::new()),
+            cadres: Mutex::default(),
             popups: Mutex::new(HashSet::new()),
             on_event: Mutex::new(None),
             on_journal: Mutex::new(None),
@@ -512,13 +527,113 @@ impl Navigateur {
         Ok(())
     }
 
-    /// Lit la page : texte nettoyé (morceau `partie`, à partir de 1) et éléments utilisables.
+    /// Cadres de la page, elle-même en premier : cible et adresse.
+    fn cadres(&self) -> Result<Vec<(Cible, String)>> {
+        let autres: Vec<String> = {
+            let c = self.shared.cadres.lock().expect("cadres");
+            c.keys().cloned().collect()
+        };
+        let mut cadres = Vec::new();
+        for (i, session) in std::iter::once(self.shared.session.clone())
+            .chain(autres)
+            .enumerate()
+        {
+            let lus = self.cadres_de(&session, CADRES_MAX - cadres.len());
+            match lus {
+                Ok(l) => cadres.extend(l),
+                Err(e) if i == 0 => return Err(e),
+                Err(e) => tracing::debug!("cadre illisible : {e:#}"),
+            }
+        }
+        Ok(cadres)
+    }
+
+    fn cadres_de(&self, session: &str, max: usize) -> Result<Vec<(Cible, String)>> {
+        let cdp = &self.shared.cdp;
+        let arbre = cdp.call_timeout("Page.getFrameTree", json!({}), Some(session), DELAI_CADRE)?;
+        let mut a_voir = vec![&arbre["frameTree"]];
+        let mut cadres = Vec::new();
+        while let Some(noeud) = a_voir.pop() {
+            if cadres.len() >= max {
+                break;
+            }
+            if let Some(enfants) = noeud["childFrames"].as_array() {
+                a_voir.extend(enfants.iter().rev());
+            }
+            let monde = cdp.call_timeout(
+                "Page.createIsolatedWorld",
+                json!({"frameId": noeud["frame"]["id"], "worldName": "embryon"}),
+                Some(session),
+                DELAI_CADRE,
+            );
+            // Un cadre peut disparaître pendant la lecture.
+            let Some(contexte) = monde.ok().and_then(|m| m["executionContextId"].as_i64()) else {
+                continue;
+            };
+            cadres.push((
+                Cible {
+                    session: session.to_owned(),
+                    contexte,
+                },
+                noeud["frame"]["url"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            ));
+        }
+        Ok(cadres)
+    }
+
+    fn eval_dans(&self, c: &Cible, expr: &str) -> Result<String> {
+        let r = self.shared.cdp.call_timeout(
+            "Runtime.evaluate",
+            json!({"expression": expr, "contextId": c.contexte, "returnByValue": true}),
+            Some(&c.session),
+            DELAI_CADRE,
+        )?;
+        if let Some(ex) = r.get("exceptionDetails") {
+            bail!("lecture du cadre : {}", ex["exception"]["description"]);
+        }
+        Ok(r["result"]["value"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Lit la page : texte nettoyé (morceau `partie`, à partir de 1) et éléments utilisables,
+    /// y compris dans ses cadres (paiement, cookies, connexion) et ses composants isolés.
     pub fn lire(&self, partie: usize) -> Result<PageLue> {
-        let elements = extraction::parse_elements(self.eval(ANNOTATE_JS)?.as_str().unwrap_or("[]"));
-        *self.shared.elements.lock().expect("elements") = elements.clone();
-        let html = self.eval(HTML_JS)?.as_str().unwrap_or_default().to_owned();
         let url = self.url()?;
-        let (titre, texte) = extraction::clean_text(&html, &url);
+        let hote = |u: &str| crate::adresses::hote(u).unwrap_or_default();
+        let cadres = self.cadres()?;
+        let mut elements: Vec<(Element, Cible)> = Vec::new();
+        let mut html = String::new();
+        let mut a_part = String::new();
+        for (i, (cible, adresse)) in cadres.iter().enumerate() {
+            let trouves = match self.eval_dans(cible, &extraction::annotate_js(elements.len())) {
+                Ok(t) => extraction::parse_elements(&t),
+                Err(e) if i == 0 => return Err(e),
+                Err(_) => continue,
+            };
+            let site = match hote(adresse) {
+                h if i == 0 || h == hote(&url) => String::new(),
+                h => h,
+            };
+            elements.extend(trouves.into_iter().take(ELEMENTS_MAX).map(|e| {
+                let e = Element {
+                    cadre: site.clone(),
+                    ..e
+                };
+                (e, cible.clone())
+            }));
+            if i == 0 {
+                html = self.eval_dans(cible, HTML_JS)?;
+            } else if let Ok(t) = self.eval_dans(cible, TEXTE_JS) {
+                if !t.trim().is_empty() {
+                    a_part.push_str(&format!("\n\n[Cadre de la page {site}]\n{}", t.trim()));
+                }
+            }
+        }
+        *self.shared.elements.lock().expect("elements") = elements.clone();
+        let (titre, mut texte) = extraction::clean_text(&html, &url);
+        texte.push_str(&a_part);
         let morceaux = extraction::chunks(&texte, self.cfg.max_caracteres);
         let parties = morceaux.len();
         let partie = partie.clamp(1, parties);
@@ -528,31 +643,116 @@ impl Navigateur {
             texte: morceaux[partie - 1].clone(),
             partie,
             parties,
-            elements,
+            elements: elements.into_iter().map(|(e, _)| e).collect(),
         })
     }
 
-    fn element(&self, id: u32) -> Result<Element> {
+    fn element(&self, id: u32) -> Result<(Element, Cible)> {
         self.shared
             .elements
             .lock()
             .expect("elements")
             .iter()
-            .find(|e| e.id == id)
+            .find(|(e, _)| e.id == id)
             .cloned()
             .ok_or_else(|| anyhow!("élément {id} inconnu : relis la page d'abord"))
     }
 
-    fn center(&self, id: u32) -> Result<(f64, f64)> {
-        let v = self.eval(&extraction::locate_js(id))?;
-        let s = v
-            .as_str()
-            .ok_or_else(|| anyhow!("élément {id} disparu : relis la page"))?;
-        let p: Value = serde_json::from_str(s)?;
-        Ok((
-            p["x"].as_f64().unwrap_or(0.0),
-            p["y"].as_f64().unwrap_or(0.0),
-        ))
+    /// Référence DevTools d'un élément numéroté.
+    fn objet(&self, id: u32, c: &Cible) -> Result<String> {
+        let r = self.shared.cdp.call(
+            "Runtime.evaluate",
+            json!({"expression": extraction::element_js(id), "contextId": c.contexte}),
+            Some(&c.session),
+        );
+        r.ok()
+            .and_then(|r| r["result"]["objectId"].as_str().map(str::to_owned))
+            .ok_or_else(|| anyhow!("élément {id} disparu : relis la page"))
+    }
+
+    fn appeler(&self, objet: &str, c: &Cible, fonction: &str, args: Value) -> Result<Value> {
+        let r = self.shared.cdp.call(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": objet, "functionDeclaration": fonction, "arguments": args,
+                "returnByValue": true, "userGesture": true
+            }),
+            Some(&c.session),
+        )?;
+        if let Some(ex) = r.get("exceptionDetails") {
+            bail!("erreur dans la page : {}", ex["exception"]["description"]);
+        }
+        Ok(r["result"]["value"].clone())
+    }
+
+    /// Centre d'un élément dans la fenêtre, après l'avoir fait défiler à l'écran ;
+    /// `None` si autre chose le recouvre.
+    fn centre(&self, id: u32, objet: &str, c: &Cible) -> Result<Option<(f64, f64)>> {
+        let etat = self.appeler(objet, c, extraction::MONTRER_FN, json!([]))?;
+        match etat.as_str() {
+            Some("dessus") => {}
+            Some("cache") => return Ok(None),
+            _ => bail!("élément {id} disparu : relis la page"),
+        }
+        if c.session != self.shared.session {
+            // Le défilement passe d'un processus à l'autre.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let coins = |q: &Value| -> Option<(f64, f64)> {
+            let v: Vec<f64> = q.as_array()?.iter().filter_map(Value::as_f64).collect();
+            (v.len() == 8).then(|| {
+                (
+                    (v[0] + v[2] + v[4] + v[6]) / 4.0,
+                    (v[1] + v[3] + v[5] + v[7]) / 4.0,
+                )
+            })
+        };
+        let cdp = &self.shared.cdp;
+        let quads = cdp.call(
+            "DOM.getContentQuads",
+            json!({"objectId": objet}),
+            Some(&c.session),
+        )?;
+        let Some((mut x, mut y)) = coins(&quads["quads"][0]) else {
+            return Ok(None);
+        };
+        // Un cadre d'un autre site compte depuis son propre coin : on remonte à la page.
+        let mut session = c.session.clone();
+        while session != self.shared.session {
+            let (cadre, parente) = self
+                .shared
+                .cadres
+                .lock()
+                .expect("cadres")
+                .get(&session)
+                .cloned()
+                .ok_or_else(|| anyhow!("élément {id} disparu : relis la page"))?;
+            let hote = cdp.call(
+                "DOM.getFrameOwner",
+                json!({"frameId": cadre}),
+                Some(&parente),
+            )?;
+            let boite = cdp.call(
+                "DOM.getBoxModel",
+                json!({"backendNodeId": hote["backendNodeId"]}),
+                Some(&parente),
+            )?;
+            let coin = &boite["model"]["content"];
+            x += coin[0].as_f64().unwrap_or(0.0);
+            y += coin[1].as_f64().unwrap_or(0.0);
+            session = parente;
+        }
+        Ok(Some((x, y)))
+    }
+
+    /// Le geste sur cet élément demande-t-il l'accord de Jérémie ?
+    fn check_element(&self, v: Verdict, e: &Element) -> Result<()> {
+        match v {
+            Verdict::AValider(cat, r) if !e.cadre.is_empty() => {
+                self.ask(cat, &format!("{r}, dans un cadre de {}", e.cadre))
+            }
+            v => self.check(v),
+        }
     }
 
     fn agent_input(&self) {
@@ -575,15 +775,23 @@ impl Navigateur {
     pub fn cliquer(&self, id: u32) -> Result<String> {
         self.take_control();
         self.refuser_reseau_local(&self.url()?)?;
-        let e = self.element(id)?;
-        self.check(self.shared.garde.clic(&e))?;
+        let (e, cible) = self.element(id)?;
+        self.check_element(self.shared.garde.clic(&e), &e)?;
         if e.tag == "a" && e.target == "_blank" && e.href.starts_with("http") {
             // Pas de nouvel onglet : on reste dans celui d'Embryon.
             return self.naviguer(&e.href);
         }
-        let (x, y) = self.center(id)?;
+        let objet = self.objet(id, &cible)?;
+        let centre = self.centre(id, &objet, &cible)?;
         self.shared.envois.lock().expect("envois").dernier_clic = Some(Instant::now());
-        self.mouse_click(x, y)?;
+        match centre {
+            Some((x, y)) => self.mouse_click(x, y)?,
+            // Recouvert (bandeau, calque) : c'est lui qu'on active, pas ce qui est dessus.
+            None => {
+                self.agent_input();
+                self.appeler(&objet, &cible, "function () { this.click(); }", json!([]))?;
+            }
+        }
         self.wait_loaded(Duration::from_secs(10));
         self.url()
     }
@@ -592,8 +800,8 @@ impl Navigateur {
     pub fn ecrire(&self, id: u32, texte: &str, envoyer: bool) -> Result<String> {
         self.take_control();
         self.refuser_reseau_local(&self.url()?)?;
-        let e = self.element(id)?;
-        self.check(self.shared.garde.saisie(&e, texte, envoyer))?;
+        let (e, cible) = self.element(id)?;
+        self.check_element(self.shared.garde.saisie(&e, texte, envoyer), &e)?;
         {
             // Un accord donné avant ce texte ne vaut pas pour lui.
             let mut envois = self.shared.envois.lock().expect("envois");
@@ -601,21 +809,127 @@ impl Navigateur {
             envois.decisions.retain(|_, ok| !*ok);
         }
         self.agent_input();
-        if self.eval(&extraction::focus_js(id))? != Value::Bool(true) {
+        let objet = self.objet(id, &cible)?;
+        if self.appeler(&objet, &cible, extraction::VIDER_FN, json!([]))? != Value::Bool(true) {
             bail!("élément {id} disparu : relis la page");
         }
-        self.shared
-            .call("Input.insertText", json!({"text": texte}))?;
+        self.shared.cdp.call(
+            "Input.insertText",
+            json!({"text": texte}),
+            Some(&cible.session),
+        )?;
         if envoyer {
-            self.key("Enter", "Enter", Some("\r"))?;
+            self.key("Enter", "Enter", 13, Some("\r"))?;
             self.wait_loaded(Duration::from_secs(10));
         }
         self.url()
     }
 
-    fn key(&self, key: &str, code: &str, text: Option<&str>) -> Result<()> {
+    /// Choisit une ligne d'une liste déroulante ; renvoie la ligne choisie.
+    pub fn choisir(&self, id: u32, option: &str) -> Result<String> {
+        self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
+        let (_, cible) = self.element(id)?;
+        let objet = self.objet(id, &cible)?;
         self.agent_input();
-        let vk = if key == "Enter" { 13 } else { 0 };
+        self.shared.envois.lock().expect("envois").dernier_clic = Some(Instant::now());
+        let r = self.appeler(
+            &objet,
+            &cible,
+            extraction::CHOISIR_FN,
+            json!([{ "value": option }]),
+        )?;
+        let r = r.as_str().unwrap_or("?").to_owned();
+        if let Some(pourquoi) = r.strip_prefix('?') {
+            bail!("« {option} » non choisi : {pourquoi}");
+        }
+        self.wait_loaded(Duration::from_secs(10));
+        Ok(r)
+    }
+
+    /// Passe la souris sur un élément (menus qui s'ouvrent au survol).
+    pub fn survoler(&self, id: u32) -> Result<()> {
+        self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
+        let (_, cible) = self.element(id)?;
+        let objet = self.objet(id, &cible)?;
+        let (x, y) = self
+            .centre(id, &objet, &cible)?
+            .ok_or_else(|| anyhow!("l'élément {id} est recouvert par un autre"))?;
+        self.agent_input();
+        self.shared.call(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseMoved", "x": x, "y": y}),
+        )?;
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    }
+
+    /// Appuie sur une touche. Entrée et Espace peuvent envoyer ou acheter : validation.
+    pub fn touche(&self, nom: &str) -> Result<()> {
+        self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
+        let (key, vk, texte) = match nom.trim().to_lowercase().as_str() {
+            "échap" | "echap" | "escape" => ("Escape", 27, None),
+            "tab" | "tabulation" => ("Tab", 9, None),
+            "haut" => ("ArrowUp", 38, None),
+            "bas" => ("ArrowDown", 40, None),
+            "gauche" => ("ArrowLeft", 37, None),
+            "droite" => ("ArrowRight", 39, None),
+            "début" | "debut" => ("Home", 36, None),
+            "fin" => ("End", 35, None),
+            "entrée" | "entree" | "enter" => ("Enter", 13, Some("\r")),
+            "espace" => (" ", 32, Some(" ")),
+            autre => bail!("touche « {autre} » inconnue"),
+        };
+        if texte.is_some() {
+            self.ask("formulaire", &format!("appuyer sur {nom} dans la page"))?;
+        }
+        self.shared.envois.lock().expect("envois").dernier_clic = Some(Instant::now());
+        let code = if key == " " { "Space" } else { key };
+        self.key(key, code, vk, texte)?;
+        self.wait_loaded(Duration::from_secs(10));
+        Ok(())
+    }
+
+    /// Joint un fichier du PC à un champ de fichier, toujours avec l'accord de Jérémie.
+    pub fn joindre(&self, id: u32, fichier: &std::path::Path) -> Result<()> {
+        self.take_control();
+        self.refuser_reseau_local(&self.url()?)?;
+        let (e, cible) = self.element(id)?;
+        if e.kind != "file" {
+            bail!("l'élément {id} n'est pas un champ de fichier");
+        }
+        let fichier = std::path::absolute(fichier)?;
+        if !fichier.is_file() {
+            bail!("fichier introuvable : {}", fichier.display());
+        }
+        self.check_element(
+            Verdict::AValider(
+                "formulaire",
+                format!("donner ce fichier au site : {}", fichier.display()),
+            ),
+            &e,
+        )?;
+        let objet = self.objet(id, &cible)?;
+        self.agent_input();
+        {
+            let mut envois = self.shared.envois.lock().expect("envois");
+            envois
+                .saisies
+                .push(format!("(fichier {})", fichier.display()));
+        }
+        self.shared.cdp.call(
+            "DOM.setFileInputFiles",
+            json!({"objectId": objet, "files": [fichier.to_string_lossy()]}),
+            Some(&cible.session),
+        )?;
+        self.wait_loaded(Duration::from_secs(10));
+        Ok(())
+    }
+
+    fn key(&self, key: &str, code: &str, vk: u32, text: Option<&str>) -> Result<()> {
+        self.agent_input();
         let mut down =
             json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk});
         if let Some(t) = text {
@@ -768,6 +1082,10 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
                 });
             }
         }
+        "Target.detachedFromTarget" => {
+            let session = ev.params["sessionId"].as_str().unwrap_or_default();
+            shared.cadres.lock().expect("cadres").remove(session);
+        }
         "Target.attachedToTarget" => {
             let session = ev.params["sessionId"].as_str().unwrap_or_default();
             if session.is_empty() || session == shared.session {
@@ -775,6 +1093,12 @@ fn handle_event(shared: &Arc<Shared>, ev: CdpEvent) {
             }
             // Cadre d'un autre site : mêmes règles que la page, puis il démarre.
             if ev.params["targetInfo"]["type"] == "iframe" {
+                let parente = ev.session_id.as_deref().unwrap_or(&shared.session);
+                let cadre = ev.params["targetInfo"]["targetId"].as_str();
+                shared.cadres.lock().expect("cadres").insert(
+                    session.to_owned(),
+                    (cadre.unwrap_or_default().to_owned(), parente.to_owned()),
+                );
                 let s = Some(session);
                 let cdp = &shared.cdp;
                 cdp.send(

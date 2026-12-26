@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 /// Événement CDP.
@@ -57,9 +58,9 @@ impl Cdp {
         stream.set_nodelay(true).ok();
         let (ws, _) = tungstenite::client::client(ws_url, stream)
             .map_err(|e| anyhow!("poignée de main WebSocket : {e}"))?;
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(20)))
-            .context("délai de lecture")?;
+        // Lecture et écriture sur la même connexion, chacune dans son fil : aucune n'attend
+        // l'autre. Le navigateur n'envoie ni ping ni message avant la première commande.
+        let ecriture = WebSocket::from_raw_socket(ws.get_ref().try_clone()?, Role::Client, None);
 
         let (out_tx, out_rx) = channel::<String>();
         let pending: Pending = Arc::default();
@@ -71,7 +72,11 @@ impl Cdp {
             let closed = closed.clone();
             std::thread::Builder::new()
                 .name("embryon-cdp".into())
-                .spawn(move || io_loop(ws, out_rx, pending, subscribers, closed))
+                .spawn(move || lire_loop(ws, pending, subscribers, closed))
+                .context("fil CDP")?;
+            std::thread::Builder::new()
+                .name("embryon-cdp-envoi".into())
+                .spawn(move || ecrire_loop(ecriture, out_rx))
                 .context("fil CDP")?;
         }
         Ok(Self {
@@ -143,40 +148,30 @@ impl Cdp {
     }
 }
 
-fn io_loop(
+/// Écrit les commandes dès qu'elles arrivent ; ferme la connexion quand plus personne n'envoie.
+fn ecrire_loop(mut ws: WebSocket<TcpStream>, out_rx: Receiver<String>) {
+    while let Ok(text) = out_rx.recv() {
+        if ws.send(Message::text(text)).is_err() {
+            break;
+        }
+    }
+    let _ = ws.close(None);
+    let _ = ws.flush();
+    // Réveille la lecture, qui attend sur la même connexion.
+    let _ = ws.get_ref().shutdown(std::net::Shutdown::Both);
+}
+
+fn lire_loop(
     mut ws: WebSocket<TcpStream>,
-    out_rx: Receiver<String>,
     pending: Pending,
     subscribers: Subscribers,
     closed: Arc<std::sync::atomic::AtomicBool>,
 ) {
     loop {
-        // 1. Envoyer ce qui attend.
-        loop {
-            match out_rx.try_recv() {
-                Ok(text) => {
-                    if ws.send(Message::text(text)).is_err() {
-                        return finish(&pending, &subscribers, &closed);
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    let _ = ws.close(None);
-                    return finish(&pending, &subscribers, &closed);
-                }
-            }
-        }
-        // 2. Lire (délai court).
         match ws.read() {
             Ok(Message::Text(text)) => dispatch(text.as_str(), &pending, &subscribers),
-            Ok(Message::Close(_)) => return finish(&pending, &subscribers, &closed),
+            Ok(Message::Close(_)) | Err(_) => return finish(&pending, &subscribers, &closed),
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => return finish(&pending, &subscribers, &closed),
         }
     }
 }
