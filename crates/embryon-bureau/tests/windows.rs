@@ -207,3 +207,98 @@ fn menu_demarrer_et_lecteurs() {
     assert!(v.len() > 5);
     println!("lecteurs : {:?}", w.lecteurs());
 }
+
+const PAGE: &str = r#"<!doctype html><html lang="fr"><title>Platine</title><body>
+<p id="etat">Silence</p><audio id="a" loop></audio>
+<button id="b" aria-label="Lecture">&#9654;</button>
+<script>
+// 20 s de son très faible : Windows ne montre un lecteur que pour un vrai morceau.
+const n = 8000 * 20, d = new DataView(new ArrayBuffer(44 + n));
+const t = (o, s) => [...s].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+t(0, "RIFF"); d.setUint32(4, 36 + n, true); t(8, "WAVEfmt "); d.setUint32(16, 16, true);
+d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, 8000, true);
+d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true);
+t(36, "data"); d.setUint32(40, n, true);
+for (let i = 0; i < n; i++) d.setUint8(44 + i, 128 + 4 * Math.sin(i / 3));
+const a = document.getElementById("a"), b = document.getElementById("b"), e = document.getElementById("etat");
+a.src = URL.createObjectURL(new Blob([d.buffer], { type: "audio/wav" }));
+navigator.mediaSession.metadata = new MediaMetadata({ title: "Morceau d'essai", artist: "Personne" });
+b.onclick = () => a.paused ? a.play().catch((x) => { e.textContent = "" + x; }) : a.pause();
+a.onplay = () => { e.textContent = "Musique en cours"; b.setAttribute("aria-label", "Pause"); };
+a.onpause = () => { e.textContent = "Musique en pause"; b.setAttribute("aria-label", "Lecture"); };
+</script>"#;
+
+/// Une application faite avec Chromium, comme Tidal ou Claude : son bouton, puis les commandes
+/// multimédias de Windows, fenêtre réduite.
+#[test]
+fn la_musique_d_une_application_chromium() {
+    if std::env::var_os("EMBRYON_TEST_BUREAU").is_none() {
+        return;
+    }
+    let dossier = std::env::temp_dir().join(format!("platine-{}", std::process::id()));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let page = dossier.join("platine.html");
+    std::fs::write(&page, PAGE).unwrap();
+    let edge = ["ProgramFiles(x86)", "ProgramFiles"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|d| Path::new(&d).join("Microsoft/Edge/Application/msedge.exe"))
+        .find(|p| p.is_file())
+        .expect("Edge");
+    // Par « start » : cet intermédiaire se termine, Edge n'est plus l'enfant de ce test.
+    std::process::Command::new("cmd.exe")
+        .args(["/c", "start", ""])
+        .arg(edge)
+        .arg(format!("--app=file:///{}", page.display()).replace('\\', "/"))
+        .arg(format!(
+            "--user-data-dir={}",
+            dossier.join("profil").display()
+        ))
+        .args([
+            "--no-first-run",
+            "--autoplay-policy=no-user-gesture-required",
+        ])
+        .status()
+        .unwrap();
+    let mut b = Bureau::new(Windows::new().unwrap(), Garde::default(), Arc::new(|| true));
+    let jamais = |t: &str, d: &str| panic!("aucune question attendue : {t} / {d}");
+    let d = |application: &str, action: &str| Demande {
+        application: application.into(),
+        action: action.into(),
+        ..Default::default()
+    };
+    let t0 = Instant::now();
+    while !fenetres::lister()
+        .unwrap()
+        .iter()
+        .any(|f| f.titre.contains("Platine"))
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(40),
+            "Edge ne s'ouvre pas"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    b.agir(&d("platine", "reduire"), &jamais).unwrap();
+    let t = Instant::now();
+    let r = b.lire("platine", "").unwrap();
+    println!("lecture en {:?} : {}", t.elapsed(), r.reponse);
+    let t = Instant::now();
+    let r = b.agir(&d("platine", "lecture"), &jamais).unwrap();
+    println!("lecture de la musique en {:?} : {}", t.elapsed(), r.reponse);
+    std::thread::sleep(Duration::from_secs(2));
+    println!("{}", b.applications().unwrap().reponse);
+    for (action, attendu) in [
+        ("pause", "Musique en pause"),
+        ("lecture", "Musique en cours"),
+    ] {
+        let t = Instant::now();
+        // Sans nom : le lecteur que Windows connaît.
+        let r = b.agir(&d("", action), &jamais).unwrap();
+        println!("{action} en {:?} : {}", t.elapsed(), r.reponse);
+        let lu = b.lire("platine", "").unwrap().reponse.to_string();
+        assert!(lu.contains(attendu), "{lu}");
+    }
+    let r = b.agir(&d("platine", "fermer"), &jamais).unwrap();
+    println!("{}", r.reponse);
+}
