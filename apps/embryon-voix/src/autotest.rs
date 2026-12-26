@@ -565,9 +565,11 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
 
     // 7. Elle intervient avant la fin d'une longue phrase (casque) : s'il s'arrête, elle va
     //    au bout et sa phrase n'est pas perdue ; s'il continue, elle lui laisse la parole.
+    //    Elle parle assez longtemps pour qu'il reprenne avant sa fin, même après une pause.
     let (mot, _) = synth(
         EMBRYON,
-        "Attends, ce port est quatre fois plus lent que le premier.",
+        "Attends, ce port est quatre fois plus lent que le premier. Ta carte y perdrait une bonne \
+         partie de sa vitesse, et tu le verrais tout de suite dans les jeux.",
     )?;
     let debut =
         "Je voudrais installer la nouvelle carte dans le second port de la machine, parce que le \
