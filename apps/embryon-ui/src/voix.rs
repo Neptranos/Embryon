@@ -23,10 +23,36 @@ pub const CLE_EMPREINTE: &str = "empreinte_vocale";
 /// Numéros des messages dits : au-dessus de ceux que la page donne aux messages tapés.
 const PREMIER_NUMERO: u64 = 1 << 40;
 
-/// Consigne jointe à un message dit : la réponse sera lue, pas regardée.
-const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse sera lue par ta voix : \
-    réponds comme à l'oral, en une à quatre phrases courtes, sans titre, liste, tableau ni \
-    adresse. S'il faut du code ou un long détail, dis l'essentiel et propose de l'écrire à l'écran.";
+/// Ce qu'elle dit tout de suite avant une réflexion (`None`) ou un outil qui prend du temps.
+/// Les outils immédiats ne s'annoncent pas.
+fn annonce_orale(outil: Option<&str>, tour: usize) -> Option<&'static str> {
+    let choix: [&'static str; 3] = match outil {
+        None => ["Je réfléchis.", "Laisse-moi réfléchir.", "Voyons voir."],
+        Some(n) if n.starts_with("chercher") || n.contains("page") || n.contains("navig") => [
+            "Je cherche.",
+            "Je vais voir ça.",
+            "Je regarde sur Internet.",
+        ],
+        Some(n) if n.starts_with("regarder") || n.starts_with("voir") || n.starts_with("lire") => {
+            ["Je regarde.", "Voyons ça.", "Laisse-moi regarder."]
+        }
+        Some(n)
+            if [
+                "creer_",
+                "retoucher_",
+                "ecrire_projet",
+                "tester_",
+                "executer_",
+            ]
+            .iter()
+            .any(|d| n.starts_with(d)) =>
+        {
+            ["Je m'en occupe.", "Je m'y mets.", "C'est parti."]
+        }
+        Some(_) => return None,
+    };
+    Some(choix[tour % choix.len()])
+}
 
 /// Événement « voix » envoyé à la page.
 #[derive(Debug, Clone, Serialize)]
@@ -91,6 +117,8 @@ struct Etat {
     /// La réponse en cours est à dire.
     dire: bool,
     commencee: bool,
+    /// Annonces déjà dites (« Je regarde. »), pour en changer.
+    annonces: usize,
     /// Se mettre en veille une fois sa phrase finie.
     veille_apres: bool,
 }
@@ -210,6 +238,25 @@ impl Voix {
                 let mut e = self.etat.lock().unwrap();
                 e.dire = e.a_dire.remove(id);
                 e.commencee = false;
+            }
+            // Rien de dit encore, et ça va prendre du temps : ne pas le laisser dans le silence.
+            Event::Reflexion | Event::ToolCall { .. } => {
+                let mut e = self.etat.lock().unwrap();
+                if e.dire && !e.commencee {
+                    let outil = match ev {
+                        Event::ToolCall { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    };
+                    e.annonces += 1;
+                    if let (Some(texte), Some(s)) =
+                        (annonce_orale(outil, e.annonces), e.session.clone())
+                    {
+                        s.begin_answer();
+                        e.commencee = true;
+                        // L'espace dit que la phrase est finie : elle part tout de suite.
+                        s.say(&format!("{texte} "));
+                    }
+                }
             }
             Event::Token { text } => {
                 let mut e = self.etat.lock().unwrap();
@@ -385,7 +432,7 @@ impl Voix {
                     image,
                     id,
                     contexte: crate::humeur::reunir([
-                        Some(NOTE_ORALE.into()),
+                        Some(embryon_runtime::contexte::NOTE_ORALE.into()),
                         note_vision,
                         crate::humeur::note(&indices),
                     ]),
@@ -485,4 +532,21 @@ pub fn voix_empreinte(
         s.enroll();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annonces_selon_l_outil() {
+        assert_eq!(annonce_orale(None, 1), Some("Laisse-moi réfléchir."));
+        assert_eq!(annonce_orale(Some("chercher_web"), 0), Some("Je cherche."));
+        assert_eq!(
+            annonce_orale(Some("regarder_ecran"), 0),
+            Some("Je regarde.")
+        );
+        assert_eq!(annonce_orale(Some("creer_image"), 2), Some("C'est parti."));
+        assert_eq!(annonce_orale(Some("faire_un_geste"), 0), None);
+    }
 }

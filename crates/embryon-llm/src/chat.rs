@@ -163,6 +163,8 @@ pub struct ChatSession<'m> {
     close_pending: bool,
     /// Outils déclarés dans l'invite système.
     outils: Vec<ToolSpec>,
+    /// Outils ajoutés en cours de route, à annoncer avec le prochain message.
+    annonce: String,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
     /// Famille du modèle : format de conversation.
@@ -173,6 +175,8 @@ pub struct ChatSession<'m> {
     amorce: Vec<Turn>,
     /// Tokens de réflexion permis par réponse (0 = réflexion coupée).
     reflexion: usize,
+    /// Limite plus basse pour les prochaines réponses, selon la demande.
+    plafond: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
     /// La génération en cours continue un texte déjà commencé : ses premières lignes vides
@@ -242,10 +246,12 @@ impl<'e> Model<'e> {
             occupe: 0,
             close_pending: false,
             outils: Vec::new(),
+            annonce: String::new(),
             pending_call: None,
             stop: None,
             amorce: Vec::new(),
             reflexion: 0,
+            plafond: usize::MAX,
             direct: false,
             suite: false,
             entre_tours: false,
@@ -362,6 +368,12 @@ impl<'m> ChatSession<'m> {
     /// a été préparée sans réflexion).
     pub fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
+    }
+
+    /// Réflexion permise aux prochaines réponses, en tokens, dans la limite donnée à
+    /// [`preparer`](Self::preparer).
+    pub fn plafonner_reflexion(&mut self, tokens: usize) {
+        self.plafond = tokens;
     }
 
     /// Nombre de tokens d'un texte.
@@ -580,6 +592,8 @@ impl<'m> ChatSession<'m> {
         self.close_pending = false;
         self.entre_tours = false;
         self.pending_call = None;
+        // Un contexte neuf déclare tous ses outils en tête.
+        self.annonce.clear();
         self.sampler.reset();
     }
 
@@ -591,6 +605,16 @@ impl<'m> ChatSession<'m> {
         }
         self.outils = tools.to_vec();
         Ok(())
+    }
+
+    /// Ajoute des outils à une conversation commencée, sans la relire : ils sont annoncés par
+    /// un tour du système avant le prochain message.
+    pub fn ajouter_outils(&mut self, consignes: &str, outils: &[ToolSpec]) {
+        self.outils.extend(outils.iter().cloned());
+        if self.n_past > 0 {
+            let tours = self.famille.entete(consignes, outils, 0);
+            self.annonce.push_str(&self.famille.tours(&tours));
+        }
     }
 
     /// Un nouveau message arrive alors qu'un appel d'outil attendait sa réponse :
@@ -639,6 +663,23 @@ impl<'m> ChatSession<'m> {
         }
     }
 
+    /// Donne le résultat d'un outil, puis un nouveau message ([`ask`](Self::ask)) : pour des
+    /// outils qui viennent d'être ajoutés, par exemple.
+    pub fn ask_apres_outil(
+        &mut self,
+        nom: &str,
+        resultat: &serde_json::Value,
+        user: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        let clos = self.famille.resultat_clos(nom, resultat);
+        self.pending_call = None;
+        self.close_pending = true;
+        let text = clos + &self.turn_text(user);
+        self.eval_text(text, max_tokens, on_text)
+    }
+
     /// Tokens occupés dans le contexte.
     pub fn ctx_used(&self) -> usize {
         self.occupe
@@ -646,7 +687,7 @@ impl<'m> ChatSession<'m> {
 
     /// Construit le texte du tour de l'utilisateur (fermeture du tour précédent,
     /// invite système au premier tour, ouverture du tour du modèle).
-    fn turn_text(&self, user: &str) -> String {
+    fn turn_text(&mut self, user: &str) -> String {
         let mut text = String::new();
         if self.close_pending {
             text.push_str(self.famille.fin_tour());
@@ -661,6 +702,7 @@ impl<'m> ChatSession<'m> {
             role: Role::User,
             content: user.to_owned(),
         });
+        text.push_str(&std::mem::take(&mut self.annonce));
         text.push_str(&self.rendre(&turns));
         text
     }
@@ -1123,7 +1165,13 @@ impl<'m> ChatSession<'m> {
             .tokenize(pensee_ferme.as_bytes(), false, true)
             .first()
             .copied();
-        let budget = self.famille.budget_pensee(self.volonte(), max_tokens);
+        let budget = self
+            .famille
+            .budget_pensee(self.volonte(), max_tokens)
+            .min(self.plafond.max(64));
+        // Ses dernières pensées, pour voir si elles se répètent.
+        let mut rumine = String::new();
+        let mut boucle = false;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -1133,7 +1181,7 @@ impl<'m> ChatSession<'m> {
                 break;
             }
             let tok = match fin_pensee {
-                Some(f) if dans_pensee && pensees >= budget => f,
+                Some(f) if dans_pensee && (boucle || pensees >= budget) => f,
                 _ => self.sampler.sample(&self.ctx, last_idx),
             };
             self.sampler.accept(tok);
@@ -1174,6 +1222,8 @@ impl<'m> ChatSession<'m> {
                 // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
                 // (`on_text("")` demande à l'affichage d'effacer ce qui a été montré).
                 dans_pensee = false;
+                boucle = false;
+                rumine.clear();
                 let _ = utf8.flush();
                 if !answer.is_empty() {
                     efface += answer.len();
@@ -1183,6 +1233,11 @@ impl<'m> ChatSession<'m> {
             } else if dans_pensee {
                 // Réflexion : comptée, jamais montrée.
                 pensees += 1;
+                rumine.push_str(&String::from_utf8_lossy(&special));
+                if pensees % 32 == 0 && tourne_en_rond(&rumine) {
+                    tracing::info!("réflexion arrêtée après {pensees} tokens : elle se répète");
+                    boucle = true;
+                }
             } else if !vocab.is_control(tok) {
                 let mut piece = utf8.push(&vocab.token_to_piece(tok, false, None));
                 if answer.is_empty() && !self.suite {
@@ -1226,6 +1281,15 @@ impl<'m> ChatSession<'m> {
             },
         ))
     }
+}
+
+/// Un texte dont la fin est déjà deux fois plus haut : il n'avance plus.
+fn tourne_en_rond(texte: &str) -> bool {
+    let Some((debut, _)) = texte.char_indices().rev().nth(59) else {
+        return false;
+    };
+    let fin = &texte[debut..];
+    fin.split_whitespace().count() >= 4 && texte.matches(fin).count() >= 3
 }
 
 /// Longueur du début commun à deux suites de tokens.
@@ -1309,6 +1373,16 @@ impl<'e> Model<'e> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pensees_qui_se_repetent() {
+        let phrase =
+            "Je devrais peut-être rouvrir la page, puis cliquer sur le bouton rechercher. ";
+        assert!(!tourne_en_rond(phrase));
+        assert!(!tourne_en_rond(&phrase.repeat(2)));
+        assert!(tourne_en_rond(&phrase.repeat(3)));
+        assert!(!tourne_en_rond(&"0, ".repeat(3)));
+    }
 
     #[test]
     fn gemma4_format_matches_official_template() {

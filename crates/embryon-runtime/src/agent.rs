@@ -4,6 +4,7 @@
 //! moteur llama.cpp, la mémoire et la conversation vivent tous sur ce fil, ce qui
 //! évite tout partage de modèles entre fils.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -560,6 +561,28 @@ impl Discussion {
         contexte::outils_declares(&tous, &self.groupes)
     }
 
+    /// Charge un groupe d'outils sans relire la conversation (une dizaine de secondes) : ils
+    /// sont annoncés avec le prochain message.
+    fn ajouter_groupe(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        tools: Option<&dyn ToolBox>,
+        nom: &'static str,
+    ) {
+        let (Some(t), true) = (tools, self.groupes.insert(nom)) else {
+            return;
+        };
+        let mut tous = t.specs();
+        tous.extend(crate::outils_agent::specs());
+        session.ajouter_outils(
+            &format!(
+                "Nouveaux outils, à ta disposition dès maintenant.\n{}",
+                t.consignes_groupe(nom)
+            ),
+            &contexte::outils_du_groupe(&tous, nom),
+        );
+    }
+
     /// Prépare une session dont l'état va être restauré (rien n'est rejoué).
     fn declarer(&self, session: &mut ChatSession<'_>, tools: Option<&dyn ToolBox>) {
         session.preparer(
@@ -653,7 +676,12 @@ impl Discussion {
         image: Option<&[u8]>,
         emit: &dyn Fn(Event),
     ) -> Result<(String, embryon_llm::GenStats)> {
+        let debut = Instant::now();
+        let premier = Cell::new(None);
         let on_token = |piece: &str| {
+            if premier.get().is_none() && !piece.trim().is_empty() {
+                premier.set(Some(debut.elapsed()));
+            }
             emit(Event::Token {
                 text: piece.to_owned(),
             })
@@ -661,6 +689,10 @@ impl Discussion {
         if let Some(t) = tools.as_mut() {
             t.debut_reponse();
         }
+        let _duree = Duree {
+            debut,
+            premier: &premier,
+        };
         let mut answer = String::new();
         let mut etapes = 0;
         let mut reprises = 0;
@@ -671,6 +703,8 @@ impl Discussion {
         let mut suite_prevue = false;
         // Ce que les outils ont déjà donné, pour une reprise en contexte neuf.
         let mut acquis: Vec<String> = Vec::new();
+        // Appels ratés depuis la dernière réussite : les refaire à l'identique ne sert à rien.
+        let mut rates: Vec<(String, serde_json::Map<String, serde_json::Value>)> = Vec::new();
         let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
         let mut message = prompt.to_owned();
         'demande: loop {
@@ -780,25 +814,55 @@ impl Discussion {
                 etapes += 1;
                 if call.name == contexte::OUTIL_ACTIVER {
                     let voulu = call.str("groupe").and_then(contexte::groupe);
-                    if let Some(g) = voulu.filter(|g| self.groupes.insert(g.nom)) {
-                        // Les outils se déclarent en tête de contexte : on le refait.
-                        self.reconstruire(session, tools.as_deref(), emit);
+                    if let Some(g) = voulu.filter(|g| !self.groupes.contains(g.nom)) {
+                        self.ajouter_groupe(session, tools.as_deref(), g.nom);
+                        let r = session.ask_apres_outil(
+                            &call.name,
+                            &serde_json::json!({ "charge": g.nom }),
+                            "[Note du système, pas écrite par Jérémie : ces outils sont prêts. \
+                             Continue sa demande avec eux, sans annoncer que tu les as chargés.]",
+                            REPONSE_MAX,
+                            on_token,
+                        );
                         acquis.push(format!("outils « {} » chargés, sers-t'en", g.nom));
-                        images = image.map(<[u8]>::to_vec).into_iter().collect();
-                        message = reprise(prompt, &acquis);
-                        continue 'demande;
+                        match r {
+                            Ok((suite, s2)) => {
+                                ajouter(&mut answer, &suite);
+                                texte = suite;
+                                stats = s2;
+                                continue;
+                            }
+                            Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
+                                reprises += 1;
+                                self.reconstruire(session, tools.as_deref(), emit);
+                                images = image.map(<[u8]>::to_vec).into_iter().collect();
+                                message = reprise(prompt, &acquis);
+                                continue 'demande;
+                            }
+                            Err(e) => return Err(e),
+                        }
                     }
                 }
                 emit(Event::ToolCall {
                     name: call.name.clone(),
                     args: serde_json::Value::Object(call.args.clone()),
                 });
+                let debut_outil = Instant::now();
                 let out = match tools.as_mut() {
                     _ if etapes > MAX_ETAPES => ToolOutput::erreur(
                         "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
                     ),
-                    _ if call.name == contexte::OUTIL_ACTIVER => {
-                        ToolOutput::erreur("groupe inconnu ou déjà chargé")
+                    _ if call.name == contexte::OUTIL_ACTIVER => ToolOutput::erreur(
+                        "groupe inconnu, ou déjà chargé : ses outils sont prêts, sers-t'en",
+                    ),
+                    _ if rates
+                        .iter()
+                        .any(|(n, a)| *n == call.name && *a == call.args) =>
+                    {
+                        ToolOutput::erreur(
+                            "tu viens de le faire exactement ainsi, sans succès : change \
+                             d'approche, ou dis ce qui bloque",
+                        )
                     }
                     Some(t) => crate::outils_agent::call(&call, memory, Some(t.as_ref()))
                         .unwrap_or_else(|| t.call(&call)),
@@ -818,6 +882,19 @@ impl Discussion {
                     ok: out.ok,
                     resume: out.resume.clone(),
                 });
+                tracing::info!(
+                    "étape {etapes} : {} ; puis {} ({}) en {:.1} s",
+                    compte(&stats),
+                    call.name,
+                    if out.ok { "réussi" } else { "raté" },
+                    debut_outil.elapsed().as_secs_f32(),
+                );
+                if out.ok {
+                    rates.clear();
+                } else {
+                    rates.push((call.name.clone(), call.args.clone()));
+                }
+                session.plafonner_reflexion(contexte::REFLEXION_APRES_OUTIL);
                 let mut response =
                     contexte::borner(&out.response, session.n_ctx() / 4, &|t| session.compter(t));
                 if out.ok && call.name == "afficher" {
@@ -830,9 +907,15 @@ impl Discussion {
                 if let (false, Some(o)) = (out.ok, response.as_object_mut()) {
                     o.insert(
                         "consigne".into(),
-                        "Dis à Jérémie cette raison exacte et le remède indiqué, sans en \
-                         supposer d'autre."
-                            .into(),
+                        if rates.len() >= 3 {
+                            "Trois essais ratés de suite : arrête d'essayer. Dis à Jérémie en une \
+                             phrase ce que tu as tenté, la raison exacte de l'échec, et ce que tu \
+                             proposes."
+                        } else {
+                            "Dis à Jérémie cette raison exacte et le remède indiqué, sans en \
+                             supposer d'autre."
+                        }
+                        .into(),
                     );
                 }
                 let images_ok = !out.images.is_empty()
@@ -888,6 +971,33 @@ impl Discussion {
             }
         }
     }
+}
+
+/// Note dans le journal, à la fin d'une réponse, combien Jérémie a attendu.
+struct Duree<'a> {
+    debut: Instant,
+    premier: &'a Cell<Option<Duration>>,
+}
+
+impl Drop for Duree<'_> {
+    fn drop(&mut self) {
+        let premier = match self.premier.get() {
+            Some(d) => format!("{:.1} s", d.as_secs_f32()),
+            None => "jamais".into(),
+        };
+        tracing::info!(
+            "réponse en {:.1} s, premier mot : {premier}",
+            self.debut.elapsed().as_secs_f32()
+        );
+    }
+}
+
+/// Lecture et écriture d'une étape, pour le journal. Jamais le contenu : il est en clair.
+fn compte(s: &embryon_llm::GenStats) -> String {
+    format!(
+        "{} tokens lus à {:.0}/s, {} écrits à {:.0}/s dont {} de réflexion, contexte {}",
+        s.prompt_tokens, s.prompt_tps, s.gen_tokens, s.gen_tps, s.pensees, s.ctx_used
+    )
 }
 
 /// Ce que Jérémie lit si le modèle n'a rien écrit, même relancé.
@@ -1709,17 +1819,16 @@ fn run(
                                 r
                             } else {
                                 // Outils dont cette demande a sans doute besoin.
-                                let mut neuf = false;
                                 if tools.is_some() {
                                     for g in contexte::groupes_pour(&text) {
-                                        neuf |= disc.groupes.insert(g);
+                                        disc.ajouter_groupe(&mut session, tools.as_deref(), g);
                                     }
                                 }
                                 // Garder de quoi répondre, sinon résumer d'abord.
                                 let place = session.n_ctx() / 4;
                                 let plein = session.ctx_used() + session.compter(&prompt) + place
                                     > session.n_ctx();
-                                if neuf || plein || session.ctx_used() == 0 {
+                                if plein || session.ctx_used() == 0 {
                                     disc.reconstruire(&mut session, tools.as_deref(), emit);
                                     deleguees.clear(); // déjà dans le fil rejoué
                                 }
@@ -1733,10 +1842,14 @@ fn run(
                                     }
                                     prompt = format!("{avant}\n{prompt}");
                                 }
-                                let reflechir =
-                                    disc.reflexion > 0 && contexte::merite_reflexion(&text);
-                                session.set_direct(!reflechir);
-                                if reflechir {
+                                let oral = notes
+                                    .as_ref()
+                                    .is_some_and(|n| n.contains(contexte::NOTE_ORALE));
+                                let reflexion =
+                                    contexte::reflexion_pour(&text, oral).min(disc.reflexion);
+                                session.set_direct(reflexion == 0);
+                                session.plafonner_reflexion(reflexion);
+                                if reflexion > 0 {
                                     emit(Event::Reflexion);
                                 }
                                 disc.repondre(
@@ -1755,6 +1868,7 @@ fn run(
                                 conversation,
                                 std::mem::take(&mut disc.poses),
                             )?;
+                            tracing::info!("dernière étape : {}", compte(&stats));
                             memory.add_message(conversation, "user", &said)?;
                             let garde = if stats.interrompue {
                                 format!("{answer}\n[réponse arrêtée par Jérémie]")
