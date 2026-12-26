@@ -3,7 +3,9 @@
 Un vrai GGUF que llama.cpp charge, mais qui écrit des lettres au hasard : il permet de
 tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte graphique.
 - `bavard.gguf` ne finit presque jamais sa réponse ;
-- `bref.gguf` la finit au bout de quelques dizaines de lettres.
+- `bref.gguf` la finit au bout de quelques dizaines de lettres ;
+- `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
+  écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
 Usage : pip install gguf numpy ; python modele-minuscule.py <dossier>
 """
@@ -25,12 +27,34 @@ SPECIAUX = [
 LETTRES = "▁abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'()[]{}-_/éèàùç"
 
 
-def fabriquer(chemin: Path, longueur: int) -> None:
+def vocabulaire() -> list:
     T = gguf.TokenType
     jetons = [("<unk>", T.UNKNOWN), ("<s>", T.CONTROL), ("</s>", T.CONTROL)]
     jetons += [(f"<0x{i:02X}>", T.BYTE) for i in range(256)]
     jetons += [(s, T.CONTROL) for s in SPECIAUX]
-    jetons += [(c, T.NORMAL) for c in LETTRES]
+    return jetons + [(c, T.NORMAL) for c in LETTRES]
+
+
+def ecrire_vocabulaire(w: gguf.GGUFWriter, jetons: list) -> None:
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t for t, _ in jetons])
+    w.add_token_scores([0.0] * len(jetons))
+    w.add_token_types([int(k) for _, k in jetons])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_unk_token_id(0)
+    w.add_add_space_prefix(False)
+
+
+def fermer(w: gguf.GGUFWriter) -> None:
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
+def fabriquer(chemin: Path, longueur: int) -> None:
+    jetons = vocabulaire()
     n = len(jetons)
 
     w = gguf.GGUFWriter(str(chemin), "llama")
@@ -43,14 +67,7 @@ def fabriquer(chemin: Path, longueur: int) -> None:
     w.add_layer_norm_rms_eps(1e-5)
     w.add_rope_dimension_count(DIM)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
-    w.add_tokenizer_model("llama")
-    w.add_token_list([t for t, _ in jetons])
-    w.add_token_scores([0.0] * n)
-    w.add_token_types([int(k) for _, k in jetons])
-    w.add_bos_token_id(1)
-    w.add_eos_token_id(2)
-    w.add_unk_token_id(0)
-    w.add_add_space_prefix(False)
+    ecrire_vocabulaire(w, jetons)
 
     # Attention et couche dense nulles : l'état reste l'embedding (que des 1), donc le
     # score d'un jeton est la somme de sa ligne de sortie. Lettres : 0 ; le reste : jamais,
@@ -68,13 +85,53 @@ def fabriquer(chemin: Path, longueur: int) -> None:
         w.add_tensor(f"blk.0.{nom}.weight", zero)
     for nom in ("attn_norm", "ffn_norm"):
         w.add_tensor(f"blk.0.{nom}.weight", un)
-    w.write_header_to_file()
-    w.write_kv_data_to_file()
-    w.write_tensors_to_file()
-    w.close()
+    fermer(w)
+
+
+def fabriquer_glissant(chemin: Path, fenetre: int) -> None:
+    jetons = vocabulaire()
+    n = len(jetons)
+    couches = 6  # les cinq premières glissent, la sixième voit tout (comme Gemma 3)
+    w = gguf.GGUFWriter(str(chemin), "gemma3")
+    w.add_context_length(CTX)
+    w.add_embedding_length(DIM)
+    w.add_block_count(couches)
+    w.add_feed_forward_length(2 * DIM)
+    w.add_head_count(2)
+    w.add_head_count_kv(2)
+    w.add_key_length(DIM)
+    w.add_value_length(DIM)
+    w.add_layer_norm_rms_eps(1e-6)
+    w.add_sliding_window(fenetre)
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    ecrire_vocabulaire(w, jetons)
+
+    hasard = np.random.default_rng(7)
+
+    def poids(lignes: int, colonnes: int) -> np.ndarray:
+        return hasard.normal(0, 1 / math.sqrt(colonnes), (lignes, colonnes)).astype(np.float32)
+
+    un = np.ones(DIM, dtype=np.float32)
+    entree = poids(n, DIM)
+    entree[: n - len(LETTRES)] *= 0.05  # n'écrire presque que des lettres
+    w.add_tensor("token_embd.weight", entree)
+    w.add_tensor("output_norm.weight", un)
+    for c in range(couches):
+        for nom in ("attn_q", "attn_k", "attn_v"):
+            w.add_tensor(f"blk.{c}.{nom}.weight", poids(2 * DIM, DIM))
+        w.add_tensor(f"blk.{c}.attn_output.weight", poids(DIM, 2 * DIM))
+        w.add_tensor(f"blk.{c}.ffn_gate.weight", poids(2 * DIM, DIM))
+        w.add_tensor(f"blk.{c}.ffn_up.weight", poids(2 * DIM, DIM))
+        w.add_tensor(f"blk.{c}.ffn_down.weight", poids(DIM, 2 * DIM))
+        for nom in ("attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm"):
+            w.add_tensor(f"blk.{c}.{nom}.weight", un)
+        for nom in ("attn_q_norm", "attn_k_norm"):
+            w.add_tensor(f"blk.{c}.{nom}.weight", un)
+    fermer(w)
 
 
 if __name__ == "__main__":
     dossier = Path(sys.argv[1])
     fabriquer(dossier / "bavard.gguf", 1_000_000)
     fabriquer(dossier / "bref.gguf", 60)
+    fabriquer_glissant(dossier / "glissant.gguf", 64)

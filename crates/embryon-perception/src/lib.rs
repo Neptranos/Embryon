@@ -17,3 +17,4 @@ pub mod image_util;
 pub use accessoires::{lister as lister_accessoires, Accessoire, Changement};
 pub use capteurs::{Capteur, Capteurs, EtatCapteur};
 pub use decouverte::{decouvrir, Appareil};
+pub use image_util::{detailler, reduire};

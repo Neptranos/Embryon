@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Réglages de la voix.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -36,6 +37,10 @@ pub struct VoiceConfig {
     pub barge_in_threshold: f32,
     /// Durée de parole (secondes) nécessaire pour décider d'une interruption.
     pub barge_in_s: f32,
+    /// Transcrire une longue phrase avant sa fin ([`crate::Heard::EnCours`]) : réglé par la
+    /// fenêtre (`[fenetre] interventions`).
+    #[serde(skip)]
+    pub en_cours: bool,
     /// Sensibilité de la détection de parole (0 à 1 ; plus haut = moins sensible).
     pub vad_threshold: f32,
     /// Micro à utiliser (début du nom) ; sinon le micro par défaut de Windows.
@@ -63,10 +68,11 @@ impl Default for VoiceConfig {
             tts_steps: 8,
             threads: 4,
             speaker_threshold: 0.5,
-            idle_timeout_s: 60.0,
+            idle_timeout_s: 180.0,
             barge_in: true,
             barge_in_threshold: 0.4,
             barge_in_s: 0.5,
+            en_cours: false,
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
@@ -116,6 +122,8 @@ pub struct Download {
     pub url: &'static str,
     /// Fichier ou dossier attendu dans le dossier des modèles vocaux.
     pub target: &'static str,
+    /// Empreinte SHA-256 du fichier téléchargé : autre chose est refusé.
+    pub sha256: &'static str,
     /// Taille approximative (Mo), pour information.
     pub size_mb: u32,
 }
@@ -140,6 +148,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/asr-models/silero_vad.onnx"
         ),
         target: VAD_FILE,
+        sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
         size_mb: 1,
     },
     Download {
@@ -149,6 +158,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
         ),
         target: SPEAKER_FILE,
+        sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
         size_mb: 27,
     },
     Download {
@@ -158,6 +168,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
         ),
         target: TTS_DIR,
+        sha256: "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
         size_mb: 129,
     },
     Download {
@@ -167,6 +178,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
         ),
         target: STT_DIR,
+        sha256: "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
         size_mb: 460,
     },
     Download {
@@ -176,6 +188,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/1e08e6a23401048648a9fdcfde2f89348215c2a7/languages/french/model.safetensors"
         ),
         target: "pocket-tts-fr/model.safetensors",
+        sha256: "56366cfed6c25bfcd3bf4c61e66e06efaf52e78a5d06e1dcade1c588495bc699",
         size_mb: 219,
     },
     Download {
@@ -185,6 +198,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/8843db76457a91db32077edf8dfcd1c0e3e755fd/languages/french/tokenizer.json"
         ),
         target: "pocket-tts-fr/tokenizer.json",
+        sha256: "6211acffe9cb95172f71f0051f18e26ea305b2b32ea00b331ee976551c70887f",
         size_mb: 1,
     },
     Download {
@@ -194,6 +208,7 @@ pub const DOWNLOADS: &[Download] = &[
             "/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/french/embeddings/estelle.safetensors"
         ),
         target: "pocket-tts-fr/estelle.safetensors",
+        sha256: "d9efd55657f74ba9483caec23f9fd1d155e121b058feef86af3760d54ea8aa15",
         size_mb: 8,
     },
 ];
@@ -259,6 +274,7 @@ impl ModelPaths {
                 .arg(&dest)
                 .arg(d.url))
             .with_context(|| format!("téléchargement de {}", d.url))?;
+            verifier(&dest, d.sha256)?;
             if file.ends_with(".tar.bz2") {
                 run(Command::new("tar")
                     .arg("-xjf")
@@ -280,6 +296,20 @@ impl ModelPaths {
         }
         Ok(())
     }
+}
+
+/// Refuse (et efface) un fichier qui n'est pas exactement celui attendu.
+fn verifier(fichier: &Path, attendue: &str) -> Result<()> {
+    let mut calcul = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(fichier)?, &mut calcul)?;
+    if format!("{:x}", calcul.finalize()) != attendue {
+        std::fs::remove_file(fichier).ok();
+        bail!(
+            "{} ne correspond pas au fichier attendu (abîmé ou modifié) : effacé",
+            fichier.display()
+        );
+    }
+    Ok(())
 }
 
 /// Sous Windows, les `curl.exe` et `tar.exe` du système (System32) : un autre
@@ -310,6 +340,18 @@ fn run(cmd: &mut Command) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fichier_modifie_refuse() {
+        let f = std::env::temp_dir().join(format!("embryon-empreinte-{}", std::process::id()));
+        std::fs::write(&f, b"abc").unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verifier(&f, abc).is_ok());
+        std::fs::write(&f, b"abd").unwrap();
+        assert!(verifier(&f, abc).is_err());
+        assert!(!f.exists());
+        assert!(DOWNLOADS.iter().all(|d| d.sha256.len() == 64));
+    }
 
     #[test]
     fn section_voix() {

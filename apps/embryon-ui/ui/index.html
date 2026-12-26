@@ -14,13 +14,13 @@
       <h1>Embryon</h1>
       <p id="verrou-texte" class="discret">Ouverture du coffre…</p>
       <form id="form-verrou" hidden>
-        <input id="mdp" type="password" placeholder="Mot de passe" autocomplete="current-password" autofocus>
-        <input id="mdp2" type="password" placeholder="Confirme le mot de passe" autocomplete="new-password" hidden>
-        <input id="code-secours" type="text" placeholder="Code de secours (XXXXX-XXXXX-…)" hidden>
+        <input id="mdp" type="password" placeholder="Mot de passe" aria-label="Mot de passe" autocomplete="current-password" autofocus>
+        <input id="mdp2" type="password" placeholder="Confirme le mot de passe" aria-label="Confirme le mot de passe" autocomplete="new-password" hidden>
+        <input id="code-secours" type="text" placeholder="Code de secours (XXXXX-XXXXX-…)" aria-label="Code de secours" hidden>
         <button id="btn-verrou" type="submit">Ouvrir</button>
         <a id="lien-secours" href="#">Mot de passe oublié ?</a>
       </form>
-      <p id="verrou-erreur" class="erreur"></p>
+      <p id="verrou-erreur" class="erreur" role="alert"></p>
     </div>
   </section>
 
@@ -51,26 +51,38 @@
       <div id="etat-voix" hidden></div>
       <div id="capteurs" title="Interrupteurs des capteurs : un clic allume ou coupe. Le voyant clignote quand Embryon s'en sert."></div>
       <div class="actions">
-        <button id="btn-avatar" class="secondaire" title="Montrer ou ranger la lumière d'Embryon sur le bureau">✨</button>
+        <button id="btn-avatar" class="secondaire" title="Montrer ou ranger la lumière d'Embryon sur le bureau" aria-label="Lumière d'Embryon">✨</button>
         <button id="btn-navigateur" class="secondaire" title="Montrer le navigateur d'Embryon">Navigateur</button>
-        <button id="btn-reset" class="secondaire" title="Oublier la conversation en cours">Nouvelle discussion</button>
+        <button id="btn-historique" class="secondaire" title="Relire ou reprendre une conversation passée">Conversations</button>
+        <button id="btn-reset" class="secondaire" title="Commencer une nouvelle discussion (celle-ci reste dans Conversations)">Nouvelle discussion</button>
         <button id="btn-souvenirs" class="secondaire">Souvenirs</button>
+        <button id="btn-savoir" class="secondaire" title="Documents, tâches de fond, experts et charte">Savoir</button>
         <button id="btn-journal" class="secondaire" title="Pages visitées, capteurs, validations">Journal</button>
+        <button id="btn-verrouiller" class="secondaire" title="Verrouiller Embryon" aria-label="Verrouiller">🔒</button>
+        <button id="btn-reglages" class="secondaire" title="Réglages" aria-label="Réglages">⚙</button>
       </div>
     </header>
+    <div id="bandeau-voix" role="status" hidden>
+      <span id="bandeau-texte"></span>
+      <button id="bandeau-action" type="button"></button>
+    </div>
     <div id="corps">
     <div id="colonne-chat">
-    <main id="fil"></main>
+    <main id="fil" aria-label="Discussion" aria-live="polite" aria-relevant="additions" tabindex="-1"></main>
     <footer>
       <div id="piece-jointe" hidden><img id="apercu" alt=""><button id="btn-retirer-image" class="lien">retirer</button></div>
+      <div id="intervention" role="status" hidden>
+        <span id="intervention-texte"></span>
+        <button id="intervention-fermer" type="button" class="secondaire" aria-label="Fermer">✕</button>
+      </div>
       <form id="form-message">
         <label id="btn-image" class="secondaire" title="Joindre une image ou une vidéo">🖼
           <input id="fichier-image" type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.docx,.pptx,.xlsx,.xls,.odt,.odp,.ods,.epub" hidden>
         </label>
-        <button id="btn-capture-ecran" type="button" class="secondaire" title="Montrer mon écran à Embryon (capture jointe au message)">🖥</button>
-        <button id="btn-capture-camera" type="button" class="secondaire" title="Prendre une photo avec la caméra (jointe au message)">📷</button>
-        <button id="btn-vision" type="button" class="secondaire">👁</button>
-        <textarea id="message" rows="1" placeholder="Écris à Embryon…" title="Entrée pour envoyer, Maj+Entrée pour aller à la ligne"></textarea>
+        <button id="btn-capture-ecran" aria-label="Joindre une capture de l'écran" type="button" class="secondaire" title="Montrer mon écran à Embryon (capture jointe au message)">🖥</button>
+        <button id="btn-capture-camera" aria-label="Joindre une photo de la caméra" type="button" class="secondaire" title="Prendre une photo avec la caméra (jointe au message)">📷</button>
+        <button id="btn-vision" aria-label="Vision en direct" type="button" class="secondaire">👁</button>
+        <textarea id="message" aria-label="Message pour Embryon" rows="1" placeholder="Écris à Embryon…" title="Entrée pour envoyer, Maj+Entrée pour aller à la ligne"></textarea>
         <button id="btn-stop" type="button" class="secondaire" title="Arrêter la réponse (Échap)" hidden>⏹ Stop</button>
         <button id="btn-envoyer" type="submit">Envoyer</button>
       </form>
@@ -80,11 +92,11 @@
     <!-- Navigateur d'Embryon : onglet intégré (WebView2) posé sur #nav-vue, Shields de Brave -->
     <aside id="panneau-nav" hidden>
       <div class="nav-barre">
-        <button id="nav-retour" class="secondaire" title="Page précédente">←</button>
-        <form id="form-adresse"><input id="nav-adresse" placeholder="Adresse ou recherche" spellcheck="false"></form>
+        <button id="nav-retour" aria-label="Page précédente" class="secondaire" title="Page précédente">←</button>
+        <form id="form-adresse"><input id="nav-adresse" aria-label="Adresse ou recherche" placeholder="Adresse ou recherche" spellcheck="false"></form>
         <span id="nav-shields" class="badge" title="Pubs et traqueurs bloqués par les Shields">🛡 0</span>
         <span id="nav-controle" class="badge">Embryon a la main</span>
-        <button id="nav-fermer" class="lien" title="Cacher le panneau">✕</button>
+        <button id="nav-fermer" aria-label="Cacher le navigateur" class="lien" title="Cacher le panneau">✕</button>
       </div>
       <div id="nav-vue">
         <p id="nav-vide" class="discret">Le navigateur s'ouvre à la première recherche d'Embryon, ou avec la barre d'adresse.</p>
@@ -93,24 +105,47 @@
     </div>
 
     <!-- Validations demandées à Jérémie -->
-    <div id="validations"></div>
+    <div id="validations" role="region" aria-label="Demandes d'accord" aria-live="assertive"></div>
 
-    <aside id="panneau-souvenirs" hidden>
+    <aside id="panneau-souvenirs" class="panneau" aria-label="Souvenirs" hidden>
       <div class="panneau-tete">
         <h2>Souvenirs</h2>
-        <button id="btn-fermer-souvenirs" class="lien">fermer</button>
+        <button class="lien fermer-panneau">fermer</button>
       </div>
-      <input id="recherche-souvenirs" type="search" placeholder="Chercher…">
-      <form id="form-retenir"><input id="texte-retenir" placeholder="Retenir quelque chose…"><button>+</button></form>
+      <input id="recherche-souvenirs" aria-label="Chercher un souvenir" type="search" placeholder="Chercher…">
+      <form id="form-retenir"><input id="texte-retenir" aria-label="Retenir quelque chose" placeholder="Retenir quelque chose…"><button aria-label="Retenir">+</button></form>
       <ul id="liste-souvenirs"></ul>
     </aside>
 
-    <aside id="panneau-journal" class="panneau" hidden>
+    <aside id="panneau-historique" class="panneau" aria-label="Conversations passées" hidden>
+      <div class="panneau-tete"><h2>Conversations</h2><button class="lien fermer-panneau">fermer</button></div>
+      <input id="recherche-historique" type="search" placeholder="Chercher dans toutes les conversations…" aria-label="Chercher dans les conversations">
+      <ul id="liste-historique" class="liste"></ul>
+    </aside>
+
+    <aside id="panneau-savoir" class="panneau" aria-label="Savoir d'Embryon" hidden>
+      <div class="panneau-tete"><h2>Savoir</h2><button class="lien fermer-panneau">fermer</button></div>
+      <div class="defile">
+        <h3>Tâches de fond</h3><ul id="liste-taches" class="liste"></ul>
+        <h3>Documents</h3><ul id="liste-documents" class="liste"></ul>
+        <h3>Experts appris</h3><ul id="liste-experts" class="liste"></ul>
+        <details><summary>Sa charte</summary><div id="texte-charte" class="texte"></div></details>
+      </div>
+    </aside>
+
+    <aside id="panneau-reglages" class="panneau" aria-label="Réglages" hidden>
+      <div class="panneau-tete"><h2>Réglages</h2><button class="lien fermer-panneau">fermer</button></div>
+      <div id="liste-reglages" class="defile"></div>
+      <p id="reglages-etat" class="discret" role="status"></p>
+      <button id="btn-sauvegarder" class="secondaire" type="button">Copier le coffre maintenant</button>
+    </aside>
+
+    <aside id="panneau-journal" class="panneau" aria-label="Journal" hidden>
       <div class="panneau-tete">
         <h2>Journal</h2>
-        <button id="btn-fermer-journal" class="lien">fermer</button>
+        <button class="lien fermer-panneau">fermer</button>
       </div>
-      <select id="filtre-journal">
+      <select id="filtre-journal" aria-label="Genre">
         <option value="">Tout</option>
         <option value="navigation">Pages visitées</option>
         <option value="outil">Outils utilisés</option>
@@ -122,6 +157,13 @@
     </aside>
   </section>
 
+  <script src="lib/marked.js"></script>
+  <script src="lib/purify.js"></script>
+  <script src="lib/highlight.js"></script>
+  <script src="lib/katex.js"></script>
+<script src="texte.js"></script>
   <script src="app.js"></script>
+  <script src="elements.js"></script>
+<script src="panneaux.js"></script>
 </body>
 </html>

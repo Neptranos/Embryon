@@ -182,6 +182,73 @@ pub fn is_sleep_request(heard: &str) -> bool {
     })
 }
 
+/// Demande de se taire, seule dans la phrase (« stop », « attends », « tais-toi »…).
+pub fn is_stop_request(heard: &str) -> bool {
+    let n = normalize(heard);
+    let mut mots: Vec<&str> = n
+        .split(' ')
+        .filter(|m| !matches!(*m, "embryon" | "non" | "ok" | "euh" | "merci" | "oh" | "eh"))
+        .collect();
+    mots.dedup();
+    let n = mots.join(" ");
+    let n = [
+        " s il te plait",
+        " une seconde",
+        " un peu",
+        " deux secondes",
+        " c est bon",
+    ]
+    .iter()
+    .fold(n.as_str(), |n, x| n.strip_suffix(x).unwrap_or(n));
+    matches!(
+        n,
+        "stop"
+            | "stope"
+            | "stoppe"
+            | "attends"
+            | "attend"
+            | "arrete"
+            | "arrete toi"
+            | "arrete de parler"
+            | "tais toi"
+            | "chut"
+            | "silence"
+            | "ca suffit"
+            | "c est bon"
+            | "pause"
+            | "coupe"
+            | "la ferme"
+    )
+}
+
+/// Petit mot d'écoute (« oui », « d'accord », « mh mh ») qui ne demande rien.
+pub fn est_acquiescement(heard: &str) -> bool {
+    let n = normalize(heard).replace("d accord", "daccord");
+    !n.is_empty()
+        && n.split(' ').all(|m| {
+            matches!(
+                m,
+                "oui"
+                    | "ouais"
+                    | "ok"
+                    | "okay"
+                    | "daccord"
+                    | "mh"
+                    | "mm"
+                    | "mmh"
+                    | "hm"
+                    | "hmm"
+                    | "hum"
+                    | "ah"
+                    | "oh"
+                    | "euh"
+                    | "uh"
+                    | "bien"
+                    | "super"
+            )
+        })
+}
+
 /// Découpe un flux de texte (morceaux de réponse du modèle) en phrases prêtes
 /// à être lues : la synthèse commence dès la première phrase complète.
 #[derive(Debug, Default)]
@@ -249,6 +316,51 @@ impl SentenceSplitter {
     }
 }
 
+/// Réunit les phrases qui attendent leur tour : la première est dite seule, tout de suite ;
+/// les suivantes partent par deux ou trois, pour une intonation qui se suit au lieu de
+/// recommencer à chaque point.
+#[derive(Default)]
+pub struct Groupeur {
+    attente: String,
+}
+
+impl Groupeur {
+    const ASSEZ: usize = 300;
+    /// Son restant sous lequel il faut parler sans attendre d'autre phrase : le temps d'en
+    /// fabriquer la suite.
+    const RESERVE_S: f32 = 4.0;
+
+    /// Ajoute une phrase prête à dire.
+    pub fn ajouter(&mut self, phrase: &str) {
+        let phrase = phrase.trim();
+        if phrase.is_empty() {
+            return;
+        }
+        if !self.attente.is_empty() {
+            // Un titre ou un élément de liste n'a pas de point : la voix doit s'y poser.
+            if self.attente.ends_with(char::is_alphanumeric) {
+                self.attente.push('.');
+            }
+            self.attente.push(' ');
+        }
+        self.attente.push_str(phrase);
+    }
+
+    /// Ce qu'il faut dire maintenant, s'il reste `reste_s` secondes de son à jouer.
+    pub fn pret(&mut self, reste_s: f32) -> Option<String> {
+        if reste_s < Self::RESERVE_S || self.attente.chars().count() >= Self::ASSEZ {
+            self.finir()
+        } else {
+            None
+        }
+    }
+
+    /// Tout ce qui reste.
+    pub fn finir(&mut self) -> Option<String> {
+        (!self.attente.is_empty()).then(|| std::mem::take(&mut self.attente))
+    }
+}
+
 fn is_abbreviation(before: &str) -> bool {
     let last = before
         .rsplit(|c: char| !c.is_alphanumeric())
@@ -311,11 +423,7 @@ pub fn clean_for_speech(text: &str) -> String {
         .filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '|' | '~'))
         .filter(|c| !is_emoji(*c))
         .collect();
-    let out = out
-        .replace('&', " et ")
-        .replace(" / ", " ou ")
-        .replace('%', " pour cent");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::prononcer::prononcer(&out)
 }
 
 fn is_emoji(c: char) -> bool {
@@ -327,6 +435,23 @@ mod tests {
     use super::*;
 
     const WAKE: &str = "Réveille-toi Embryon";
+
+    #[test]
+    fn phrases_groupees_sauf_la_premiere() {
+        let mut g = Groupeur::default();
+        g.ajouter("Bonjour !");
+        assert_eq!(g.pret(0.0).as_deref(), Some("Bonjour !"));
+        g.ajouter("Premier point");
+        assert_eq!(g.pret(6.0), None, "il reste du son : on attend la suite");
+        g.ajouter("Deuxième point.");
+        assert_eq!(
+            g.pret(3.0).as_deref(),
+            Some("Premier point. Deuxième point.")
+        );
+        g.ajouter(&"a".repeat(320));
+        assert!(g.pret(20.0).is_some());
+        assert_eq!(g.finir(), None);
+    }
 
     #[test]
     fn normalise() {
@@ -385,6 +510,36 @@ mod tests {
     }
 
     #[test]
+    fn acquiescer_n_est_pas_couper() {
+        for p in ["Oui.", "Ah, d'accord.", "Mh mh.", "Ok super !"] {
+            assert!(est_acquiescement(p), "{p}");
+        }
+        for p in ["", "Oui mais non.", "Pourquoi ?", "Stop."] {
+            assert!(!est_acquiescement(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn se_taire() {
+        for p in [
+            "Stop !",
+            "Stop, stop.",
+            "Attends, attends.",
+            "Embryon, tais-toi s'il te plaît.",
+        ] {
+            assert!(is_stop_request(p), "{p}");
+        }
+        for p in [
+            "Arrête le minuteur.",
+            "Attends-moi demain à la gare.",
+            "Merci.",
+            "",
+        ] {
+            assert!(!is_stop_request(p), "{p}");
+        }
+    }
+
+    #[test]
     fn decoupage_en_phrases() {
         let mut s = SentenceSplitter::new();
         let mut out = Vec::new();
@@ -414,7 +569,7 @@ mod tests {
             clean_for_speech(
                 "## Titre\n- **gras** et [lien](http://x.y) 😊\n```rust\nfn main(){}\n```\n50 %"
             ),
-            "Titre gras et lien 50 pour cent"
+            "Titre gras et lien cinquante pour cent"
         );
     }
 }

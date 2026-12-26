@@ -1,0 +1,75 @@
+//! Lire un message pendant qu'il s'écrit ne doit rien changer à la réponse, même avec les
+//! couches à fenêtre glissante de Gemma. Modèle : scripts/dev/modele-minuscule.py.
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use embryon_llm::{ChatSession, Engine, LoadOptions, SessionOptions};
+
+fn poser(s: &mut ChatSession<'_>, passe: &str, brouillons: &[&str], message: &str) -> String {
+    s.reset();
+    s.ask(passe, 40, |_| {}).unwrap();
+    let avant = s.ctx_used();
+    let stop = AtomicBool::new(false);
+    for b in brouillons {
+        s.sonder(b, "Veux-tu intervenir ?", 12, &stop).unwrap();
+        assert_eq!(s.ctx_used(), avant, "la conversation ne doit pas bouger");
+    }
+    s.ask(message, 40, |_| {}).unwrap().0
+}
+
+#[test]
+fn lire_d_avance_ne_change_pas_la_reponse() {
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/glissant.gguf");
+    let engine = Engine::new(false).unwrap();
+    let model = engine
+        .load(
+            &modele,
+            &LoadOptions {
+                n_gpu_layers: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+
+    let long = "je raconte une longue histoire de bateau et de vent, ".repeat(16);
+    let autre = "un tout autre sujet, sans rapport avec la mer ni le vent. ".repeat(12);
+    for passe in ["Bonjour".to_owned(), autre.repeat(4)] {
+        let message = format!("{long} et voila la fin");
+        let attendu = poser(&mut s, &passe, &[], &message);
+        assert_ne!(
+            attendu,
+            poser(&mut s, &passe, &[], &autre),
+            "le modèle d'essai doit dépendre de ce qu'il lit"
+        );
+        let cas: [&[&str]; 4] = [
+            // Le message grandit.
+            &[&long[..100], &long[..400], &long],
+            // Il revient en arrière, d'un peu puis de beaucoup.
+            &[&long, &long[..780]],
+            &[&long, &long[..60]],
+            // Il change tout à fait d'avis.
+            &[&autre, "je"],
+        ];
+        for (i, brouillons) in cas.iter().enumerate() {
+            assert_eq!(
+                poser(&mut s, &passe, brouillons, &message),
+                attendu,
+                "cas {i}"
+            );
+        }
+        // Il efface presque tout : la réponse dépend alors surtout de ce qui précédait.
+        let court = &long[..30];
+        assert_eq!(
+            poser(&mut s, &passe, &[&long, &long[..25]], court),
+            poser(&mut s, &passe, &[], court),
+            "message raccourci"
+        );
+    }
+}

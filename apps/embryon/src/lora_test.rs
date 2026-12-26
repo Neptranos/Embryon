@@ -134,6 +134,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         &LoadOptions {
             n_gpu_layers: args.ngl,
             moe_on_cpu: false,
+            ..Default::default()
         },
     )?;
     let mut lora = model.load_lora(&adapter)?;

@@ -16,6 +16,7 @@ pub fn load_embedder_model<'e>(cfg: &Config, engine: &'e Engine) -> Option<Model
         &LoadOptions {
             n_gpu_layers: cfg.memory.n_gpu_layers,
             moe_on_cpu: false,
+            ..Default::default()
         },
     ) {
         Ok(m) => Some(m),
