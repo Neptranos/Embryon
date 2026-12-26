@@ -32,7 +32,9 @@ Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :
   solutions fausses gardées pour vérifier le correcteur. Les problèmes en Rust ont été
   vérifiés avec trois solutions C++ d'origine.
 - Exercism : exercices faciles retirés ; les tests qui demandent une bibliothèque externe
-  aussi.
+  aussi. Les tests sont montrés au modèle (8 000 caractères au plus, choisis pour couvrir
+  toutes les fonctions et tous les messages d'erreur) : l'énoncé seul ne donne ni les types ni
+  les noms attendus.
 - BBEH : 16 questions par tâche ; retirées, les tâches liées à l'humour, au sport ou aux
   films, qui mesurent la culture américaine plus que le raisonnement.
 - MMLU-ProX : 7 questions par matière, au moins 8 choix.

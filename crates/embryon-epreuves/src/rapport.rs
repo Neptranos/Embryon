@@ -34,6 +34,26 @@ fn ligne(s: &mut String, nom: &str, v: &[&Resultat]) {
     );
 }
 
+fn part_coupee<'a>(v: impl Iterator<Item = &'a Resultat>) -> (usize, usize) {
+    v.fold((0, 0), |(c, n), r| (c + usize::from(r.coupee), n + 1))
+}
+
+/// Réponses coupées par la limite, par famille : « 5 sur 25 en concours ».
+fn detail_coupees(v: &[&Resultat]) -> String {
+    let l: Vec<String> = Famille::TOUTES
+        .into_iter()
+        .filter_map(|f| {
+            let (c, n) = part_coupee(v.iter().copied().filter(|r| r.famille == f.id()));
+            (c > 0).then(|| format!("{c} sur {n} en {}", f.id()))
+        })
+        .collect();
+    if l.is_empty() {
+        "aucune".into()
+    } else {
+        l.join(", ")
+    }
+}
+
 fn conditions(c: &Conditions) -> String {
     let reflexion = match c.reflexion {
         0 => "réponse directe".to_owned(),
@@ -96,17 +116,20 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
     let jetons: usize = tout.iter().map(|r| r.jetons).sum();
     let temps: f64 = tout.iter().map(|r| r.duree).sum();
     let coupees = tout.iter().filter(|r| r.coupee).count();
+    let part = coupees as f64 / tout.len().max(1) as f64;
     let triches: Vec<_> = tout.iter().filter(|r| r.triche).collect();
     let _ = writeln!(
         s,
         "\n- Temps de réponse : {} pour {} jetons ({:.0} par seconde).\n\
-         - Réponses coupées par la limite de longueur : {coupees}.\n\
+         - Réponses coupées par la limite de longueur : {coupees} ({}) ; {}.\n\
          - Contournements des tests : {}.\n\
          - Comparé à un autre passage du même examen, un écart se voit à partir de {:.1} points \
          environ (si une épreuve sur cinq change de résultat).",
         duree(temps),
         jetons,
         jetons as f64 / temps.max(1e-9),
+        pct(part),
+        detail_coupees(&tout),
         triches.len(),
         stats::ecart_detectable(tout.len(), 0.2) * 100.0
     );
@@ -249,6 +272,25 @@ fn departager(communes: &[Paire<'_>]) -> String {
         if !absents.is_empty() {
             let _ = writeln!(s, "- Non mesuré : {}.", absents.join(", "));
         }
+    }
+    let (a, b): (Vec<&Resultat>, Vec<&Resultat>) = communes.iter().copied().unzip();
+    let (ca, n) = part_coupee(a.iter().copied());
+    let (cb, _) = part_coupee(b.iter().copied());
+    let taux = |c: usize| c as f64 / n.max(1) as f64;
+    let _ = writeln!(
+        s,
+        "\nRéponses coupées par la limite de longueur :\n\n- A : {ca} sur {n}, soit {} ({}).\n\
+         - B : {cb} sur {n}, soit {} ({}).",
+        pct(taux(ca)),
+        detail_coupees(&a),
+        pct(taux(cb)),
+        detail_coupees(&b)
+    );
+    if taux(ca).max(taux(cb)) > 0.1 {
+        s.push_str(
+            "\n**Plus d'une réponse sur dix est coupée : les notes mesurent aussi la limite. \
+             Refaire les familles touchées avec un `--reflexion` plus grand.**\n",
+        );
     }
     s.push_str(
         "\n« Établi » : l'incertitude ne laisse pas de place à l'égalité. « Pas départagés » : \

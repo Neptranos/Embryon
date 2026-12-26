@@ -114,7 +114,7 @@ pub struct Examen {
 }
 
 impl Examen {
-    /// Lit un journal. Une dernière ligne coupée (panne de courant) est ignorée, et la
+    /// Lit un journal, sans les réponses à des questions [périmées](banque::perimee). Une dernière ligne coupée (panne de courant) est ignorée, et la
     /// dernière ligne d'une épreuve l'emporte (note ajoutée après coup).
     pub fn lire(f: &Path) -> Result<Self> {
         let texte =
@@ -125,7 +125,9 @@ impl Examen {
         let mut v: BTreeMap<String, Resultat> = BTreeMap::new();
         for l in lignes {
             if let Ok(r) = serde_json::from_str::<Resultat>(l) {
-                v.insert(r.id.clone(), r);
+                if !banque::perimee(&r.id) {
+                    v.insert(r.id.clone(), r);
+                }
             }
         }
         Ok(Self {
@@ -212,11 +214,14 @@ pub fn composer(
     Ok(v)
 }
 
-/// Empreinte FNV-1a : stable d'une version de Rust à l'autre, contrairement à `Hash`.
+/// Rang d'une épreuve : une empreinte, stable d'une version de Rust à l'autre contrairement à
+/// `Hash`. FNV seule donne des valeurs voisines à des noms voisins (« classeval-1 »,
+/// « classeval-2 ») et regrouperait donc les familles ; le brassage final les disperse.
 fn melange(id: &str) -> u64 {
-    id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, o| {
-        (h ^ u64::from(o)).wrapping_mul(0x0100_0000_01b3)
-    })
+    let mut h = banque::empreinte(id);
+    h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h = (h ^ (h >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
 }
 
 /// Journal ouvert en ajout ; chaque ligne est poussée sur le disque.
@@ -395,4 +400,23 @@ pub fn precedents(dossier: &Path) -> Vec<PathBuf> {
         .collect();
     v.sort();
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un examen arrêté en route doit avoir touché à toutes les familles.
+    #[test]
+    fn familles_bien_melangees() {
+        let mut v: Vec<(&str, String)> = Vec::new();
+        for f in ["classeval", "gpqa", "langue", "contest", "bbeh-tache"] {
+            v.extend((0..25).map(|i| (f, format!("{f}-{i}"))));
+        }
+        v.sort_by_key(|(_, id)| melange(id));
+        for f in ["classeval", "gpqa", "langue", "contest", "bbeh-tache"] {
+            let debut = v[..50].iter().filter(|(g, _)| *g == f).count();
+            assert!((4..=17).contains(&debut), "{f} : {debut} sur 50");
+        }
+    }
 }

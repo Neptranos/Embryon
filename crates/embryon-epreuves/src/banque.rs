@@ -291,6 +291,19 @@ struct LigneCode {
     annexes: BTreeMap<String, String>,
     n_tests: usize,
     solution: String,
+    /// Tests montrés au modèle : l'énoncé d'Exercism ne dit pas tout ce qu'ils exigent
+    /// (types, noms à exporter, messages d'erreur).
+    #[serde(default)]
+    montres: String,
+    /// Il y en a d'autres, du même genre.
+    #[serde(default)]
+    partiel: bool,
+}
+
+/// Question retirée ou reformulée depuis : une réponse déjà enregistrée ne compte plus.
+/// Les exercices d'Exercism étaient d'abord posés sans leurs tests.
+pub fn perimee(id: &str) -> bool {
+    id.starts_with("exercism-")
 }
 
 #[derive(Deserialize)]
@@ -403,6 +416,17 @@ fn code(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
                 consigne.push_str(&format!(
                     "\n\nThe file `{n}` is provided (do not repeat it):\n\n```{langage}\n{}\n```",
                     c.trim()
+                ));
+            }
+            if !l.montres.is_empty() {
+                consigne.push_str(&format!(
+                    "\n\nYour code must pass these tests{}:\n\n```{langage}\n{}\n```",
+                    if l.partiel {
+                        " and others of the same kind"
+                    } else {
+                        ""
+                    },
+                    l.montres.trim()
                 ));
             }
             Epreuve {
