@@ -211,6 +211,22 @@ fn silence(s: f32) -> Vec<f32> {
     vec![0.0; (s * SAMPLE_RATE as f32) as usize]
 }
 
+/// La même voix, dite d'une traite : la synthèse place au hasard des pauses de plus d'une
+/// demi-seconde, qui finiraient la phrase avant qu'Embryon ait pu intervenir.
+fn d_une_traite(voix: &[f32]) -> Vec<f32> {
+    let trame = SAMPLE_RATE as usize / 50;
+    let mut calmes = 0;
+    voix.chunks(trame)
+        .filter(|t| {
+            let calme = t.iter().map(|x| x * x).sum::<f32>() / (t.len() as f32) < 3e-5;
+            calmes = if calme { calmes + 1 } else { 0 };
+            calmes <= 12
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// Taux d'erreur de mots approximatif (sur texte normalisé).
 fn wer(reference: &str, hyp: &str) -> f32 {
     let r: Vec<String> = normalize(reference)
@@ -587,6 +603,7 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
         "Et puis il faudrait aussi vérifier que le boîtier se referme bien, que les câbles \
          passent derrière, et que le ventilateur du bas tourne encore.",
     )?;
+    let (voix, suite) = (d_une_traite(&voix), d_une_traite(&suite));
     for (nom, cede) in [("il s'arrête", true), ("il continue", false)] {
         let i = Intervention::jouer(&mut listener, &voix, &suite, &mot, cede);
         rep.check(
@@ -636,7 +653,15 @@ pub fn run(v: &VoiceConfig, a: Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::wer;
+    use super::{d_une_traite, wer};
+
+    #[test]
+    fn pauses_raccourcies() {
+        let mut v = vec![0.2; 16_000];
+        v.extend(vec![0.0; 16_000]);
+        v.extend(vec![0.2; 16_000]);
+        assert_eq!(d_une_traite(&v).len(), 32_000 + 12 * 320);
+    }
 
     #[test]
     fn taux_d_erreur() {
