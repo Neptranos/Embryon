@@ -5,15 +5,23 @@ use serde::Deserialize;
 
 use crate::Parole;
 
+/// Un `null` vaut un texte vide : le modèle écrit parfois l'un pour l'autre.
+fn ou_vide<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Son choix.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Pas {
     /// Ce qu'elle a envie de savoir ou d'essayer, avec ses mots.
+    #[serde(deserialize_with = "ou_vide")]
     pub envie: String,
     /// La chose concernée, si elle en vise une.
+    #[serde(deserialize_with = "ou_vide")]
     pub chose: String,
     /// Ce qu'elle veut dire tout haut. Vide : elle garde le silence.
+    #[serde(deserialize_with = "ou_vide")]
     pub dire: String,
     /// Prénom de l'utilisateur, s'il l'a donné.
     pub prenom: Option<String>,
@@ -156,6 +164,8 @@ mod tests {
         assert!(!p.finie && p.dire.is_empty());
         assert_eq!(lire("je préfère me taire"), None);
         assert_eq!(lire(r#"{"prenom":"null"}"#).unwrap().prenom, None);
+        let p = lire(r#"{"envie":"écouter","dire":null}"#).unwrap();
+        assert!(p.actif() && p.dire.is_empty());
         assert!(lire(r#"{"finie":true}"#).unwrap().finie);
         let p = lire(r#"{"pause_s":1}"#).unwrap();
         assert!(!p.actif());
