@@ -129,6 +129,10 @@ pub struct EvolutionConfig {
     /// Désactivé : Jérémie a reporté le décensurage à la fin du projet (2026-12-25) ;
     /// plan retenu dans docs/sans-censure/PLAN.md.
     pub sans_censure: bool,
+    /// Sources libres : accepter aussi les licences « pas d'usage commercial » (NC).
+    pub licences_nc: bool,
+    /// … et « pas de modification » (ND).
+    pub licences_nd: bool,
 }
 
 impl Default for EvolutionConfig {
@@ -156,6 +160,8 @@ impl Default for EvolutionConfig {
             veille_sujets: 0,
             delegation_ngl: 0,
             sans_censure: false,
+            licences_nc: false,
+            licences_nd: false,
         }
     }
 }

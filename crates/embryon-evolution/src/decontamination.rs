@@ -66,6 +66,47 @@ impl Index {
         }
     }
 
+    /// Ajoute toutes les questions d'un dossier d'examen (.jsonl, .jsonl.gz, .json, .csv).
+    pub fn lire_dossier(&mut self, dossier: &Path) -> Result<()> {
+        if dossier.is_dir() {
+            for f in std::fs::read_dir(dossier)? {
+                let f = f?.path();
+                let nom = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if nom.ends_with(".jsonl") {
+                    self.ajouter_jsonl(&std::fs::read_to_string(&f)?);
+                } else if nom.ends_with(".jsonl.gz") {
+                    let mut t = String::new();
+                    std::io::Read::read_to_string(
+                        &mut flate2::read::GzDecoder::new(std::fs::File::open(&f)?),
+                        &mut t,
+                    )?;
+                    self.ajouter_jsonl(&t);
+                } else if nom.ends_with(".json") {
+                    if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&f)?) {
+                        self.ajouter_valeur(&v);
+                    }
+                } else if nom.ends_with(".csv") {
+                    // Chaque ligne (question, réponses) compte comme un texte.
+                    for l in std::fs::read_to_string(&f)?.lines() {
+                        self.ajouter(l);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Index de tout le dossier d'examen : sert aussi à écarter de la base de savoir les pages
+    /// qui recopient l'examen.
+    pub fn examen(dossier: &Path) -> Result<Self> {
+        let mut i = Index::default();
+        i.lire_dossier(dossier)?;
+        Ok(i)
+    }
+
     /// Le texte ressemble-t-il à l'examen ?
     pub fn contamine(&self, texte: &str) -> bool {
         let mots = mots(texte);
@@ -108,34 +149,7 @@ pub fn appliquer(exercices: &mut [Exercice], dossier_examen: &Path) -> Result<us
         index.ajouter(&e.entete);
         index.ajouter(&e.solution);
     }
-    if dossier_examen.is_dir() {
-        for f in std::fs::read_dir(dossier_examen)? {
-            let f = f?.path();
-            let nom = f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if nom.ends_with(".jsonl") {
-                index.ajouter_jsonl(&std::fs::read_to_string(&f)?);
-            } else if nom.ends_with(".jsonl.gz") {
-                let mut t = String::new();
-                std::io::Read::read_to_string(
-                    &mut flate2::read::GzDecoder::new(std::fs::File::open(&f)?),
-                    &mut t,
-                )?;
-                index.ajouter_jsonl(&t);
-            } else if nom.ends_with(".json") {
-                if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&f)?) {
-                    index.ajouter_valeur(&v);
-                }
-            } else if nom.ends_with(".csv") {
-                // Chaque ligne (question, réponses) compte comme un texte.
-                for l in std::fs::read_to_string(&f)?.lines() {
-                    index.ajouter(l);
-                }
-            }
-        }
-    }
+    index.lire_dossier(dossier_examen)?;
     if index.vide() {
         return Ok(0);
     }

@@ -341,6 +341,12 @@ Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps 
 - Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
 - Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
 
+## Sources libres choisies par elle (26/12, branche `claude/project-thread-cwl5c5`)
+
+- `embryon-evolution/src/sources.rs` : lecture de licence (CC0/domaine public, CC BY, BY-SA, libres, données ouvertes ; NC et ND écartées par défaut, `[evolution] licences_nc` / `licences_nd`), registre (clé coffre `sources_libres`) avec décision et pourquoi pour chaque site, fiche média (lien + description + licence, jamais le fichier).
+- Veille : un site inconnu est examiné d'après le pied de page de la page lue ; ses pages vont dans la base de savoir seulement s'il est retenu. Pages qui recopient l'examen écartées (`Index::examen`, 13 mots). Plus rien de rangé si le disque passe sous `disque_min_mo`.
+- Entraînement : inchangé, seul le vérifiable entraîne ; ces contenus sont du savoir à consulter.
+
 ## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
 
 Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de
