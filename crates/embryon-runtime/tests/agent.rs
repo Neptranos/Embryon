@@ -44,6 +44,18 @@ impl Essai {
         Self::ouvrir_avec(cfg, nouveau, None)
     }
 
+    /// Ouvre avec `demande`, et rend aussi ce qui est arrivé jusqu'à ce qu'elle soit prête.
+    fn ouvrir_par(cfg: Config, demande: Request) -> (Self, Vec<Event>) {
+        let (tx, rx) = channel();
+        let agent = agent::spawn_with_tools(cfg, false, None, move |e| {
+            let _ = tx.send(e);
+        });
+        agent.send(demande);
+        let e = Self { agent, rx };
+        let v = e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        (e, v)
+    }
+
     fn ouvrir_avec(cfg: Config, nouveau: bool, outils: Option<Box<dyn ToolBox>>) -> Self {
         let (tx, rx) = channel();
         let agent = agent::spawn_with_tools(cfg, false, outils, move |e| {
@@ -51,7 +63,10 @@ impl Essai {
         });
         let password = MDP.to_owned();
         agent.send(if nouveau {
-            Request::Create { password }
+            Request::Create {
+                password,
+                naissance: false,
+            }
         } else {
             Request::Unlock { password }
         });
@@ -275,4 +290,80 @@ fn elle_regarde_ses_creations_sans_tourner_en_rond() {
     assert_eq!(elements.len(), 1, "l'image reste dans la discussion");
     e.fermer();
     std::fs::remove_dir_all(d).ok();
+}
+
+fn phase(e: &Event) -> Option<embryon_naissance::Phase> {
+    match e {
+        Event::Naissance { phase } => Some(*phase),
+        _ => None,
+    }
+}
+
+#[test]
+fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
+    use embryon_naissance::{vies, Phase};
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("naissance");
+    let cfg = config(&d, "bref.gguf");
+    let (e, _) = Essai::ouvrir_par(
+        cfg.clone(),
+        Request::Create {
+            password: MDP.into(),
+            naissance: true,
+        },
+    );
+    // Rien ne commence sans lui.
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::ANaitre));
+    e.envoyer(1, "Reveille-toi Embryon");
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::Decouvre));
+    e.reponse(1);
+    // Il se tait : elle se demande ce qu'elle veut faire, puis la conversation reprend.
+    std::thread::sleep(Duration::from_secs(30));
+    e.envoyer(2, "Je suis la.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { id: 2, .. } | Event::Echec { .. }));
+    assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+    e.fermer();
+
+    // Une nouvelle naissance : mauvais mot de passe, rien ne bouge.
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(cfg.clone(), false, None, move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::NouvelleNaissance {
+        password: "autre".into(),
+    });
+    let e = Essai { agent, rx };
+    while !matches!(e.suivant(), Event::Error { .. }) {}
+    assert!(vies::lister(&cfg).is_empty());
+    e.agent.send(Request::NouvelleNaissance {
+        password: MDP.into(),
+    });
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert!(v.iter().any(|e| matches!(
+        e,
+        Event::Unlocked {
+            recovery_code: Some(_),
+            ..
+        }
+    )));
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::ANaitre));
+    e.fermer();
+
+    // Le coffre neuf est vide ; l'ancienne vie est entière et se rouvre.
+    let messages = || {
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        m.messages_depuis(0).unwrap().len()
+    };
+    assert_eq!(messages(), 0);
+    let vies = vies::lister(&cfg);
+    assert_eq!(vies.len(), 1);
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    vies::mettre_de_cote(&cfg, v, m).unwrap();
+    vies::reprendre(&cfg, &vies[0]).unwrap();
+    assert!(messages() >= 4);
+    let _ = std::fs::remove_dir_all(d);
 }

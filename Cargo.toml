@@ -43,6 +43,7 @@ embryon-perception = { path = "crates/embryon-perception" }
 embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
+embryon-naissance = { path = "crates/embryon-naissance" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 sqlite-vec = "0.1.9"

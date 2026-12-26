@@ -1,8 +1,8 @@
 //! Apprendre la voix de l'utilisateur au fil de la conversation, sans phrases à lire.
 //!
-//! La reconnaissance vocale calcule déjà un vecteur par extrait de parole (WeSpeaker, crate
-//! `embryon-voice`). Ici on garde ceux qui vont ensemble ; quand il y en a assez, ils servent à
-//! `VoicePrint::enroll`, comme les phrases de l'enrôlement classique.
+//! WeSpeaker donne un vecteur par extrait de parole. Ici on garde ceux qui vont ensemble ;
+//! quand il y en a assez, ils servent à `VoicePrint::enroll`, comme les phrases de
+//! l'enregistrement classique ([`crate::enrolement`]). Sert pendant la naissance d'Embryon.
 //!
 //! À n'alimenter qu'avec le coffre ouvert par mot de passe, et jamais pendant qu'Embryon parle :
 //! sans empreinte, sa propre voix dans le haut-parleur passerait pour la sienne.

@@ -2283,6 +2283,7 @@ dependencies = [
  "embryon-llm",
  "embryon-medias",
  "embryon-memory",
+ "embryon-naissance",
  "embryon-sandbox",
  "image",
  "pdf-extract",

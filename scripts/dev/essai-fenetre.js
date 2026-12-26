@@ -17,7 +17,15 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.goto('http://localhost:8123/');
  const ok=(c,m)=>{if(!c)echecs++;console.log(c?'ok  ':'ECHEC',m)};
  const photo=async n=>{if(SORTIE)await p.screenshot({path:path.join(SORTIE,n+'.png')})};
- await p.evaluate(()=>{ev({type:'status',vault_exists:true});ev({type:'unlocked',recovery_code:null});ev({type:'ready',model:'m',vision:true,embeddings:true})});
+ // --- naissance : demandée ici, annulable, et le premier lancement prépare la première
+ const demande=()=>p.evaluate(()=>S.findLast(s=>s[0]==='agent_send')?.[1].request);
+ await p.evaluate(()=>ev({type:'status',vault_exists:false}));ok(await p.isHidden('#lien-naissance'),'premier lancement : pas de nouvelle naissance');
+ await p.fill('#mdp','motdepasse');await p.fill('#mdp2','motdepasse');await p.keyboard.press('Enter');ok((await demande()).naissance===true,'coffre neuf : elle va naître');
+ await p.evaluate(()=>{ev({type:'error',message:''});ev({type:'status',vault_exists:true})});await p.click('#lien-naissance');
+ ok((await p.innerText('#verrou-texte')).includes('rien n\'est effacé')&&await p.isHidden('#lien-secours'),'nouvelle naissance expliquée');await photo('naissance');
+ await p.click('#lien-naissance');ok((await p.innerText('#btn-verrou'))==='Ouvrir','annulée');
+ await p.click('#lien-naissance');await p.fill('#mdp','motdepasse');await p.keyboard.press('Enter');ok((await demande()).type==='nouvelle_naissance','nouvelle naissance demandée');
+ await p.evaluate(()=>{S.length=0;ev({type:'status',vault_exists:true});ev({type:'unlocked',recovery_code:null});ev({type:'ready',model:'m',vision:true,embeddings:true})});
  await p.fill('#message','Un');await p.keyboard.press('Enter');
  ok(!(await p.isDisabled('#message'))&&await p.isVisible('#btn-stop'),'saisie ouverte et Stop visible');
  await p.fill('#message','Deux');await p.keyboard.press('Enter');
@@ -116,6 +124,10 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.getByText('Lui apprendre ma voix').click();ok(await dernier()==='voix_empreinte','enregistrer sa voix');
  await voix({type:'empreinte',numero:2,total:5,phrase:'Le soleil se lève.',refaire:true});ok((await p.innerText('#bandeau-voix')).includes('2 sur 5'),'phrase à lire');await photo('voix-lecture');
  await voix({type:'empreinte_faite',coherence:0.9});ok((await p.innerText('#bandeau-voix')).includes('Je dors'),'voix enregistrée');await voix({type:'eveillee'});
+ await voix({type:'empreinte_faite',coherence:0.8});ok(await p.isHidden('#bandeau-voix')&&await p.getByText('en t\'écoutant').count()===1,'voix apprise en l\'écoutant, sans la rendormir');
+ await p.evaluate(()=>ev({type:'naissance',phase:'a_naitre'}));ok(await p.getAttribute('#message','placeholder')==='Réveille-toi Embryon','elle attend son réveil');
+ const lire=()=>p.getByText('Lui apprendre ma voix').count(),nb=await lire();await voix({type:'pret',micro:'m',sortie:'s',empreinte:false});ok(await lire()===nb,'pas de phrases à lire pour une naissance');
+ await p.evaluate(()=>ev({type:'naissance',phase:'decouvre'}));ok((await p.getAttribute('#message','placeholder')).startsWith('Écris'),'éveillée');await voix({type:'eveillee'});
  // --- verrou d'absence
  await p.evaluate(()=>{window.__TAURI__.core;ev(true,'verrou')});
  ok(await p.isVisible('#mdp')&&await p.isHidden('#mdp2')&&await p.isHidden('#ecran-chat'),'verrouillée : rien de visible');

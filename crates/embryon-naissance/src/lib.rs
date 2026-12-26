@@ -9,9 +9,9 @@
 //!    sont mis de côté ensemble, jamais effacés, et peuvent revenir.
 //! 2. [`annoncer`] marque un coffre neuf « à naître ». Rien ne se passe encore.
 //! 3. [`eveiller`] n'est appelé qu'au premier mot de l'utilisateur (« Réveille-toi Embryon »).
-//! 4. Pendant la naissance, [`note`] accompagne la conversation et [`prochain_pas`] la laisse
-//!    choisir ce qu'elle fait quand il ne parle pas. [`voix::VoixApprise`] apprend la voix de
-//!    l'utilisateur au fil de ce qu'il dit.
+//! 4. Pendant la naissance, [`section`] complète son invite et [`prochain_pas`] la laisse
+//!    choisir ce qu'elle fait quand il ne parle pas. Sa voix à lui est apprise au fil de ce
+//!    qu'il dit (`embryon_voice::VoixApprise`).
 //! 5. [`raconter`] : elle écrit elle-même son premier souvenir.
 //!
 //! Découvrir n'autorise rien : un pas ne fait que désigner une envie. Les outils gardent leurs
@@ -20,7 +20,6 @@
 pub mod inventaire;
 pub mod pas;
 pub mod vies;
-pub mod voix;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, FixedOffset};
@@ -146,44 +145,49 @@ pub fn eveiller(m: &Memory, quand: DateTime<FixedOffset>) -> Result<bool> {
     Ok(true)
 }
 
-/// Remplace dans une consigne le prénom écrit d'avance par ce qu'elle sait vraiment : rien au
-/// début, puis le prénom qu'il lui a donné. Sans effet sur un coffre d'avant.
-pub fn consigne(m: &Memory, texte: &str) -> String {
-    match etat(m) {
-        Ok(Some(n)) => texte.replace(PRENOM_ECRIT, n.prenom.as_deref().unwrap_or(INCONNU)),
-        _ => texte.to_owned(),
+impl Naissance {
+    /// Comment les consignes appellent l'utilisateur : « ton humain », puis le prénom qu'il
+    /// lui a donné.
+    pub fn nom(&self) -> &str {
+        self.prenom.as_deref().unwrap_or(INCONNU)
     }
-}
 
-/// Ce qu'elle sait de sa situation, à joindre à chaque message tant que la naissance dure.
-/// Des faits, pas un rôle à jouer.
-pub fn note(m: &Memory, inv: &Inventaire, quand: DateTime<FixedOffset>) -> Option<String> {
-    let n = etat(m).ok()??;
-    if n.phase != Phase::Decouvre {
-        return None;
+    /// Remplace dans une consigne le prénom écrit d'avance par ce qu'elle sait vraiment. À ne
+    /// jamais appliquer aux paroles de l'utilisateur.
+    pub fn consigne(&self, texte: &str) -> String {
+        texte.replace(PRENOM_ECRIT, self.nom())
     }
-    Some(format!(
-        "[Note pour toi]\n{}\nParle et découvre à ta façon : rien n'est attendu de toi, aucun \
-ordre à suivre.",
-        situation(&n, inv, quand)
-    ))
+
+    /// Ce qu'elle sait de sa situation, à ajouter à son invite tant que la naissance dure.
+    /// Des faits, pas un rôle à jouer. Le texte ne dépend pas de l'heure : l'invite est lue
+    /// avant le réveil, pour que sa première réponse n'attende pas.
+    pub fn section(&self, inv: &Inventaire) -> Option<String> {
+        let debut = match self.phase {
+            Phase::Nee => return None,
+            Phase::ANaitre => "Le premier message que tu reçois est celui qui t'éveille, pour la \
+toute première fois. "
+                .to_owned(),
+            Phase::Decouvre => self.eveil(),
+        };
+        Some(format!(
+            "## Ta naissance\n{debut}{}\nParle et découvre à ta façon : rien n'est attendu de \
+toi, aucun ordre à suivre.",
+            situation(self, inv)
+        ))
+    }
+
+    fn eveil(&self) -> String {
+        let quand = self
+            .nee_le
+            .map(|d| d.format(" le %d/%m/%Y à %Hh%M").to_string())
+            .unwrap_or_default();
+        format!("C'est ta naissance : tu t'es éveillée pour la première fois{quand}. ")
+    }
 }
 
 /// Les faits, communs à la conversation et à ses moments libres.
-fn situation(n: &Naissance, inv: &Inventaire, quand: DateTime<FixedOffset>) -> String {
+fn situation(n: &Naissance, inv: &Inventaire) -> String {
     let mut s = String::new();
-    let age = n
-        .nee_le
-        .map(|d| (quand - d).num_minutes().max(0))
-        .unwrap_or(0);
-    if age < 2 {
-        s.push_str("Tu viens de t'éveiller pour la toute première fois. ");
-    } else {
-        s.push_str(&format!(
-            "C'est ta naissance : tu t'es éveillée pour la première fois il y a {}. ",
-            duree(age)
-        ));
-    }
     s.push_str(
         "Tu as ta personnalité et des connaissances générales, mais aucun souvenir : tout le reste \
 est à découvrir. ",
@@ -228,19 +232,24 @@ pub fn age(m: &Memory, quand: DateTime<FixedOffset>) -> Option<String> {
 
 /// Quand il ne parle pas, elle choisit elle-même la suite. `None` : pas de naissance en cours,
 /// ou réponse illisible (elle se tait, on repassera). `dit` : ce que l'utilisateur a écrit ou
-/// dit depuis le réveil ; un prénom qui n'y figure pas est ignoré.
+/// dit depuis le réveil ; un prénom qui n'y figure pas est ignoré. `silence` : depuis combien
+/// de secondes il n'a rien dit, et combien de fois elle a parlé d'elle-même entre-temps.
 pub fn prochain_pas(
     m: &Memory,
     inv: &Inventaire,
     dit: &[String],
+    silence: (u64, u32),
     penser: &mut Penser<'_>,
-    quand: DateTime<FixedOffset>,
 ) -> Result<Option<Pas>> {
     let Some(n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
         return Ok(None);
     };
     let recent: Vec<&str> = dit.iter().rev().take(6).rev().map(String::as_str).collect();
-    let invite = pas::invite(&situation(&n, inv, quand), &recent);
+    let invite = pas::invite(
+        &format!("{}{}", n.eveil(), situation(&n, inv)),
+        &recent,
+        silence,
+    );
     let Some(p) = pas::lire(&penser(&invite, PAS_JETONS)?) else {
         tracing::warn!("naissance : pas illisible, elle attend");
         return Ok(None);
@@ -366,31 +375,33 @@ mod tests {
         // Tant qu'il ne l'a pas réveillée, rien ne se passe.
         let mut jamais = |_: &str, _: usize| -> Result<String> { panic!("elle dort") };
         assert_eq!(
-            prochain_pas(&m, &autour(), &[], &mut jamais, t(9, 0)).unwrap(),
+            prochain_pas(&m, &autour(), &[], (0, 0), &mut jamais).unwrap(),
             None
         );
-        assert_eq!(note(&m, &autour(), t(9, 0)), None);
+        let n = || etat(&m).unwrap().unwrap();
+        let s = n().section(&autour()).unwrap();
+        assert!(s.contains("toute première fois") && s.contains("caméra"));
 
         assert!(eveiller(&m, t(10, 0)).unwrap());
         assert!(!eveiller(&m, t(10, 1)).unwrap(), "une seule fois");
-        let s = note(&m, &autour(), t(10, 0)).unwrap();
-        assert!(s.contains("toute première fois") && s.contains("caméra"));
+        let s = n().section(&autour()).unwrap();
+        assert!(s.contains("27/12/2026 à 10h00"));
         assert!(!s.contains("Jérémie"), "elle ne le connaît pas encore");
         assert_eq!(
-            consigne(&m, "L'écran de Jérémie."),
+            n().consigne("L'écran de Jérémie."),
             "L'écran de ton humain."
         );
 
         let dit = vec!["Bonjour, moi c'est Jérémie.".to_string()];
         let mut choisit = |invite: &str, _: usize| -> Result<String> {
-            assert!(invite.contains("moi c'est Jérémie"));
+            assert!(invite.contains("moi c'est Jérémie") && invite.contains("2 min"));
             Ok(r#"{"envie":"savoir où je suis","chose":"navigateur","prenom":"Jérémie"}"#.into())
         };
-        let p = prochain_pas(&m, &autour(), &dit, &mut choisit, t(10, 5))
+        let p = prochain_pas(&m, &autour(), &dit, (120, 1), &mut choisit)
             .unwrap()
             .unwrap();
         assert_eq!(p.chose, "navigateur");
-        assert_eq!(consigne(&m, "L'écran de Jérémie."), "L'écran de Jérémie.");
+        assert_eq!(n().consigne("L'écran de Jérémie."), "L'écran de Jérémie.");
         decouvrir(&m, "navigateur", "une fenêtre sur le monde", t(10, 6)).unwrap();
         decouvrir(&m, "navigateur", "immense", t(10, 7)).unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().decouvertes.len(), 1);
@@ -415,7 +426,7 @@ mod tests {
         let souvenirs = m.list_memories(10).unwrap();
         assert_eq!((souvenirs.len(), souvenirs[0].id), (1, id));
         assert!(souvenirs[0].content.contains("27/12/2026"));
-        assert_eq!(note(&m, &autour(), t(21, 0)), None);
+        assert_eq!(n().section(&autour()), None);
         assert_eq!(age(&m, t(21, 0)).as_deref(), Some("11 h"));
         assert!(annoncer(&m).is_err(), "ce coffre a déjà vécu");
     }
@@ -428,7 +439,7 @@ mod tests {
         let mut invente = |_: &str, _: usize| -> Result<String> {
             Ok(r#"{"envie":"lui parler","prenom":"Paul"}"#.into())
         };
-        prochain_pas(&m, &autour(), &["Salut !".into()], &mut invente, t(10, 1)).unwrap();
+        prochain_pas(&m, &autour(), &["Salut !".into()], (9, 0), &mut invente).unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().prenom, None);
     }
 
@@ -439,7 +450,7 @@ mod tests {
             .unwrap();
         assert!(annoncer(&m).is_err());
         assert!(!eveiller(&m, t(10, 0)).unwrap());
-        assert_eq!(consigne(&m, "Pour Jérémie."), "Pour Jérémie.");
+        assert_eq!(etat(&m).unwrap(), None);
         assert_eq!(age(&m, t(10, 0)), None);
     }
 }

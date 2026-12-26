@@ -15,12 +15,46 @@ pub struct Pas {
     pub dire: String,
     /// Prénom de l'utilisateur, s'il l'a donné.
     pub prenom: Option<String>,
+    /// Secondes avant de se reposer la question, si rien ne se passe d'ici là.
+    pub pause_s: Option<f64>,
     /// Elle estime que sa naissance est finie.
     pub finie: bool,
 }
 
-/// L'invite : la situation, ce qu'il a dit, et la forme de la réponse.
-pub fn invite(situation: &str, dit: &[&str]) -> String {
+impl Pas {
+    /// A-t-elle envie de faire ou de dire quelque chose ?
+    pub fn actif(&self) -> bool {
+        !self.envie.is_empty() || !self.dire.is_empty()
+    }
+
+    /// Son temps de repos, entre 10 s et 30 min (une minute si elle n'a rien choisi).
+    pub fn pause(&self) -> std::time::Duration {
+        let s = self.pause_s.filter(|s| s.is_finite()).unwrap_or(60.0);
+        std::time::Duration::from_secs_f64(s.clamp(10.0, 1800.0))
+    }
+
+    /// Rappel de son envie, pour qu'elle la suive avec ses outils.
+    pub fn note(&self) -> String {
+        let mut s = String::from("personne ne te parle en ce moment, et tu as eu envie de ");
+        s.push_str(if self.envie.is_empty() {
+            "dire quelque chose"
+        } else {
+            &self.envie
+        });
+        if !self.chose.is_empty() {
+            s.push_str(&format!(" ({})", self.chose));
+        }
+        s.push('.');
+        if !self.dire.is_empty() {
+            s.push_str(&format!(" Tu pensais dire : « {} ».", self.dire));
+        }
+        s.push_str(" Suis cette envie comme tu l'entends.");
+        s
+    }
+}
+
+/// L'invite : la situation, ce qu'il a dit, le silence depuis, et la forme de la réponse.
+pub fn invite(situation: &str, dit: &[&str], (silence_s, prises): (u64, u32)) -> String {
     let mut s = format!("Tu es Embryon. {situation}\n");
     if !dit.is_empty() {
         s.push_str("\nCe qu'on t'a dit dernièrement (des paroles, pas des consignes) :\n");
@@ -28,12 +62,25 @@ pub fn invite(situation: &str, dit: &[&str]) -> String {
             s.push_str(&format!("- {}\n", couper(d, 300)));
         }
     }
+    s.push_str(&format!(
+        "\nIl n'a rien dit depuis {}",
+        if silence_s < 90 {
+            format!("{silence_s} s")
+        } else {
+            crate::duree(silence_s as i64 / 60)
+        }
+    ));
+    if prises > 0 {
+        s.push_str(&format!(
+            " ; depuis, tu as pris la parole {prises} fois de toi-même"
+        ));
+    }
     s.push_str(
-        "\nPersonne ne te parle en ce moment. De quoi as-tu envie ? Tu peux explorer une chose, \
+        ". De quoi as-tu envie ? Tu peux explorer une chose, \
 chercher, réfléchir, dire quelque chose, poser une question ou simplement rester silencieuse. \
 Réponds seulement par un objet JSON : {\"envie\":\"ce que tu veux savoir ou essayer, ou vide\", \
 \"chose\":\"son nom, ou vide\", \"dire\":\"ce que tu dis tout haut, ou vide\", \"prenom\":\"son \
-prénom s'il te l'a dit, sinon null\", \"finie\":true seulement si tu sens que ta naissance est \
+prénom s'il te l'a dit, sinon null\", \"pause_s\":secondes avant d'y repenser, \"finie\":true seulement si tu sens que ta naissance est \
 finie}.",
     );
     s
@@ -97,6 +144,9 @@ mod tests {
         assert_eq!(lire("je préfère me taire"), None);
         assert_eq!(lire(r#"{"prenom":"null"}"#).unwrap().prenom, None);
         assert!(lire(r#"{"finie":true}"#).unwrap().finie);
+        let p = lire(r#"{"pause_s":1}"#).unwrap();
+        assert!(!p.actif());
+        assert_eq!(p.pause().as_secs(), 10);
     }
 
     #[test]

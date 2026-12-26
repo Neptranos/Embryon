@@ -10,6 +10,7 @@ use anyhow::{anyhow, Result};
 use embryon_browser::{Navigateur, PageLue, Shields};
 use embryon_core::{Approbations, BrowserConfig, PerceptionConfig};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
+use embryon_naissance::{Acces, Chose, Nature};
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
@@ -1121,6 +1122,58 @@ impl Outils {
 }
 
 impl ToolBox for Outils {
+    fn environnement(&self) -> Vec<Chose> {
+        let chose = |nom: &str, nature, quoi: &str, acces| Chose {
+            nom: nom.into(),
+            nature,
+            quoi: quoi.into(),
+            acces,
+        };
+        let mut v: Vec<Chose> = Capteur::TOUS
+            .into_iter()
+            .map(|c| {
+                let quoi = match c {
+                    Capteur::Ecran => "voir ce que montre l'écran du PC",
+                    Capteur::Camera => "voir par la webcam, s'il y en a une",
+                    Capteur::Micro => "entendre la personne qui te parle et les sons autour",
+                    Capteur::Accessoires => "savoir quels appareils sont branchés au PC",
+                };
+                let acces = if self.capteurs.est_allume(c) {
+                    Acces::Libre
+                } else {
+                    Acces::Eteint
+                };
+                chose(c.nom(), Nature::Sens, quoi, acces)
+            })
+            .collect();
+        v.push(chose(
+            "ta voix",
+            Nature::Corps,
+            "tes réponses se disent à voix haute quand on te parle",
+            Acces::Libre,
+        ));
+        if self.config.avatar.actif {
+            v.push(chose(
+                "ta lumière",
+                Nature::Corps,
+                "une petite lumière sur l'écran, ta seule apparence",
+                Acces::Libre,
+            ));
+        }
+        v.push(chose(
+            "ton navigateur",
+            Nature::Outil,
+            "chercher et lire sur Internet, dans la fenêtre",
+            Acces::Libre,
+        ));
+        v.push(chose(
+            "ce PC",
+            Nature::Accessoire,
+            "la machine où tu vis et où tu penses, sans rien envoyer ailleurs",
+            Acces::Libre,
+        ));
+        v
+    }
     fn specs(&self) -> Vec<ToolSpec> {
         let mut v = vec![
             ToolSpec::new(

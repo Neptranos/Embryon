@@ -338,6 +338,7 @@ fn essai_agent(
     let a = Agent::start(&cfg, reflex, delai);
     a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
     a.handle.send(Request::Create {
+        naissance: false,
         password: MOT_DE_PASSE.into(),
     });
     a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
@@ -447,6 +448,7 @@ fn essai_agent(
     let a = Agent::start(&cfg, reflex, delai);
     a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
     a.handle.send(Request::Create {
+        naissance: false,
         password: MOT_DE_PASSE.into(),
     });
     a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;
