@@ -337,6 +337,7 @@ impl Cerveau {
             }
             fusion!(
                 couleur,
+                couleur_voix,
                 eclat,
                 taille,
                 couronne,
@@ -760,21 +761,33 @@ impl Cerveau {
                 voulu[10 + k] = *x;
             }
         }
-        // Sa voix joue : forte, bleu canard pastel, rayons qui portent loin et étincelles
-        // qui fusent ; discrète, vert pastel, anneau calme et rayons courts.
+        // Sa voix joue : forte, rayons qui portent loin et étincelles qui fusent ;
+        // discrète, anneau calme et rayons courts. La couleur vient de ses couleurs de
+        // base (selon son humeur) ou de celle qu'elle a choisie, n'importe laquelle.
         if expression == Expression::Parle && parle_voix {
             let f = (self.voix_moy / 0.1).clamp(0.0, 1.0);
             voulu[3] = 0.55 + 0.85 * f;
             voulu[8] = 0.12 + 0.8 * f;
             voulu[0] = (voulu[0] * (0.8 + 0.3 * f)).clamp(0.15, 1.0);
-            for k in 0..3 {
-                voulu[10 + k] = PARLE_BAS[k] + (PARLE_FORT[k] - PARLE_BAS[k]) * f;
-            }
+            let choisie = self
+                .choix
+                .as_ref()
+                .and_then(|(a, _)| a.couleur_voix)
+                .map(|c| c.map(|x| x as f32));
+            let c = choisie.unwrap_or_else(|| couleur_de_voix(&self.humeur));
+            voulu[10..13].copy_from_slice(&c);
         }
         // Ce qu'elle a choisi elle-même l'emporte (endormie, elle reste douce), puis
         // l'étape du geste en cours.
         if let Some((a, _)) = &self.choix {
             appliquer(&mut voulu, a, dort);
+            // Pendant qu'elle parle, la couleur de voix qu'elle a choisie l'emporte.
+            if let (Some(c), true) = (
+                a.couleur_voix,
+                expression == Expression::Parle && parle_voix,
+            ) {
+                voulu[10..13].copy_from_slice(&c.map(|x| x as f32));
+            }
         }
         if let Some(et) = &etape_geste {
             appliquer(&mut voulu, &et.apparence, dort);
@@ -849,10 +862,25 @@ fn appliquer(voulu: &mut [f32; 13], a: &Apparence, dort: bool) {
 
 /// Couleur quand elle réfléchit : un indigo franc, visible sur tous les fonds.
 const REFLEXION: [f32; 3] = [118.0, 92.0, 255.0];
-/// Couleurs de départ de sa voix (choix de Jérémie, 26/12) : forte en bleu canard
-/// adouci, discrète en vert très pastel (adouci le 26/12). Embryon reste libre de les faire varier.
-const PARLE_FORT: [f32; 3] = [150.0, 212.0, 215.0];
-const PARLE_BAS: [f32; 3] = [200.0, 238.0, 204.0];
+/// Couleurs de base de sa voix (choix de Jérémie, 26/12) : vert d'eau doux, bleu
+/// canard adouci, bleu-vert doux. Elle est libre d'en prendre une autre (outil).
+pub const VOIX_DE_BASE: [[f32; 3]; 3] = [
+    [170.0, 228.0, 212.0],
+    [150.0, 212.0, 215.0],
+    [155.0, 205.0, 228.0],
+];
+
+/// Couleur automatique de sa voix : entre ses trois couleurs de base, selon son
+/// humeur (vive et gaie : vert d'eau ; posée : bleu canard ; calme : bleu-vert).
+fn couleur_de_voix(h: &Humeur) -> [f32; 3] {
+    let x = (0.5 + 0.6 * (h.energie - 0.5) + 0.3 * h.valence).clamp(0.0, 1.0);
+    let (a, b, k) = if x >= 0.5 {
+        (VOIX_DE_BASE[1], VOIX_DE_BASE[0], (x - 0.5) * 2.0)
+    } else {
+        (VOIX_DE_BASE[1], VOIX_DE_BASE[2], (0.5 - x) * 2.0)
+    };
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k)
+}
 
 fn couleur_de_chaleur(chaleur: f32) -> [f32; 3] {
     const FROID: [f32; 3] = [150.0, 196.0, 255.0];
@@ -1181,6 +1209,42 @@ mod tests {
         let s2 = avancer(&mut c, &mut e, 4.0, |_| {});
         assert!(!c.geste_en_cours());
         assert!((s2.centre.x - s0.centre.x).abs() < 3.0);
+    }
+
+    #[test]
+    fn voix_entre_ses_couleurs_de_base_ou_celle_qu_elle_choisit() {
+        for (v, en) in [(1.0, 1.0), (0.0, 0.5), (-1.0, 0.0)] {
+            let h = Humeur {
+                valence: v,
+                energie: en,
+                ..Humeur::default()
+            };
+            let c = couleur_de_voix(&h);
+            for k in 0..3 {
+                let (lo, hi) = VOIX_DE_BASE
+                    .iter()
+                    .fold((255f32, 0f32), |(lo, hi), b| (lo.min(b[k]), hi.max(b[k])));
+                assert!(c[k] >= lo - 0.01 && c[k] <= hi + 0.01, "{c:?}");
+            }
+        }
+        let gaie = couleur_de_voix(&Humeur {
+            valence: 1.0,
+            energie: 1.0,
+            ..Humeur::default()
+        });
+        assert_eq!(gaie, VOIX_DE_BASE[0]);
+        // Elle choisit une autre couleur pour sa voix.
+        let mut c = cerveau(1.0);
+        let mut e = entrees(0.0);
+        let a = Apparence {
+            couleur_voix: Some([255, 180, 200]),
+            ..Apparence::default()
+        };
+        c.choisir_apparence(a, 0.0, 600.0);
+        e.voix = 0.1;
+        let s = avancer(&mut c, &mut e, 8.0, |_| {});
+        assert_eq!(s.expression, Expression::Parle);
+        assert!(s.couleur[0] > 245 && s.couleur[1] < 190, "{:?}", s.couleur);
     }
 
     #[test]

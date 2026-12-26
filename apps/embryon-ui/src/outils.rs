@@ -839,6 +839,7 @@ impl ToolBox for Outils {
                     ToolParam::optional("pulsation", ParamType::Number, "Pulsation lente, 0 à 1"),
                     ToolParam::optional("taille", ParamType::Number, "Taille, 0,94 à 1,06 (presque fixe)"),
                     ToolParam::optional("duree_min", ParamType::Number, "Durée en minutes (1 à 480, 30 par défaut)"),
+                    ToolParam::optional("couleur_voix", ParamType::String, "Couleur de ta voix quand tu parles à voix haute (au départ : vert d'eau doux, bleu canard adouci ou bleu-vert doux, selon ton humeur ; tu peux en prendre une autre)"),
                     ToolParam::optional("pourquoi", ParamType::String, "En quelques mots, ce que ce réglage exprime (tu le retiens pour apprendre)"),
                     ToolParam::optional("automatique", ParamType::Boolean, "true : tout redevient automatique"),
                 ],

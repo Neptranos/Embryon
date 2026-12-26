@@ -35,6 +35,9 @@ pub mod cadre {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Apparence {
     pub couleur: Option<[u8; 3]>,
+    /// Couleur de sa voix (quand elle parle à voix haute), choisie par elle.
+    #[serde(default)]
+    pub couleur_voix: Option<[u8; 3]>,
     pub eclat: Option<f32>,
     pub taille: Option<f32>,
     pub couronne: Option<f32>,
@@ -190,6 +193,13 @@ pub fn depuis_outil(args: &Map<String, Value>) -> Result<(Apparence, f64, Vec<St
         (cadre::NOMBRE_RAYONS.0 as f32, cadre::NOMBRE_RAYONS.1 as f32),
     )
     .map(|v| v.round() as u32);
+    if let Some(c) = args.get("couleur_voix").and_then(|v| v.as_str()) {
+        if !c.trim().is_empty() {
+            a.couleur_voix = Some(lire_couleur(c).ok_or_else(|| {
+                format!("couleur de voix « {c} » inconnue : nom, #rrggbb ou teinte")
+            })?);
+        }
+    }
     if let Some(c) = args.get("couleur").and_then(|v| v.as_str()) {
         if !c.trim().is_empty() {
             a.couleur = Some(lire_couleur(c).ok_or_else(|| {
