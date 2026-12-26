@@ -12,7 +12,7 @@ Embryon, ni à choisir ses exercices de la nuit** : une question apprise ne mesu
 | `bbeh.jsonl.gz` | 304 questions, 19 tâches | [BIG-Bench Extra Hard](https://github.com/google-deepmind/bbeh) (80d12ca9) | Apache 2.0, © Google |
 | `francais.jsonl.gz` | 98 questions de savoir en français, 14 matières | [MMLU-ProX](https://huggingface.co/datasets/li-lab/MMLU-ProX), partie française (8e6106a6) | MIT |
 | | 52 questions de langue (accords, conjugaison, vocabulaire, tournures) | écrites pour Embryon | celle du dépôt |
-| `outils.jsonl.gz` | 124 demandes à traiter avec des outils, dont 30 où aucun ne convient | [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) (6ea57973) | Apache 2.0, © UC Berkeley |
+| `outils.jsonl.gz` | 124 demandes à traiter avec des outils, dont 27 où aucun ne convient | [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) (6ea57973) | Apache 2.0, © UC Berkeley |
 | `images.jsonl.gz` | 100 captures d'écran contenant une question et son schéma | [MMMU-Pro](https://huggingface.co/datasets/MMMU/MMMU_Pro), partie « vision » (0d7426df) | Apache 2.0, © les auteurs de MMMU |
 
 Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :
@@ -36,7 +36,8 @@ Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :
 - BBEH : 16 questions par tâche ; retirées, les tâches liées à l'humour, au sport ou aux
   films, qui mesurent la culture américaine plus que le raisonnement.
 - MMLU-ProX : 7 questions par matière, au moins 8 choix.
-- BFCL : outils et réponses remis au format JSON Schema habituel, points des noms remplacés
+- BFCL : retirées, les demandes dont la réponse attendue exige une année ou une formulation que
+  la question ne donne pas. Outils et réponses remis au format JSON Schema habituel, points des noms remplacés
   par `_`. Correcteur réécrit d'après celui d'origine : ordre des appels libre, ponctuation et
   majuscules ignorées.
 - MMMU-Pro : arts et musique retirés ; images réduites à 1 120 points de côté, en JPEG.
