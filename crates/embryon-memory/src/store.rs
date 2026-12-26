@@ -6,6 +6,7 @@
 //! - `souvenirs` : ce qu'Embryon retient (faits, préférences, humeurs, corrections) ;
 //! - `souvenirs_fts` : index plein texte des souvenirs ;
 //! - `souvenirs_vec` : vecteurs des souvenirs (créée dès que la dimension est connue) ;
+//! - `souvenirs_archives` : souvenirs remplacés ou dépassés, plus jamais rappelés ;
 //! - `documents`, `morceaux`, `morceaux_fts`, `morceaux_vec` : base documentaire (RAG).
 
 use std::path::Path;
@@ -20,7 +21,25 @@ use crate::vault::Vault;
 /// Nom du fichier de base dans le dossier du coffre.
 pub const DB_FILE: &str = "memoire.db";
 
-const SCHEMA_VERSION: i64 = 1;
+/// Changements de la base depuis la version 1, dans l'ordre : le premier mène à la
+/// version 2, et ainsi de suite. **Ne jamais modifier une ligne déjà publiée** : en
+/// ajouter une.
+const MIGRATIONS: &[&str] = &[
+    // 2 : souvenirs regroupés et mis à jour, les anciens gardés à part.
+    "ALTER TABLE souvenirs ADD COLUMN consolide INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE souvenirs_archives (
+         id INTEGER PRIMARY KEY,
+         genre TEXT NOT NULL,
+         contenu TEXT NOT NULL,
+         importance INTEGER NOT NULL,
+         cree TEXT NOT NULL,
+         archive TEXT NOT NULL,
+         raison TEXT NOT NULL
+     );",
+];
+
+/// Version du schéma que ce programme sait lire.
+const SCHEMA_VERSION: i64 = 1 + MIGRATIONS.len() as i64;
 
 /// Genre de souvenir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,6 +101,93 @@ pub struct StoredMessage {
     pub content: String,
     /// Date (RFC 3339).
     pub created_at: String,
+}
+
+/// Une conversation passée, dans la liste de l'historique.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationInfo {
+    /// Identifiant.
+    pub id: i64,
+    /// Début (RFC 3339).
+    pub debut: String,
+    /// Date du dernier message.
+    pub fin: String,
+    /// Titre : le début du premier message de l'utilisateur.
+    pub titre: String,
+    /// Nombre de messages.
+    pub messages: i64,
+}
+
+/// Message retrouvé dans une ancienne conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageTrouve {
+    pub conversation: i64,
+    pub role: String,
+    /// Passage autour du premier mot trouvé.
+    pub extrait: String,
+    pub date: String,
+}
+
+/// Minuscules sans accents. Garde un caractère pour un caractère (sauf « œ » et « æ »).
+fn simplifier(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'á' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' => 'i',
+            'ô' | 'ö' | 'ó' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+/// Mots utiles d'une recherche : quatre lettres au moins (ou un chiffre, un sigle), sans
+/// la marque du pluriel.
+fn mots_cherches(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|m| {
+            m.chars().count() >= 4
+                || m.chars().any(|c| c.is_ascii_digit())
+                || (m.len() > 1 && m.chars().all(char::is_uppercase))
+        })
+        .map(|m| {
+            let m = simplifier(m);
+            match m.strip_suffix(['s', 'x']) {
+                Some(r) if r.chars().count() >= 4 => r.to_owned(),
+                _ => m,
+            }
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn extrait(contenu: &str, mots: &[String], max: usize) -> String {
+    let c: Vec<char> = contenu.chars().collect();
+    if c.len() <= max {
+        return contenu.trim().to_owned();
+    }
+    let simple = simplifier(contenu);
+    let premier = mots
+        .iter()
+        .filter_map(|m| simple.find(m.as_str()))
+        .min()
+        .map_or(0, |o| simple[..o].chars().count());
+    let debut = premier.saturating_sub(max / 4).min(c.len() - max);
+    let fin = (debut + max).min(c.len());
+    let texte: String = c[debut..fin].iter().collect();
+    format!(
+        "{}{}{}",
+        if debut > 0 { "…" } else { "" },
+        texte.trim(),
+        if fin < c.len() { "…" } else { "" }
+    )
 }
 
 /// La mémoire d'Embryon, ouverte.
@@ -155,13 +261,66 @@ impl Memory {
             cle: zeroize::Zeroizing::new(key.to_owned()),
             dim: None,
         };
-        mem.migrate()?;
+        mem.migrate(path.parent())?;
         mem.dim = mem.meta("embedding_dim")?.and_then(|d| d.parse().ok());
         Ok(mem)
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(
+    /// Met la base au format actuel. Une base existante est d'abord sauvegardée, puis
+    /// changée d'un bloc : en cas d'échec, elle reste exactement comme avant.
+    fn migrate(&mut self, coffre: Option<&Path>) -> Result<()> {
+        let existante = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let version: i64 = if existante {
+            self.meta("schema")?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        if version > SCHEMA_VERSION {
+            bail!(
+                "ce coffre a été ouvert par une version plus récente d'Embryon (format {version}, \
+                 celle-ci lit jusqu'au format {SCHEMA_VERSION}) : mets Embryon à jour"
+            );
+        }
+        if existante && version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        if let (true, Some(coffre)) = (existante, coffre) {
+            let copie = self
+                .sauvegarder(coffre)
+                .context("sauvegarde avant la mise à jour du coffre (rien n'a été changé)")?;
+            tracing::info!(
+                "coffre sauvegardé dans {} avant sa mise à jour",
+                copie.display()
+            );
+        }
+        let tx = self.conn.transaction()?;
+        Self::creer_v1(&tx)?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize - 1) {
+            tx.execute_batch(sql)
+                .with_context(|| format!("passage du coffre au format {}", i + 2))?;
+        }
+        tx.execute(
+            "INSERT INTO meta(cle, valeur) VALUES ('schema', ?1)
+             ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tables de la version 1.
+    fn creer_v1(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS conversations (
                  id INTEGER PRIMARY KEY,
@@ -254,7 +413,6 @@ impl Memory {
                  traite INTEGER NOT NULL DEFAULT 0
              );",
         )?;
-        self.set_meta("schema", &SCHEMA_VERSION.to_string())?;
         Ok(())
     }
 
@@ -495,6 +653,57 @@ impl Memory {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Conversations, la plus récente d'abord ; `recherche` ne garde que celles où ce texte
+    /// a été écrit.
+    pub fn conversations(&self, recherche: &str, limite: i64) -> Result<Vec<ConversationInfo>> {
+        let motif = recherche
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let mut st = self.conn.prepare(
+            "SELECT c.id, c.debut, max(m.date), count(m.id),
+                    coalesce(c.titre, (SELECT u.contenu FROM messages u
+                        WHERE u.conversation = c.id AND u.role = 'user' ORDER BY u.id LIMIT 1), '')
+             FROM conversations c JOIN messages m ON m.conversation = c.id
+             WHERE ?1 = '' OR EXISTS (SELECT 1 FROM messages x
+                 WHERE x.conversation = c.id AND x.contenu LIKE '%' || ?1 || '%' ESCAPE '\\')
+             GROUP BY c.id ORDER BY max(m.id) DESC LIMIT ?2",
+        )?;
+        let v = st
+            .query_map(params![motif, limite], |r| {
+                let titre: String = r.get(4)?;
+                let ligne = titre.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut court: String = ligne.chars().take(80).collect();
+                if court.len() < ligne.len() {
+                    court.push('…');
+                }
+                Ok(ConversationInfo {
+                    id: r.get(0)?,
+                    debut: r.get(1)?,
+                    fin: r.get(2)?,
+                    messages: r.get(3)?,
+                    titre: court,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Efface une conversation et ses messages. Les souvenirs qui en viennent restent.
+    pub fn delete_conversation(&self, id: i64) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM meta WHERE cle = ?1", [format!("relue:{id}")])?;
+        self.conn.execute(
+            "DELETE FROM meta WHERE cle = ?1",
+            [format!("affichage:{id}")],
+        )?;
+        Ok(self
+            .conn
+            .execute("DELETE FROM conversations WHERE id = ?1", [id])?
+            > 0)
+    }
+
     /// Enregistre un message.
     pub fn add_message(&self, conversation: i64, role: &str, content: &str) -> Result<i64> {
         self.conn.execute(
@@ -517,6 +726,56 @@ impl Memory {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Messages qui parlent de ces mots, dans toutes les conversations : ceux qui en
+    /// contiennent le plus d'abord, puis les plus récents. Sans accents ni casse, et un
+    /// début de mot suffit (« ampli » trouve « amplificateur »).
+    pub fn chercher_messages(&self, mots: &str, limite: usize) -> Result<Vec<MessageTrouve>> {
+        let voulus = mots_cherches(mots);
+        if voulus.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT conversation, role, contenu, date FROM messages ORDER BY id DESC")?;
+        let mut lignes = st.query([])?;
+        let mut v: Vec<(usize, MessageTrouve)> = Vec::new();
+        while let Some(l) = lignes.next()? {
+            let contenu: String = l.get(2)?;
+            let simple = simplifier(&contenu);
+            let n = voulus
+                .iter()
+                .filter(|m| {
+                    simple
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|x| x.starts_with(m.as_str()))
+                })
+                .count();
+            if n > 0 {
+                v.push((
+                    n,
+                    MessageTrouve {
+                        conversation: l.get(0)?,
+                        role: l.get(1)?,
+                        extrait: extrait(&contenu, &voulus, 400),
+                        date: l.get(3)?,
+                    },
+                ));
+            }
+        }
+        // Tri stable : à nombre de mots égal, le plus récent reste devant.
+        v.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let mut par_conversation = std::collections::HashMap::new();
+        Ok(v.into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| {
+                let n = par_conversation.entry(m.conversation).or_insert(0);
+                *n += 1;
+                *n <= 3
+            })
+            .take(limite)
+            .collect())
     }
 
     /// Conversations sans souvenirs extraits (à relire pendant la nuit).
@@ -643,9 +902,7 @@ impl Memory {
         let rows = stmt.query_map(params![f32_bytes(embedding), k as i64], |r| {
             Ok((row_to_memory(r)?, r.get::<_, f64>(5)?))
         })?;
-        let out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.touch(out.iter().map(|(m, _)| m.id))?;
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Recherche plein texte (mots-clés, sans accents ni casse).
@@ -659,12 +916,23 @@ impl Memory {
              WHERE souvenirs_fts MATCH ?1 ORDER BY rank LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![q, k as i64], row_to_memory)?;
-        let out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.touch(out.iter().map(|m| m.id))?;
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    fn touch(&self, ids: impl Iterator<Item = i64>) -> Result<()> {
+    /// Un souvenir, s'il existe encore.
+    pub fn souvenir(&self, id: i64) -> Result<Option<MemoryItem>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, genre, contenu, importance, cree FROM souvenirs WHERE id = ?1",
+                [id],
+                row_to_memory,
+            )
+            .optional()?)
+    }
+
+    /// Note que ces souvenirs viennent de servir.
+    pub(crate) fn touch(&self, ids: impl Iterator<Item = i64>) -> Result<()> {
         let date = now();
         for id in ids {
             self.conn.execute(
@@ -802,12 +1070,35 @@ impl Memory {
             > 0)
     }
 
-    /// Morceaux sans vecteur (après un changement de modèle d'embeddings).
+    /// Un extrait, avec le titre de son document.
+    pub(crate) fn extrait(&self, id: i64) -> Result<Option<ChunkHit>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.id, d.titre, m.texte FROM morceaux m
+                 JOIN documents d ON d.id = m.document WHERE m.id = ?1",
+                [id],
+                |r| {
+                    Ok(ChunkHit {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        text: r.get(2)?,
+                        distance: None,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Morceaux sans vecteur (après un changement de modèle d'embeddings), précédés du
+    /// titre de leur document comme à l'ajout.
     pub fn chunks_without_embedding(&self) -> Result<Vec<(i64, String)>> {
         let sql = if self.dim.is_some() {
-            "SELECT id, texte FROM morceaux WHERE id NOT IN (SELECT rowid FROM morceaux_vec) ORDER BY id"
+            "SELECT m.id, d.titre || char(10) || m.texte FROM morceaux m JOIN documents d ON d.id = m.document
+             WHERE m.id NOT IN (SELECT rowid FROM morceaux_vec) ORDER BY m.id"
         } else {
-            "SELECT id, texte FROM morceaux ORDER BY id"
+            "SELECT m.id, d.titre || char(10) || m.texte FROM morceaux m JOIN documents d ON d.id = m.document
+             ORDER BY m.id"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -906,6 +1197,30 @@ mod tests {
     use super::*;
     use crate::vault::{KdfParams, Vault};
 
+    #[test]
+    fn retrouver_une_ancienne_discussion() {
+        let (_dir, vault) = setup();
+        let m = Memory::open(&vault).unwrap();
+        let a = m.new_conversation().unwrap();
+        m.add_message(a, "user", "Mon amplificateur à lampes ronfle.")
+            .unwrap();
+        let long = format!(
+            "{}Vérifie la masse de l'ampli.{}",
+            "é ".repeat(600),
+            " z".repeat(600)
+        );
+        m.add_message(a, "assistant", &long).unwrap();
+        let b = m.new_conversation().unwrap();
+        m.add_message(b, "user", "Il fait beau.").unwrap();
+        let v = m.chercher_messages("Amplis, lampes", 8).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].conversation, v[0].role.as_str()), (a, "user"));
+        assert!(v[1].extrait.contains("la masse de l'ampli"));
+        assert!(v[1].extrait.chars().count() <= 402);
+        assert!(m.chercher_messages("le de un", 8).unwrap().is_empty());
+        assert!(m.chercher_messages("tondeuse", 8).unwrap().is_empty());
+    }
+
     fn setup() -> (tempfile::TempDir, Vault) {
         let dir = tempfile::tempdir().unwrap();
         let (v, _) = Vault::create(
@@ -915,6 +1230,42 @@ mod tests {
         )
         .unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn ancienne_base_sauvegardee_puis_mise_a_jour() {
+        let racine = tempfile::tempdir().unwrap();
+        let coffre = racine.path().join("coffre");
+        let (v, _) =
+            Vault::create(&coffre, "mot de passe", KdfParams::insecure_for_tests()).unwrap();
+        {
+            // Une base de la version 1, avec un souvenir.
+            register_sqlite_vec();
+            let c = Connection::open(coffre.join(DB_FILE)).unwrap();
+            c.pragma_update(None, "key", v.sqlcipher_key().as_str())
+                .unwrap();
+            Memory::creer_v1(&c).unwrap();
+            c.execute_batch(
+                "INSERT INTO meta VALUES ('schema', '1');
+                 INSERT INTO souvenirs(genre, contenu, cree) VALUES ('fait', 'Il aime le thé', '2026-12-16');",
+            )
+            .unwrap();
+        }
+        let m = Memory::open(&v).unwrap();
+        assert_eq!(m.a_consolider(9).unwrap().len(), 1);
+        assert_eq!(m.meta("schema").unwrap().unwrap(), "2");
+        let copies = crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre));
+        assert_eq!(copies.len(), 1);
+        drop(m);
+        // Déjà à jour : pas de nouvelle copie. Trop récente : refusée sans y toucher.
+        let m = Memory::open(&v).unwrap();
+        assert_eq!(
+            crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre)).len(),
+            1
+        );
+        m.set_meta("schema", "99").unwrap();
+        drop(m);
+        assert!(Memory::open(&v).is_err());
     }
 
     #[test]
@@ -992,6 +1343,18 @@ mod tests {
         m.add_message(c, "user", "Bonjour").unwrap();
         m.add_message(c, "assistant", "Salut !").unwrap();
         assert_eq!(m.messages(c).unwrap().len(), 2);
+        let c2 = m.new_conversation().unwrap();
+        m.add_message(c2, "user", &format!("100% bois {}", "x ".repeat(60)))
+            .unwrap();
+        m.new_conversation().unwrap(); // vide : pas dans la liste
+        let l = m.conversations("", 10).unwrap();
+        assert_eq!(l.iter().map(|x| x.id).collect::<Vec<_>>(), [c2, c]);
+        assert_eq!((l[1].titre.as_str(), l[1].messages), ("Bonjour", 2));
+        assert!(l[0].titre.ends_with('…'));
+        assert_eq!(m.conversations("0% b", 10).unwrap().len(), 1);
+        assert!(m.conversations("%x%", 10).unwrap().is_empty());
+        assert!(m.delete_conversation(c2).unwrap());
+        assert!(m.messages(c2).unwrap().is_empty());
         assert_eq!(m.conversations_to_review().unwrap(), vec![c]);
         let dernier = m.messages_depuis(0).unwrap().last().unwrap().0;
         m.mark_reviewed(c, dernier).unwrap();

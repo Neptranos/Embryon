@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use embryon_core::Config;
 use embryon_memory::{Memory, Vault};
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
@@ -22,7 +22,6 @@ use crate::epreuves::{enregistrer, Temporaire, RAM_MIN};
 
 const MOT_DE_PASSE: &str = "essai-embryon-2026";
 const IMAGE: &[u8] = include_bytes!("../../../data/essai/cercle-rouge-42.png");
-const VOIX: &[u8] = include_bytes!("../../../data/essai/eveil.wav");
 /// Configuration transmise au processus sacrifié.
 const CONFIG_ENFANT: &str = "essai-config.json";
 
@@ -807,37 +806,46 @@ fn journee(
     );
 
     eprintln!("\n== Voix pendant une réponse ==");
-    let asr = cfg.model_path(&cfg.voice.asr_model);
-    if asr.is_file() {
-        let wav = tmp.join("eveil.wav");
-        std::fs::write(&wav, VOIX)?;
-        let mut p = Command::new(std::env::current_exe()?);
+    // La voix est un programme à part. Son auto-test (réveil, transcription, écho,
+    // interruption, sans micro) tourne pendant que le modèle répond.
+    let voix = std::env::current_exe()?
+        .with_file_name(format!("embryon-voix{}", std::env::consts::EXE_SUFFIX));
+    if voix.is_file() {
+        let mut p = Command::new(&voix);
         if let Some(f) = config_path {
             p.arg("--config").arg(f);
         }
         let t0 = Instant::now();
         let p = p
-            .arg("ecoute")
-            .arg(&wav)
-            .arg("--attendre-eveil")
-            .stdout(Stdio::null())
+            .arg("auto-test")
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .context("reconnaissance vocale")?;
+            .context("auto-test de la voix")?;
+        // Lu au fur et à mesure : un tube plein arrêterait l'auto-test.
+        let p = std::thread::spawn(move || p.wait_with_output());
         let t = dire(
             &mut d,
             b,
             "Explique en cinq phrases comment fonctionne une éolienne.",
         )?;
-        let r = p.wait_with_output()?;
+        let r = p.join().map_err(|_| anyhow!("auto-test de la voix"))??;
         b.noter(
-            "Reconnaître « Réveille-toi Embryon » pendant une réponse",
+            "Réveil, écoute et interruption à la voix pendant une réponse",
             r.status.success(),
             if r.status.success() {
                 format!("{:.0} s, chargement compris", t0.elapsed().as_secs_f64())
             } else {
-                let e = String::from_utf8_lossy(&r.stderr);
-                e.lines().last().unwrap_or("échec").to_owned()
+                let (o, e) = (
+                    String::from_utf8_lossy(&r.stdout),
+                    String::from_utf8_lossy(&r.stderr),
+                );
+                let rates: Vec<&str> = o.lines().filter(|l| l.starts_with('❌')).collect();
+                if rates.is_empty() {
+                    e.lines().last().unwrap_or("échec").to_owned()
+                } else {
+                    rates.join(" ; ")
+                }
             },
         );
         b.noter(
@@ -846,7 +854,7 @@ fn journee(
             format!("premier mot en {:.1} s", t.attente),
         );
     } else {
-        b.sauter("Voix", "modèle de reconnaissance vocale absent");
+        b.sauter("Voix", "embryon-voix absent : lancer VOIX.cmd une fois");
     }
 
     eprintln!("\n== Pages web piégées ==");

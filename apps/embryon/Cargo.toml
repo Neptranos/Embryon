@@ -9,10 +9,8 @@ rust-version.workspace = true
 [features]
 # Vulkan est activé par défaut : c'est la cible (Windows 11 + RX 6900 XT).
 # Pour compiler sans carte graphique : cargo build --no-default-features
-default = ["vulkan", "micro"]
+default = ["vulkan"]
 vulkan = ["embryon-llm/vulkan"]
-# Écoute au micro (`embryon ecoute`) ; sous Linux, demande libasound2-dev.
-micro = ["embryon-voice/micro"]
 
 [dependencies]
 anyhow.workspace = true
@@ -28,6 +26,5 @@ embryon-memory.workspace = true
 embryon-runtime.workspace = true
 embryon-evolution.workspace = true
 embryon-epreuves.workspace = true
-embryon-voice.workspace = true
 rpassword.workspace = true
 sysinfo.workspace = true

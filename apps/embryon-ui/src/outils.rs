@@ -160,9 +160,10 @@ impl NavHolder {
             WebviewUrl::External("about:blank".parse().expect("about:blank")),
         )
         .data_directory(data.clone())
-        // Les arguments par défaut de wry, plus le port DevTools (pilotage par Embryon).
+        // Les arguments par défaut de wry, plus le port DevTools (pilotage par Embryon),
+        // mais SmartScreen reste allumé : cet onglet visite n'importe quel site.
         .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+            "--disable-features=msWebOOUI,msPdfOOUI \
              --remote-debugging-port=0",
         )
         // Pas de nouvelle fenêtre : l'adresse s'ouvre dans l'onglet d'Embryon.
@@ -173,7 +174,8 @@ impl NavHolder {
                 }
             }
             tauri::webview::NewWindowResponse::Deny
-        });
+        })
+        .on_download(self.telechargements());
         let place = *self.place.lock().expect("place");
         let w = window.add_child(
             builder,
@@ -190,6 +192,88 @@ impl NavHolder {
                 anyhow::bail!("l'onglet du navigateur n'a pas ouvert son port DevTools en 30 s");
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Téléchargements de l'onglet : dans le dossier d'Embryon ; ce qui peut lancer
+    /// quelque chose attend l'accord de Jérémie ; un programme déguisé est effacé.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn telechargements(
+        &self,
+    ) -> impl Fn(tauri::Webview, tauri::webview::DownloadEvent<'_>) -> bool + Send + Sync + 'static
+    {
+        use tauri::webview::DownloadEvent;
+        let dossier = self.cfg.profile_dir.join("telechargements");
+        let approbations = self.approbations.clone();
+        let app = self.app.clone();
+        let garde = embryon_browser::Garde::new(&self.cfg.sites_bloques);
+        // Adresses acceptées, chacune pour un seul téléchargement.
+        let acceptes: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+        move |webview, ev| match ev {
+            DownloadEvent::Requested { url, destination } => {
+                let nom = nom_de_fichier(destination, &url);
+                // Une adresse de programme a déjà été soumise à Jérémie par la garde.
+                let deja_vu = matches!(
+                    garde.url(url.as_str()),
+                    embryon_browser::Verdict::AValider("telechargement", _)
+                );
+                if embryon_browser::telechargement_a_valider(&nom)
+                    && !deja_vu
+                    && !acceptes.lock().unwrap().remove(url.as_str())
+                {
+                    let (approbations, acceptes) = (approbations.clone(), acceptes.clone());
+                    // La question attend Jérémie : jamais sur le fil de la fenêtre.
+                    std::thread::spawn(move || {
+                        if approbations.demander(
+                            "telechargement",
+                            &format!("Télécharger « {nom} » ?"),
+                            &format!(
+                                "Ce genre de fichier peut lancer un programme. Adresse : {url}"
+                            ),
+                            embryon_browser::DELAI_VALIDATION,
+                        ) {
+                            acceptes.lock().unwrap().insert(url.to_string());
+                            let _ = webview.navigate(url);
+                        }
+                    });
+                    return false;
+                }
+                if let Err(e) = std::fs::create_dir_all(&dossier) {
+                    tracing::warn!("dossier des téléchargements : {e}");
+                    return false;
+                }
+                *destination = chemin_libre(&dossier, &nom);
+                true
+            }
+            DownloadEvent::Finished { path, success, .. } => {
+                let Some(p) = path.filter(|_| success) else {
+                    return true;
+                };
+                let nom = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut debut = Vec::new();
+                if let Ok(f) = std::fs::File::open(&p) {
+                    use std::io::Read;
+                    let _ = f.take(16).read_to_end(&mut debut);
+                }
+                let message = match embryon_browser::deguise(&nom, &debut) {
+                    Some(vrai) => match std::fs::remove_file(&p) {
+                        Ok(()) => format!("« {nom} » était en fait {vrai} : je l'ai effacé."),
+                        Err(_) => {
+                            format!("Attention, « {nom} » est en fait {vrai} : ne l'ouvre pas.")
+                        }
+                    },
+                    None => format!("Téléchargé : {}", p.display()),
+                };
+                let _ = app.emit(
+                    "navigateur",
+                    json!({"type": "avertissement", "message": message}),
+                );
+                true
+            }
+            _ => true,
         }
     }
 
@@ -217,6 +301,57 @@ impl NavHolder {
             let _ = w.close();
         }
     }
+}
+
+/// Les nombres d'un cadre écrit par le modèle (« 10, 20, 300, 400 », crochets ou non).
+fn nombres(s: &str) -> Vec<f64> {
+    s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|x| x.parse().ok())
+        .collect()
+}
+
+/// Nom proposé par le site, ou fin de l'adresse ; sans rien qui sorte du dossier.
+fn nom_de_fichier(destination: &std::path::Path, url: &tauri::Url) -> String {
+    let brut = destination
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .or_else(|| {
+            url.path_segments()
+                .and_then(|mut s| s.next_back())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let net: String = brut
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let net = net.trim_end_matches(['.', ' ']);
+    if net.is_empty() {
+        "telechargement".into()
+    } else {
+        net.into()
+    }
+}
+
+/// Chemin qui n'écrase aucun fichier déjà téléchargé.
+fn chemin_libre(dossier: &std::path::Path, nom: &str) -> std::path::PathBuf {
+    let (base, ext) = match nom.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() => (b, format!(".{e}")),
+        _ => (nom, String::new()),
+    };
+    (1..)
+        .map(|i| match i {
+            1 => dossier.join(nom),
+            i => dossier.join(format!("{base} ({i}){ext}")),
+        })
+        .find(|p| !p.exists())
+        .expect("un nom libre")
 }
 
 fn appliquer_place<R: tauri::Runtime>(w: &tauri::Webview<R>, p: Place) {
@@ -247,8 +382,97 @@ pub struct Outils {
     pub pieces: PiecesPartagees,
     /// Créations à lancer après la réponse, carte graphique libérée.
     pub travaux: Vec<TravailGpu>,
+    /// Dernière capture de cette réponse, en pleine finesse.
+    pub vue: Option<Vec<u8>>,
+    /// Éléments posés dans la discussion.
+    pub affichage: crate::affichage::Affichage,
+    /// Provenance de ce que cette réponse a lu.
+    pub provenance: Provenance,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
     pub voix_cfg: embryon_voice::VoiceConfig,
+}
+
+/// Ce qu'une réponse a déjà lu. Une page web piégée peut donner des ordres au modèle ; on
+/// lui coupe donc les deux moitiés d'une fuite : lire du privé après une page, ou envoyer
+/// une adresse chargée de données après avoir lu du privé. Jérémie peut toujours accepter.
+#[derive(Debug, Default)]
+pub struct Provenance {
+    externe: bool,
+    prive: bool,
+    /// Liens de la dernière page lue : les suivre n'envoie rien de nouveau.
+    liens: Vec<String>,
+}
+
+/// Outils qui rapportent du texte ou des images de l'extérieur.
+const LISENT_LE_WEB: &[&str] = &[
+    "chercher_web",
+    "ouvrir_page",
+    "lire_page",
+    "cliquer",
+    "ecrire",
+    "choisir_option",
+    "survoler",
+    "touche",
+    "joindre_fichier",
+    "page_precedente",
+    "voir_page",
+];
+/// Outils qui touchent à la vie privée ou au matériel de Jérémie.
+const SENSIBLES: &[&str] = &[
+    "regarder_ecran",
+    "regarder_camera",
+    "ecouter_sons",
+    "comprendre_media",
+    "cle_lister",
+    "cle_lire",
+    "cle_ranger",
+    "appareil_http",
+    "appareil_serie",
+];
+
+impl Provenance {
+    /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
+    fn risque(
+        &self,
+        nom: &str,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<String> {
+        if self.externe && SENSIBLES.contains(&nom) {
+            return Some(
+                "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
+            );
+        }
+        if self.externe && self.prive {
+            let texte = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+            let parti = match nom {
+                "ouvrir_page" => {
+                    let a = texte("adresse");
+                    let donnees = a
+                        .split_once("://")
+                        .map_or(a, |(_, r)| r)
+                        .split_once('/')
+                        .map_or("", |(_, chemin)| chemin);
+                    let connu = self.liens.iter().any(|l| l == a);
+                    (!connu && donnees.chars().count() > 40).then(|| a.to_owned())
+                }
+                "chercher_web" => {
+                    let q = texte("requete");
+                    (q.chars().count() > 120).then(|| q.to_owned())
+                }
+                _ => None,
+            }?;
+            return Some(format!(
+                "Embryon a lu du contenu privé et une page web dans la même réponse. Elle veut \
+                 envoyer : {parti}"
+            ));
+        }
+        None
+    }
+
+    fn noter(&mut self, nom: &str) {
+        self.externe |= LISENT_LE_WEB.contains(&nom);
+        self.prive |= SENSIBLES.contains(&nom);
+    }
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -302,11 +526,48 @@ impl Outils {
         }
     }
 
-    fn page(&self, lue: PageLue, resume: String) -> ToolOutput {
-        // Éléments visibles d'abord, 60 au plus.
-        let mut elements: Vec<_> = lue.elements.iter().filter(|e| e.visible).collect();
-        elements.extend(lue.elements.iter().filter(|e| !e.visible));
-        let liste: Vec<String> = elements.iter().take(60).map(|e| e.describe()).collect();
+    /// Fichier à joindre à une page : chemin complet, ou relatif au dossier d'Embryon.
+    fn fichier_a_joindre(&self, chemin: &str) -> std::path::PathBuf {
+        // Un chemin complet remplace le dossier d'Embryon.
+        self.home.join(chemin.trim().trim_matches('"'))
+    }
+
+    fn page(&mut self, lue: PageLue, resume: String) -> ToolOutput {
+        self.page_filtree(lue, resume, None)
+    }
+
+    fn page_filtree(&mut self, lue: PageLue, resume: String, cherche: Option<&str>) -> ToolOutput {
+        self.provenance.liens = lue
+            .elements
+            .iter()
+            .filter(|e| !e.href.is_empty())
+            .map(|e| e.href.clone())
+            .collect();
+        // Éléments visibles d'abord, 60 au plus ; les autres se retrouvent par leur nom.
+        let mots: Vec<String> = cherche
+            .map(|c| {
+                let c = embryon_voice::text::normalize(c);
+                c.split(' ')
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let voulu = |e: &&embryon_browser::Element| {
+            let nom = embryon_voice::text::normalize(&e.describe());
+            mots.iter().all(|m| nom.contains(m.as_str()))
+        };
+        let mut elements: Vec<_> = lue.elements.iter().filter(voulu).collect();
+        elements.sort_by_key(|e| !e.visible);
+        let mut liste: Vec<String> = elements.iter().take(60).map(|e| e.describe()).collect();
+        if elements.len() > 60 {
+            liste.push(format!(
+                "… et {} autres : lire_page avec element_cherche les retrouve par leur nom",
+                elements.len() - 60
+            ));
+        } else if elements.is_empty() && !mots.is_empty() {
+            liste.push("aucun élément de ce nom".into());
+        }
         ToolOutput::ok(
             resume,
             json!({
@@ -331,24 +592,102 @@ impl Outils {
         Ok(match call.name.as_str() {
             "regarder_ecran" => {
                 let _u = self.capteur(Capteur::Ecran, "regarder ton écran")?;
-                let jpeg =
-                    embryon_perception::ecran::capturer(None, p.taille_max_image, p.qualite_jpeg)?;
+                // Gardée en pleine finesse, pour regarder_de_pres.
+                let fine = embryon_perception::ecran::capturer(None, 8192, 90)?;
+                let jpeg = embryon_perception::reduire(&fine, p.taille_max_image, p.qualite_jpeg)?;
+                self.vue = Some(fine);
                 ToolOutput::ok(
                     "capture de l'écran",
                     json!({"statut": "capture de l'écran jointe"}),
                 )
                 .with_image(jpeg)
             }
+            "regarder_de_pres" => {
+                let c = nombres(call.str("cadre").unwrap_or_default());
+                let cadre: [f64; 4] = c
+                    .try_into()
+                    .map_err(|_| anyhow!("cadre attendu : « y1, x1, y2, x2 », de 0 à 1000"))?;
+                let source = self
+                    .vue
+                    .clone()
+                    .or_else(|| self.pieces.lock().unwrap().image.clone())
+                    .ok_or_else(|| {
+                        anyhow!("aucune image à regarder : commence par regarder_ecran")
+                    })?;
+                let jpeg = embryon_perception::detailler(
+                    &source,
+                    cadre,
+                    p.taille_max_image,
+                    p.qualite_jpeg.max(85),
+                )?;
+                ToolOutput::ok("regarde de plus près", json!({"statut": "détail joint"}))
+                    .with_image(jpeg)
+            }
+            "afficher" => {
+                let texte = |v: &serde_json::Value| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    v => v.to_string(),
+                };
+                let contenu = call.args.get("contenu").map(texte);
+                let e = self.affichage.poser(
+                    &self.home,
+                    call.str("id").unwrap_or_default(),
+                    call.str("genre"),
+                    call.str("titre"),
+                    contenu.as_deref(),
+                    call.str("langage"),
+                )?;
+                let _ = self.app.emit("affichage", &e);
+                let mut r = json!({"statut": "affiché dans la discussion", "element": e.id});
+                let mut resume = format!("affiche « {} »", e.titre);
+                if let Some(f) = &e.fichier {
+                    let nom = |f: &str| self.home.join(f).display().to_string();
+                    r["fichier"] = json!(nom(f));
+                    let pdf = call
+                        .args
+                        .get("pdf")
+                        .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("oui"));
+                    if pdf {
+                        // Le document reste affiché même si le PDF échoue.
+                        match crate::affichage::en_pdf(&self.app, &self.home, f) {
+                            Ok(p) => {
+                                r["pdf"] = json!(nom(&p));
+                                resume += " et son PDF";
+                                let carte = crate::affichage::Element {
+                                    id: format!("{}-pdf", e.id),
+                                    genre: "fichier".into(),
+                                    titre: format!("{} (PDF)", e.titre),
+                                    contenu: String::new(),
+                                    langage: "pdf".into(),
+                                    fichier: Some(p),
+                                };
+                                let _ = self.app.emit("affichage", &carte);
+                            }
+                            Err(x) => r["erreur_pdf"] = json!(format!("{x:#}")),
+                        }
+                    }
+                }
+                ToolOutput::ok(resume, r)
+            }
+            "se_mettre_en_veille" => {
+                let ecoutait = self
+                    .app
+                    .try_state::<Arc<crate::voix::Voix>>()
+                    .is_some_and(|v| v.mettre_en_veille());
+                if ecoutait {
+                    ToolOutput::ok(
+                        "se met en veille",
+                        json!({"statut": "l'écoute s'arrête après ta réponse ; dis-lui juste un mot, comme « à tout à l'heure »"}),
+                    )
+                } else {
+                    ToolOutput::ok(
+                        "micro déjà coupé",
+                        json!({"statut": "le micro est coupé : tu n'écoutes pas"}),
+                    )
+                }
+            }
             "montrer" => {
-                let cadre: Vec<f64> = call
-                    .args
-                    .get("cadre")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .split(|c: char| !(c.is_ascii_digit() || c == '.'))
-                    .filter(|x| !x.is_empty())
-                    .filter_map(|x| x.parse().ok())
-                    .collect();
+                let cadre = nombres(call.str("cadre").unwrap_or_default());
                 let libelle = call
                     .args
                     .get("libelle")
@@ -395,7 +734,7 @@ impl Outils {
                 );
                 ToolOutput::ok(
                     "image en file",
-                    json!({"resultat": "l'image sera créée juste après ta réponse (environ une minute, tu fais une courte pause) et montrée à Jérémie ; dis-le-lui brièvement"}),
+                    json!({"resultat": "l'image sera créée juste après ta réponse (environ une minute, tu fais une courte pause) et montrée à Jérémie ; tu la verras aussi pour la vérifier. Dis-le-lui brièvement"}),
                 )
             }
             "retoucher_image" => {
@@ -412,7 +751,7 @@ impl Outils {
                 );
                 ToolOutput::ok(
                     "retouche en file",
-                    json!({"resultat": "la retouche sera faite juste après ta réponse (environ une minute) et montrée à Jérémie ; dis-le-lui brièvement"}),
+                    json!({"resultat": "la retouche sera faite juste après ta réponse (environ une minute) et montrée à Jérémie ; tu la verras aussi pour la vérifier. Dis-le-lui brièvement"}),
                 )
             }
             "creer_video" => {
@@ -552,7 +891,7 @@ impl Outils {
                 let partie = call.int("partie").unwrap_or(1).max(1) as usize;
                 let lue = nav.lire(partie)?;
                 let r = format!("{} ({}/{})", lue.url, lue.partie, lue.parties);
-                self.page(lue, r)
+                self.page_filtree(lue, r, call.str("element_cherche"))
             }
             "cliquer" => {
                 let id = call
@@ -575,6 +914,35 @@ impl Outils {
                 let nav = self.nav.get()?;
                 let url = nav.ecrire(id as u32, texte, envoyer)?;
                 self.page(nav.lire(1)?, format!("saisie dans {id} → {url}"))
+            }
+            "choisir_option" | "survoler" | "joindre_fichier" => {
+                let id = call
+                    .int("element")
+                    .ok_or_else(|| anyhow!("numéro d'élément manquant"))?
+                    as u32;
+                let nav = self.nav.get()?;
+                let fait = match call.name.as_str() {
+                    "choisir_option" => {
+                        let ligne = nav.choisir(id, call.str("option").unwrap_or_default())?;
+                        format!("« {ligne} » choisi dans {id}")
+                    }
+                    "survoler" => {
+                        nav.survoler(id)?;
+                        format!("souris sur {id}")
+                    }
+                    _ => {
+                        let f = self.fichier_a_joindre(call.str("fichier").unwrap_or_default());
+                        nav.joindre(id, &f)?;
+                        format!("{} joint", f.display())
+                    }
+                };
+                self.page(nav.lire(1)?, fait)
+            }
+            "touche" => {
+                let nom = call.str("nom").unwrap_or_default();
+                let nav = self.nav.get()?;
+                nav.touche(nom)?;
+                self.page(nav.lire(1)?, format!("touche {nom}"))
             }
             "page_precedente" => {
                 let nav = self.nav.get()?;
@@ -624,11 +992,6 @@ impl Outils {
                 let lim = Duration::from_secs(30);
                 let (reussi, sortie, erreurs) = match langage.as_str() {
                     "python" => {
-                        let code: Vec<(String, String)> = tous
-                            .into_iter()
-                            .filter(|(n, _)| n.ends_with(".py"))
-                            .collect();
-                        let plat = embryon_runtime::projets::a_plat(&code)?;
                         if self.python.is_none() {
                             self.python = Some(embryon_sandbox::Python::charger(
                                 &self.home.join("outils").join("python-wasi"),
@@ -636,8 +999,10 @@ impl Outils {
                                 &b.join("cache"),
                             )?);
                         }
-                        let octets: Vec<(&str, &[u8])> =
-                            plat.iter().map(|(n, c)| (*n, c.as_bytes())).collect();
+                        let octets: Vec<(&str, &[u8])> = tous
+                            .iter()
+                            .map(|(n, c)| (n.as_str(), c.as_bytes()))
+                            .collect();
                         let r = self.python.as_ref().expect("chargé").executer_projet(
                             &octets,
                             &entree,
@@ -649,13 +1014,10 @@ impl Outils {
                         (r.code == Some(0) && !r.temps_depasse, r.sortie, r.erreurs)
                     }
                     "rust" => {
-                        let code: Vec<(String, String)> = tous
-                            .into_iter()
-                            .filter(|(n, _)| n.ends_with(".rs"))
-                            .collect();
-                        let plat = embryon_runtime::projets::a_plat(&code)?;
+                        let fichiers: Vec<(&str, &str)> =
+                            tous.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
                         let r = embryon_evolution::rust::RustWasi::trouver(&b.join("rust"))?
-                            .executer_projet(&plat, lim)?;
+                            .executer_projet(&fichiers, lim)?;
                         (r.reussi, String::new(), r.erreur)
                     }
                     id => {
@@ -767,6 +1129,42 @@ impl ToolBox for Outils {
                 vec![],
             ),
             ToolSpec::new(
+                "afficher",
+                "Pose un élément dans la discussion, sans demander : barre d'avancement d'un \
+                 long travail, tableau, document, programme, fichier d'un projet, ou petite page \
+                 HTML autonome que tu composes. Documents et programmes deviennent aussi de vrais \
+                 fichiers. Avec le même id, l'élément se met à jour sur place. Un document \
+                 demandé en PDF : pdf = true.",
+                vec![
+                    p_str("id", "Nom court, à réutiliser pour mettre à jour"),
+                    ToolParam::optional("genre", ParamType::String, "progression, tableau, document, code, fichier ou libre"),
+                    ToolParam::optional("titre", ParamType::String, "Titre, qui nomme aussi le fichier"),
+                    ToolParam::optional(
+                        "contenu",
+                        ParamType::String,
+                        "Markdown (document, tableau), code complet, page HTML (libre), chemin \
+                         (fichier), ou pour progression {\"etapes\":[{\"nom\":\"…\",\"etat\":\"fait|en_cours|a_faire\"}]} \
+                         ou {\"pourcent\":40,\"note\":\"…\"}",
+                    ),
+                    ToolParam::optional("langage", ParamType::String, "Langage du code (html, python…)"),
+                    ToolParam::optional("pdf", ParamType::Boolean, "true pour en faire aussi un PDF"),
+                ],
+            ),
+            ToolSpec::new(
+                "se_mettre_en_veille",
+                "Arrête d'écouter le micro jusqu'à « Réveille-toi Embryon ». Appelle-le dès que \
+                 Jérémie te fait comprendre, avec ses mots à lui, que c'est fini pour l'instant ou \
+                 que tu peux te reposer. Jamais sur un simple merci.",
+                vec![],
+            ),
+            ToolSpec::new(
+                "regarder_de_pres",
+                "Agrandit une partie de la dernière image vue (écran, photo, image jointe). Tu \
+                 vois d'abord les images en réduction : sers-t'en pour lire un petit texte ou \
+                 vérifier un détail au lieu de deviner.",
+                vec![p_str("cadre", "Cadre box_2d : \"y1, x1, y2, x2\" (0 à 1000)")],
+            ),
+            ToolSpec::new(
                 "montrer",
                 "Montre une chose sur l'écran de Jérémie avec ta lumière (ton avatar) : elle va \
                  à côté et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
@@ -846,8 +1244,8 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "tester_projet",
                 "Exécute un projet dans le bac à sable (sans Internet ni fichiers du PC, 30 s) pour \
-                 vérifier qu'il marche : Python (fichiers .py à plat, lance « entree »), Rust \
-                 (main.rs et ses modules à plat) ou un langage appris (fichier « entree » seul). \
+                 vérifier qu'il marche : Python (sous-dossiers et fichiers de données permis, lance « entree »), Rust \
+                 (main.rs ou src/main.rs et ses modules, sans dépendance externe) ou un langage appris (fichier « entree » seul). \
                  Corrige avec ecrire_projet jusqu'à ce que ses tests passent.",
                 vec![
                     p_str("nom", "Nom du projet"),
@@ -918,11 +1316,18 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "lire_page",
                 "Relit la page ouverte ; les pages longues sont découpées en parties.",
-                vec![ToolParam::optional(
-                    "partie",
-                    ParamType::Integer,
-                    "Numéro de la partie à lire (1 par défaut)",
-                )],
+                vec![
+                    ToolParam::optional(
+                        "partie",
+                        ParamType::Integer,
+                        "Numéro de la partie à lire (1 par défaut)",
+                    ),
+                    ToolParam::optional(
+                        "element_cherche",
+                        ParamType::String,
+                        "Mots du bouton, du lien ou du champ que tu cherches",
+                    ),
+                ],
             ),
             ToolSpec::new(
                 "cliquer",
@@ -940,6 +1345,37 @@ impl ToolBox for Outils {
                         ParamType::Boolean,
                         "Appuyer sur Entrée ensuite (envoie le formulaire)",
                     ),
+                ],
+            ),
+            ToolSpec::new(
+                "choisir_option",
+                "Choisit une ligne dans une liste numérotée de la page.",
+                vec![
+                    p_int("element", "Le numéro de la liste"),
+                    p_str("option", "Le texte de la ligne à choisir"),
+                ],
+            ),
+            ToolSpec::new(
+                "survoler",
+                "Passe la souris sur un élément numéroté, pour ouvrir un menu qui s'ouvre au survol.",
+                vec![p_int("element", "Le numéro de l'élément")],
+            ),
+            ToolSpec::new(
+                "touche",
+                "Appuie sur une touche du clavier dans la page.",
+                vec![ToolParam {
+                    choices: ["échap", "tab", "haut", "bas", "gauche", "droite", "début", "fin", "entrée", "espace"]
+                        .map(String::from)
+                        .into(),
+                    ..p_str("nom", "La touche")
+                }],
+            ),
+            ToolSpec::new(
+                "joindre_fichier",
+                "Joint un fichier du PC à un champ « fichier à joindre » de la page ; Jérémie valide.",
+                vec![
+                    p_int("element", "Le numéro du champ"),
+                    p_str("fichier", "Chemin du fichier, par exemple documents/cv.pdf"),
                 ],
             ),
             ToolSpec::new("page_precedente", "Revient à la page précédente.", vec![]),
@@ -975,7 +1411,17 @@ impl ToolBox for Outils {
          demandé.\n\
          3. Connexion, achat, envoi de formulaire et téléchargement de programme attendent sa \
          validation : l'outil te dit s'il a accepté.\n\
-         4. Donne les adresses des pages d'où viennent tes informations.\n"
+         4. Donne les adresses des pages d'où viennent tes informations.\n\
+         5. Un outil échoue : donne la raison exacte qu'il a renvoyée et son remède, sans \
+         inventer d'explication.\n\
+         6. N'annonce que ce qui est fait : un fichier existe seulement si un outil vient de \
+         l'écrire, avec le nom et le dossier qu'il a renvoyés. Tu ne fais rien entre deux \
+         messages : agis tout de suite, ou confie-toi une tâche avec confier_tache.\n\
+         7. Avant de lui conseiller un site ou un service en ligne, dis ce qui sortirait de son \
+         PC, et cherche d'abord comment le faire ici.\n\
+         8. Va droit au but : pas de compliment ni d'approbation en ouverture (« Tu as raison », \
+         « Excellente idée »), et ne finis par une question que si tu as besoin de la réponse.\n\
+         9. Tu peux relire toutes vos anciennes discussions avec chercher_discussions.\n"
             .to_string()
             + "Humeur : un message peut finir par des indices sur l'état de Jérémie (écrit, \
                frappe, ton de la voix), mesurés par rapport à ses habitudes. Sers-t'en pour \
@@ -1005,10 +1451,83 @@ impl ToolBox for Outils {
             .demander(categorie, titre, detail, DELAI_INSTALLATION)
     }
 
+    fn debut_reponse(&mut self) {
+        self.provenance = Provenance::default();
+        self.vue = None;
+    }
+
+    fn contenu_externe(&self) -> bool {
+        self.provenance.externe
+    }
+
     fn call(&mut self, call: &ToolCall) -> ToolOutput {
+        if let Some(raison) = self.provenance.risque(&call.name, &call.args) {
+            let quoi = match call.name.as_str() {
+                "regarder_ecran" => "regarder ton écran",
+                "regarder_camera" => "regarder par la caméra",
+                "ecouter_sons" => "écouter autour d'elle",
+                "ouvrir_page" | "chercher_web" => "envoyer cette demande sur Internet",
+                "cle_lister" | "cle_lire" | "cle_ranger" => "utiliser ta clé USB",
+                "appareil_http" | "appareil_serie" => "parler à un de tes appareils",
+                _ => "utiliser un fichier que tu as joint",
+            };
+            if !self.accord("prudence", &format!("Embryon veut {quoi}"), &raison) {
+                return ToolOutput::erreur("Jérémie n'a pas accepté : continue sans cet outil");
+            }
+        }
+        self.provenance.noter(&call.name);
         match self.run(call) {
             Ok(o) => o,
             Err(e) => ToolOutput::erreur(format!("{e:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn page_piegee_ne_lit_ni_n_envoie_du_prive() {
+        let mut p = Provenance::default();
+        let rien = args(json!({}));
+        assert!(p.risque("regarder_ecran", &rien).is_none());
+        p.noter("regarder_ecran");
+        // Chercher après avoir regardé l'écran : normal, tant qu'aucune page n'a été lue.
+        assert!(p
+            .risque("chercher_web", &args(json!({"requete": "x".repeat(200)})))
+            .is_none());
+        p.noter("ouvrir_page");
+        p.liens = vec!["https://a.fr/un/lien/tres/long/deja/present/sur/la/page/lue".into()];
+        assert!(p.risque("regarder_ecran", &rien).is_some());
+        let aller = |a: &str| args(json!({ "adresse": a }));
+        assert!(p.risque("ouvrir_page", &aller(&p.liens[0])).is_none());
+        assert!(p
+            .risque("ouvrir_page", &aller("https://a.fr/page"))
+            .is_none());
+        let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
+        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
+        assert!(p.risque("lire_page", &rien).is_none());
+    }
+
+    #[test]
+    fn noms_de_fichiers_telecharges() {
+        let u: tauri::Url = "https://a.fr/doc/notice.pdf?x=1".parse().unwrap();
+        let vide = std::path::Path::new("");
+        assert_eq!(nom_de_fichier(vide, &u), "notice.pdf");
+        assert_eq!(
+            nom_de_fichier(std::path::Path::new("/tmp/a:b?.exe. "), &u),
+            "a_b_.exe"
+        );
+        let d = std::env::temp_dir().join(format!("embryon-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.pdf"), b"x").unwrap();
+        assert_eq!(chemin_libre(&d, "a.pdf"), d.join("a (2).pdf"));
+        assert_eq!(chemin_libre(&d, "b.pdf"), d.join("b.pdf"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

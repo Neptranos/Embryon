@@ -19,6 +19,7 @@
 #                  mémoire par le sens, agent complet, souvenirs d'une conversation à l'autre.
 #                  Lancé si le message de commit contient [essai], ou à la main.
 # - gpu-6900xt   : vrais tests sur la carte de Jérémie (runner auto-hébergé, RUNNER-GPU.cmd).
+#                  Lancés si le message de commit contient [gpu], ou à la main.
 
 name: CI
 
@@ -40,6 +41,9 @@ on:
         description: "Lancer aussi l'essai de bout en bout de l'agent (processeur)"
         type: boolean
         default: true
+      gpu:
+        description: "Lancer aussi les tests sur la 6900 XT (jusqu'à 4 h, carte occupée)"
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -110,6 +114,11 @@ jobs:
           EMBRYON_NAVIGATEUR: /usr/bin/google-chrome
           EMBRYON_NAVIGATEUR_NO_SANDBOX: "1"
         run: cargo test --workspace --no-default-features
+      - name: Page de la fenêtre dans Chromium (vraie règle de sécurité, faux Tauri)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.1
+          npx --prefix "$RUNNER_TEMP/pw" playwright install chromium
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node scripts/dev/essai-fenetre.js "$RUNNER_TEMP/captures"
       - name: Scripts PowerShell en UTF-8 avec BOM (sinon Windows PowerShell 5.1 abîme les accents)
         run: |
           for f in scripts/windows/*.ps1; do
@@ -456,18 +465,12 @@ jobs:
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
-          ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire,voix,voix-mmproj
+          ./scripts/windows/installer.ps1 -Etapes modeles,embryon -Modeles lora,memoire
       - name: Forcer le processeur (pas de carte graphique sur ce runner)
         shell: pwsh
         run: |
           Set-Content embryon.toml "[reflex]`nn_gpu_layers = 0`n[core]`nn_gpu_layers = 0"
           ./target/release/embryon.exe info
-      - name: Voix - reconnaissance de la phrase d'éveil (Qwen3-ASR, processeur)
-        # Indicatif : la phase 3 (voix) est menée sur une autre branche ; l'audio d'essai
-        # synthétisé par espeak-ng est mal compris (« Et mais toi Henri »).
-        continue-on-error: true
-        shell: pwsh
-        run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil
       - name: Essai de bout en bout (processeur)
         if: always()
         shell: pwsh
@@ -497,7 +500,11 @@ jobs:
   gpu-6900xt:
     # Dépôt public : seuls les envois du propriétaire peuvent lancer du code sur son PC
     # (le workflow ne réagit qu'aux « push » et lancements manuels, jamais aux PR de forks).
-    if: vars.GPU_RUNNER == '1' && github.actor == github.repository_owner
+    # Et seulement à la demande : ces tests occupent sa carte pendant des heures.
+    if: >-
+      vars.GPU_RUNNER == '1' && github.actor == github.repository_owner &&
+      ((github.event_name == 'push' && contains(github.event.head_commit.message, '[gpu]')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.gpu))
     runs-on: [self-hosted, windows, gpu-6900xt]
     timeout-minutes: 240
     concurrency:
@@ -518,7 +525,7 @@ jobs:
         shell: powershell
         run: |
           if (-not $env:EMBRYON_PORTABLE) { $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin" }
-          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur,voix,voix-mmproj
+          ./scripts/windows/installer.ps1 -Etapes fabric,modeles,embryon,verif -Modeles lora,reflexe,coeur,memoire,vision-reflexe,vision-coeur
       - name: Matériel vu par Embryon
         shell: powershell
         run: ./target/release/embryon.exe info
@@ -539,10 +546,6 @@ jobs:
           & scripts\windows\evolution.ps1
           ./target/release/embryon.exe evoluer --essai --exercices 60 --banc 60 --duree 150
           ./target/release/embryon.exe experts --journal
-      - name: Voix - phrase d'éveil (Qwen3-ASR)
-        if: always()
-        shell: powershell
-        run: ./target/release/embryon.exe ecoute data/essai/eveil.wav --attendre-eveil
       - name: Essai de bout en bout (mémoire, image, agent) sur le réflexe
         if: always()
         shell: powershell
@@ -552,7 +555,7 @@ jobs:
         shell: powershell
         run: |
           ./target/release/embryon.exe bench --which all --prompt 512 --gen 128
-          ./target/release/embryon.exe bench --which core --prompt 2048 --gen 64 --ctx 32768
+          ./target/release/embryon.exe bench --which core --prompt 2048 --gen 64 --ctx 32768 --lot 256
       - name: Rapports
         if: always()
         shell: powershell

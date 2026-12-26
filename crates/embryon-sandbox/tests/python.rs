@@ -77,9 +77,15 @@ fn projet_a_plusieurs_fichiers() {
         .executer_projet(
             &[
                 ("outils.py", b"def double(x):\n    return 2 * x\n"),
+                ("jeu/__init__.py", b""),
+                (
+                    "jeu/regles.py",
+                    b"def points():\n    return int(open('/travail/donnees/n.txt').read())\n",
+                ),
+                ("donnees/n.txt", b"7"),
                 (
                     "tests.py",
-                    b"import outils\nassert outils.double(21) == 42\nprint('ok')\n",
+                    b"import outils\nfrom jeu.regles import points\nassert outils.double(21) == 42 and points() == 7\nprint('ok')\n",
                 ),
             ],
             "tests.py",

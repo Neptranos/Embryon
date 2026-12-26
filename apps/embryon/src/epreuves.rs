@@ -442,6 +442,11 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
         &LoadOptions {
             n_gpu_layers: spec.n_gpu_layers,
             moe_on_cpu: spec.moe_on_cpu,
+            // Comme l'agent : quelques couches d'experts en RAM si la carte est occupée.
+            moe_couches_ram: spec.moe_couches_ram.unwrap_or_else(|| {
+                let poids = std::fs::metadata(&chemin).map_or(0, |m| m.len());
+                embryon_llm::couches_en_ram(engine.gpu_free_memory(), poids)
+            }),
         },
     )?;
     let nom = chemin
