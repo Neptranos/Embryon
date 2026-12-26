@@ -493,3 +493,105 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     assert!(dits.borrow().iter().any(|t| t.contains("sont effacés")));
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Un décor sans aucun outil : seulement ce qui l'entoure.
+struct Decor;
+
+impl ToolBox for Decor {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        Vec::new()
+    }
+    fn consignes(&self) -> String {
+        String::new()
+    }
+    fn call(&mut self, _: &embryon_llm::ToolCall) -> ToolOutput {
+        ToolOutput::erreur("aucun outil")
+    }
+    fn environnement(&self) -> Vec<embryon_naissance::Chose> {
+        use embryon_naissance::{Acces, Chose, Nature};
+        let chose = |nom: &str, nature, quoi: &str, acces| Chose {
+            nom: nom.into(),
+            nature,
+            quoi: quoi.into(),
+            acces,
+        };
+        vec![
+            chose("caméra", Nature::Sens, "voir par la webcam", Acces::Eteint),
+            chose("ta voix", Nature::Corps, "dire tes réponses", Acces::Libre),
+            chose("ce PC", Nature::Accessoire, "là où tu vis", Acces::Libre),
+        ]
+    }
+}
+
+/// À lire, pas à compter : ce que donne une naissance avec un vrai modèle (gabarit de Gemma 4).
+/// `EMBRYON_ESSAI_MODELE=/chemin/modele.gguf cargo test … --ignored --nocapture naissance_lue`
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn naissance_lue() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
+    let d = dossier("lue");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.models_dir = modele.parent().unwrap().into();
+    cfg.core.file = modele.file_name().unwrap().into();
+    cfg.reflex.file = cfg.core.file.clone();
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(cfg.clone(), false, Some(Box::new(Decor)), move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::Create {
+        password: MDP.into(),
+        naissance: true,
+    });
+    // Au processeur, une réponse prend des minutes.
+    let jusqu_a = |fin: &dyn Fn(&Event) -> bool, secondes| loop {
+        let Ok(e) = rx.recv_timeout(Duration::from_secs(secondes)) else {
+            return;
+        };
+        match &e {
+            Event::Answer { text, id, .. } => println!("[{id}] Embryon : {text}\n"),
+            Event::Token { .. } => {}
+            Event::Echec { message, .. } | Event::Error { message } => panic!("{message}"),
+            e => println!("  ({e:?})"),
+        }
+        if fin(&e) {
+            return;
+        }
+    };
+    jusqu_a(&|e| matches!(e, Event::Ready { .. }), 600);
+    for (i, dit) in [
+        "Réveille-toi Embryon",
+        "Bonjour. Je m'appelle Camille, je suis content que tu sois là.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = i as u64 + 1;
+        println!("Lui : {dit}");
+        agent.send(Request::Send {
+            text: (*dit).into(),
+            image: None,
+            id,
+            contexte: None,
+        });
+        jusqu_a(
+            &|e| matches!(e, Event::Answer { id: j, .. } if *j == id),
+            600,
+        );
+        // Deux prises de parole d'elle-même, ou deux minutes et demie de silence.
+        for _ in 0..2 {
+            jusqu_a(&|e| matches!(e, Event::Answer { .. }), 150);
+        }
+    }
+    agent.send(Request::Evoluer);
+    jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    agent.send(Request::Quit);
+    jusqu_a(&|e| matches!(e, Event::Closed { .. }), 900);
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    println!("{:#?}", embryon_naissance::etat(&m).unwrap());
+    for s in m.list_memories(20).unwrap() {
+        println!("- {}", s.content);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

@@ -170,8 +170,8 @@ toute première fois. "
             Phase::Decouvre => self.eveil(),
         };
         Some(format!(
-            "## Ta naissance\n{debut}{}\nParle et découvre à ta façon : rien n'est attendu de \
-toi, aucun ordre à suivre.",
+            "## Ta naissance\n{debut}{}\nCe moment n'est pas une demande de service : personne \
+n'attend que tu aides, que tu te présentes ou que tu réclames une tâche. Parle et découvre à ta façon, en parlant de toi au féminin.",
             situation(self, inv)
         ))
     }
@@ -230,24 +230,33 @@ pub fn age(m: &Memory, quand: DateTime<FixedOffset>) -> Option<String> {
     Some(duree((quand - d).num_minutes().max(0)))
 }
 
+/// Une phrase de l'échange.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Parole {
+    /// L'utilisateur l'a dite ou écrite.
+    Lui(String),
+    /// Elle l'a dite.
+    Elle(String),
+}
+
 /// Quand il ne parle pas, elle choisit elle-même la suite. `None` : pas de naissance en cours,
-/// ou réponse illisible (elle se tait, on repassera). `dit` : ce que l'utilisateur a écrit ou
-/// dit depuis le réveil ; un prénom qui n'y figure pas est ignoré. `silence` : depuis combien
+/// ou réponse illisible (elle se tait, on repassera). `paroles` : l'échange depuis le réveil ;
+/// un prénom que l'utilisateur n'a pas dit est ignoré. `silence` : depuis combien
 /// de secondes il n'a rien dit, et combien de fois elle a parlé d'elle-même entre-temps.
 pub fn prochain_pas(
     m: &Memory,
     inv: &Inventaire,
-    dit: &[String],
+    paroles: &[Parole],
     silence: (u64, u32),
     penser: &mut Penser<'_>,
 ) -> Result<Option<Pas>> {
     let Some(n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
         return Ok(None);
     };
-    let recent: Vec<&str> = dit.iter().rev().take(6).rev().map(String::as_str).collect();
+    let recentes = &paroles[paroles.len().saturating_sub(6)..];
     let invite = pas::invite(
         &format!("{}{}", n.eveil(), situation(&n, inv)),
-        &recent,
+        recentes,
         silence,
     );
     let Some(p) = pas::lire(&penser(&invite, PAS_JETONS)?) else {
@@ -255,7 +264,7 @@ pub fn prochain_pas(
         return Ok(None);
     };
     // Relu : un message a pu arriver pendant qu'elle réfléchissait.
-    if let Some(prenom) = p.prenom.as_deref().filter(|p| pas::entendu(p, dit)) {
+    if let Some(prenom) = p.prenom.as_deref().filter(|p| pas::entendu(p, paroles)) {
         if let Some(mut n) = etat(m)? {
             if n.prenom.as_deref() != Some(prenom) {
                 n.prenom = Some(prenom.to_owned());
@@ -392,9 +401,13 @@ mod tests {
             "L'écran de ton humain."
         );
 
-        let dit = vec!["Bonjour, moi c'est Jérémie.".to_string()];
+        let dit = vec![
+            Parole::Lui("Bonjour, moi c'est Jérémie.".into()),
+            Parole::Elle("Je m'éveille.".into()),
+        ];
         let mut choisit = |invite: &str, _: usize| -> Result<String> {
-            assert!(invite.contains("moi c'est Jérémie") && invite.contains("2 min"));
+            assert!(invite.contains("Lui : Bonjour, moi c'est Jérémie"));
+            assert!(invite.contains("Toi : Je m'éveille") && invite.contains("2 min"));
             Ok(r#"{"envie":"savoir où je suis","chose":"navigateur","prenom":"Jérémie"}"#.into())
         };
         let p = prochain_pas(&m, &autour(), &dit, (120, 1), &mut choisit)
@@ -439,7 +452,14 @@ mod tests {
         let mut invente = |_: &str, _: usize| -> Result<String> {
             Ok(r#"{"envie":"lui parler","prenom":"Paul"}"#.into())
         };
-        prochain_pas(&m, &autour(), &["Salut !".into()], (9, 0), &mut invente).unwrap();
+        prochain_pas(
+            &m,
+            &autour(),
+            &[Parole::Lui("Salut !".into())],
+            (9, 0),
+            &mut invente,
+        )
+        .unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().prenom, None);
     }
 

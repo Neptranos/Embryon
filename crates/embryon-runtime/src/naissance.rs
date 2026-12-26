@@ -11,7 +11,7 @@ use embryon_core::Config;
 use embryon_llm::{ChatSession, ToolSpec};
 use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
 use embryon_naissance::{
-    self as naissance, vies, Acces, Inventaire, Naissance, Nature, Pas, Phase,
+    self as naissance, vies, Acces, Inventaire, Naissance, Nature, Parole, Pas, Phase,
 };
 use serde_json::Value;
 
@@ -235,11 +235,16 @@ impl Eveil {
         charte: &str,
         arret: &Arc<AtomicBool>,
     ) -> Result<Choix> {
-        let dit: Vec<String> = memory
+        let paroles: Vec<Parole> = memory
             .messages_depuis(0)?
             .into_iter()
-            .filter(|(_, _, role, _)| role == "user")
-            .map(|(_, _, _, texte)| texte)
+            .map(|(_, _, role, texte)| {
+                if role == "user" {
+                    Parole::Lui(texte)
+                } else {
+                    Parole::Elle(texte)
+                }
+            })
             .collect();
         // La charte nomme l'utilisateur : pas avant qu'elle sache son prénom.
         let charte = &self.consigne(charte);
@@ -248,7 +253,7 @@ impl Eveil {
         let pas = naissance::prochain_pas(
             memory,
             &self.inventaire,
-            &dit,
+            &paroles,
             silence,
             &mut |invite, max| penser(session, charte, invite, max, arret),
         )?;
