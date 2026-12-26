@@ -8,12 +8,11 @@ La version publiée sur crates.io (0.1.161) ne sait pas charger Qwen4.
 Différences avec l'original :
 
 - `src/*.rs` régénérés par son outil `generate-bindings` sur les en-têtes de b13714 ;
-- `build.rs` récupère le sous-module s'il manque ;
+- `build.rs` récupère le sous-module s'il manque, et lie aussi `vendor-wuffs` (images) ;
 - `Cargo.toml` sans la liste des fichiers à publier.
 
-`llama-cpp-2` (la partie sûre) vient directement du dépôt d'origine, sans changement. Quand
-crates.io publiera une version avec llama.cpp ≥ b13714, supprimer ce dossier et le
-`[patch]` de `Cargo.toml`.
+`../llama-cpp-2` (la partie sûre) est une copie sans changement. Quand crates.io publiera une
+version avec llama.cpp ≥ b13714, supprimer les deux dossiers et reprendre cette version.
 
 Changer de version : `git -C llama.cpp fetch --depth 1 origin tag bXXXXX && git -C llama.cpp checkout bXXXXX`,
 puis `cargo run --bin generate-bindings` dans llama-cpp-rs avec ce même llama.cpp et recopier `src/`.

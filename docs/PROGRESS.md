@@ -28,8 +28,10 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
   famille Qwen3-VL et reste **à confirmer avec le vrai modèle**.
 - **Mémoire** : `placement.rs` met en RAM juste ce qu'il faut de couches d'experts (`[core] experts_ram`, -1 = auto).
 - **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
-  charge Qwen4, mais il lui manque le calcul du gradient de plusieurs de ses opérations (lu dans son code, pas
-  essayé) : prévoir des experts sur E4B seulement avec ce cœur. Avec Gemma 4, rien ne change.
+  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
+  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
+- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
+  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
 - **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
 
 **Prochaine étape exacte** : essais des deux cœurs sur la RX 6900 XT (vitesse, RAM libre, image, outils), puis
