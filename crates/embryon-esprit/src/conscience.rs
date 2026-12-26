@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 
 /// Durée au-delà de laquelle un appel est jugé lent (ms).
 pub const LENT_MS: u64 = 20_000;
+/// Au-delà de cette attente, elle dit ce qui se passe sans attendre la fin (ms).
+pub const PREVENIR_MS: u64 = 5_000;
 /// Échecs de suite avant de se dire en panne.
 pub const ECHECS_PANNE: u32 = 2;
 /// Changements gardés en attente d'être dits.
@@ -202,6 +204,19 @@ impl Conscience {
         }
     }
 
+    /// Pendant un appel qui dure : la phrase à montrer tout de suite (une fois passé
+    /// [`PREVENIR_MS`]), pour ne jamais rester muette pendant l'attente.
+    pub fn attente(organe: &str, ecoule_ms: u64) -> Option<String> {
+        if ecoule_ms < PREVENIR_MS {
+            return None;
+        }
+        let (_, nom) = nom_de(organe);
+        Some(format!(
+            "{nom} met du temps ({} s), j'attends encore un peu puis j'essaierai autrement",
+            ecoule_ms / 1000
+        ))
+    }
+
     /// État connu de l'application (capteur coupé par Jérémie, caméra absente, voix prête…).
     pub fn poser(
         &mut self,
@@ -333,6 +348,14 @@ mod tests {
         c.appel("navigateur", true, 900, None, t(2));
         assert!(c.alerte().unwrap().contains("remarche"));
         assert_eq!(c.alerte(), None, "dit une seule fois");
+    }
+
+    #[test]
+    fn elle_previent_pendant_l_attente() {
+        assert_eq!(Conscience::attente("navigateur", 2_000), None);
+        assert!(Conscience::attente("navigateur", 6_000)
+            .unwrap()
+            .contains("6 s"));
     }
 
     #[test]
