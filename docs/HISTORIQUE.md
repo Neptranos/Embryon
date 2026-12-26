@@ -481,3 +481,5 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
 - 2026-12-26 : PR 13 (état d'esprit), PR 11 (deux cœurs au choix) et avatar réunis dans une seule PR.
 - 2026-12-26 : voix : deux fausses alertes coupaient pour toujours l'arrêt immédiat (`coupure.rs`) ; elles s'oublient
   maintenant à la réponse suivante. L'essai d'intervention ne dépend plus des pauses de la voix de synthèse.
+- 2026-12-26 : voix : un « Attends ! » très bref n'était pas entendu environ une fois sur cinq en simulation. Détecteur
+  rapide plus sensible, et mot isolé transcrit sous trois cadrages (`Listener::ordre_bref`) : 84 essais sur 84.

@@ -203,6 +203,15 @@ jobs:
         run: |
           ./target/release/embryon.exe info | Tee-Object -FilePath info.txt
           if (-not (Select-String -Path info.txt -Pattern '\[Vulkan\]' -Quiet)) { throw 'Aucun périphérique Vulkan vu par Embryon.' }
+      - name: Les deux familles de cœur calculent en Vulkan (shaders compilés par le Shaderc du kit)
+        # Les tests ci-dessus calculent sur le processeur : seule cette étape compile des shaders.
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          foreach ($m in 'glissant', 'qwen4') {
+            ./target/release/embryon.exe bench --model "$PWD\crates\embryon-runtime\tests\donnees\$m.gguf" --ctx 2048 --prompt 256 --gen 16 2>&1 | Tee-Object -FilePath banc.txt
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -Path banc.txt -Pattern 'Génération' -Quiet)) { throw "$m : pas de calcul en Vulkan" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: embryon-windows
