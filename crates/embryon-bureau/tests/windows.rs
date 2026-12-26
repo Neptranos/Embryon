@@ -299,6 +299,39 @@ fn la_musique_d_une_application_chromium() {
         let lu = b.lire("platine", "").unwrap().reponse.to_string();
         assert!(lu.contains(attendu), "{lu}");
     }
+    let etat = |titre: &str| {
+        let v = fenetres::lister().unwrap();
+        v.into_iter().find(|f| f.titre.contains(titre)).unwrap()
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(etat("Platine").reduite, "remise comme elle était");
+
+    // Entièrement cachée derrière une autre, comme Claude derrière Embryon.
+    b.agir(&d("platine", "afficher"), &jamais).unwrap();
+    let exe = construire(&dossier.join("atelier"));
+    let rideau = exe.with_file_name("rideau.exe");
+    std::fs::copy(&exe, &rideau).unwrap();
+    std::process::Command::new("explorer.exe")
+        .arg(&rideau)
+        .status()
+        .unwrap();
+    while b.agir(&d("rideau", "agrandir"), &jamais).is_err() {
+        assert!(t0.elapsed() < Duration::from_secs(90), "pas de rideau");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(etat("Platine").visible, 0);
+    for (action, attendu) in [
+        ("pause", "Musique en pause"),
+        ("lecture", "Musique en cours"),
+    ] {
+        b.agir(&d("", action), &jamais).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let lu = b.lire("platine", "").unwrap().reponse.to_string();
+        println!("cachée, après {action} : {}", lu.contains(attendu));
+        assert!(lu.contains(attendu), "{lu}");
+    }
+    b.agir(&d("rideau", "fermer"), &jamais).unwrap();
     let r = b.agir(&d("platine", "fermer"), &jamais).unwrap();
     println!("{}", r.reponse);
 }
