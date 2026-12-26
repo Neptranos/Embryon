@@ -153,9 +153,33 @@ if (`$occupe -gt $OccupationMaxMo) {
     Write-Host "Job refusé par la garde d'Embryon : carte déjà occupée (`$occupe Mo, limite $OccupationMaxMo Mo). Ferme les jeux ou programmes qui l'utilisent, puis relance le job."
     exit 1
 }
+# Surveillance pendant tout le job (surveille-gpu.ps1). Sans elle, pas d'essai.
+`$n = `$PID; `$worker = `$null
+while (`$n -and -not `$worker) {
+    `$p = Get-CimInstance Win32_Process -Filter "ProcessId=`$n"
+    if (`$p.Name -eq 'Runner.Worker.exe') { `$worker = `$n } elseif (`$p) { `$n = [int]`$p.ParentProcessId } else { `$n = 0 }
+}
+Remove-Item '$Dossier\surveillance-active.txt', '$Dossier\surveillance-raison.txt' -ErrorAction SilentlyContinue
+if (`$worker) {
+    Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ```"$Dossier\surveille-gpu.ps1```" -Worker `$worker -Dossier ```"$Dossier```""
+    foreach (`$i in 1..30) { if (Test-Path '$Dossier\surveillance-active.txt') { break }; Start-Sleep -Milliseconds 500 }
+}
+if (-not (Test-Path '$Dossier\surveillance-active.txt')) {
+    Write-Host "Job refusé par la garde d'Embryon : la surveillance de la carte n'a pas démarré."
+    exit 1
+}
 Write-Host "Garde d'Embryon : job autorisé (`$env:GITHUB_EVENT_NAME par `$env:GITHUB_ACTOR)."
 "@ | Set-Content -Path $garde -Encoding UTF8
-$envRunner = @("ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde")
+Copy-Item (Join-Path $PSScriptRoot 'surveille-gpu.ps1') $Dossier -Force
+# Compte rendu à la fin du job : dit pourquoi la surveillance l'a arrêté, le cas échéant.
+$finJob = Join-Path $Dossier 'fin-embryon.ps1'
+@"
+if (Test-Path '$Dossier\surveillance-raison.txt') {
+    Write-Host "Job arrêté par la surveillance d'Embryon : `$(Get-Content '$Dossier\surveillance-raison.txt' -Raw -Encoding UTF8)"
+}
+exit 0
+"@ | Set-Content -Path $finJob -Encoding UTF8
+$envRunner = @("ACTIONS_RUNNER_HOOK_JOB_STARTED=$garde", "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$finJob")
 # Mode portable : les jobs réutilisent les outils et modèles de « donnees » (voir portable.ps1).
 if ($ModePortable) { $envRunner += "EMBRYON_PORTABLE=$PortableDir" }
 $envRunner | Set-Content -Path (Join-Path $Dossier '.env') -Encoding ASCII

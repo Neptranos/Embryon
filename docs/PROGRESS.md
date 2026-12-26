@@ -170,10 +170,23 @@ disponible (cache compris), en 16K comme en 32K : ~11 Go du GGUF restaient dans 
   ignorent toute parole pendant qu'elle parle. Stop et Échap n'agissent plus une fois le texte fini. À corriger avec la PR 7.
 - Pas encore vérifié : lancement par `EMBRYON.cmd`, longue conversation et résumés, vidéo créée par Embryon.
 
-**Qwen4-35B-A3B face à Gemma (accepté par Jérémie le 25/12, pas encore mesuré)** : versions d'origine seulement, dans
-`donnees\tests\qwen4` (28 Go, SHA-256 vérifiées) : poids IQ3_XXS 15,54 Go, lecteur d'images 0,90 Go, table de n-grammes
-IQ4_NL 11,52 Go. La table se lit à la demande sur le SSD, même sans mmap (d'après le code du moteur). Il faut
-toute la carte : fenêtre fermée, puis `donnees\tests\serie9.ps1`. Embryon garde Gemma tant que Jérémie n'a pas choisi.
+**Qwen4-35B-A3B face à Gemma : vitesse et mémoire mesurées le 26/12, qualité pas encore** (accepté par Jérémie le 25/12).
+Versions d'origine, dans `donnees\tests\qwen4` (28 Go) : poids IQ3_XXS 15,54 Go, lecteur d'images 0,90 Go, table de
+n-grammes IQ4_NL 11,52 Go (fichier d'Unsloth `…-00002-of-00002`, SHA-256 vérifiée).
+- **Le moteur d'Embryon ne charge pas Qwen4** : llama-cpp-sys-2 0.1.161, dernière version publiée, connaît l'architecture mais
+  pas le découpage du texte `qwen4`, et son `qwen4exp.cpp` diffère beaucoup de la version actuelle.
+- Mesuré à part avec llama.cpp officiel b13714 (Vulkan), `llama-bench`, même réglage pour les deux : lots de 256, cache q8_0,
+  sans mmap, 2 passages. Bureau et autres programmes : ~2,4 Go.
+
+| Écriture (t/s) à N tokens déjà lus | 512 | 3 000 | 8 000 | 15 800 | Lecture à 15 800 | Modèle sur la carte | RAM libre min |
+|---|---|---|---|---|---|---|---|
+| Qwen4, 8 couches d'experts en RAM | 56,6 | 55,4 | 52,5 | 54,4 | 585 | 12 286 Mo | 3,6 Go |
+| Gemma, 4 couches en RAM (même mémoire) | 58,6 | 54,4 | 50,8 | 46,6 | 186 | 12 111 Mo | 6,4 Go |
+| Gemma, 8 couches en RAM | 42,5 | 41,7 | 38,5 | 36,3 | 180 | 10 919 Mo | 5,1 Go |
+
+- Gemma avec le moteur d'Embryon, 8 couches en RAM, 16K : 32 à 28 t/s. Le moteur récent semble donc plus rapide (outils de
+  mesure différents : écart indicatif).
+- Embryon garde Gemma tant que Jérémie n'a pas choisi.
 
 
 **Enquête LoRA (17/12) : cause trouvée et corrigée.** Sur le pilote AMD, `tanh()` renvoie NaN pour de
