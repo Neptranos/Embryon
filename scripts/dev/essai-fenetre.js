@@ -41,6 +41,15 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  ok((await p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='send').map(s=>s[1].request.id))).join()==='1,2','numéros');
  ok(await p.evaluate(async()=>{const c=document.createElement('canvas');c.getContext('2d');const s=c.captureStream(10),m=new MediaRecorder(s),d=[];m.ondataavailable=e=>d.push(e.data);m.start();const x=setInterval(()=>c.getContext('2d').fillRect(0,0,Math.random()*99,9),30);await new Promise(r=>setTimeout(r,600));m.stop();await new Promise(r=>m.onstop=r);clearInterval(x);
   const u=new Uint8Array(await new Blob(d).arrayBuffer());let z='';u.forEach(c=>z+=String.fromCharCode(c));ev({donnees:btoa(z),mime:'video/webm',titre:'t',secondes:1},'creation');await new Promise(r=>setTimeout(r,800));return document.querySelector('video').readyState>=2}),'vidéo affichée');
+ // --- création : avancement, annulation, vrai fichier, puis Embryon la regarde
+ await p.evaluate(()=>{ev({numero:7,titre:'un chat'},'creation_debut');ev({numero:7,faites:3,total:8},'creation_avance')});
+ ok(await p.locator('.creation-en-cours progress').evaluate(e=>e.value===3&&e.max===8),'avancement de la création');await photo('creation');
+ await p.locator('.creation-en-cours button').click();ok((await p.evaluate(()=>S.at(-1)))[1].numero===7,'annuler la création');
+ await p.evaluate(()=>ev({numero:7,titre:'un chat',annulee:true},'creation_erreur'));ok(await p.locator('.creation-en-cours').count()===0,'création rangée');
+ await p.evaluate(()=>{ev({numero:8,titre:'un lion',donnees:'',mime:'image/png',secondes:1,fichier:'documents/un lion.png'},'creation');ev({type:'suite',id:2**50+1});ev({type:'token',text:'Le lion est là.'})});
+ await p.locator('.image-creee button',{hasText:'Dossier'}).click();ok((await p.evaluate(()=>S.at(-1)))[1].fichier==='documents/un lion.png','ouvrir son dossier');
+ await p.waitForTimeout(300);ok((await p.locator('.curseur').innerText()).includes('lion'),'elle commente sa création');
+ await p.evaluate(a=>ev(a),an(2**50+1,'Le lion est là.'));ok(await p.isHidden('#btn-stop'),'commentaire fini');
 
  // --- mise en forme
  const F='```',md='# Titre\n\nUn **gras**, `x<y`, [lien](https://exemple.fr) et <img src=x onerror=alert(1)> <script>alert(2)</script>\n\n- a\n- b\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n'+F+'python\ndef f(x):\n    return x  # double\n'+F+'\n\n![p](https://pub.fr/a.png) [piège](javascript:alert(1))';

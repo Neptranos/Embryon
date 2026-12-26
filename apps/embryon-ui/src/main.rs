@@ -102,6 +102,7 @@ fn agent_stop(
 ) {
     agent.send(Request::Stop);
     voix.se_taire();
+    creation::annuler(None);
     approbations.tout_refuser();
 }
 
@@ -148,6 +149,7 @@ fn fermeture(app: &tauri::AppHandle) {
         while t0.elapsed() < RELECTURE_MAX {
             // Un outil encore en route peut demander un accord que plus personne ne donnera.
             app.state::<Arc<Approbations>>().tout_refuser();
+            creation::annuler(None);
             std::thread::sleep(Duration::from_millis(500));
         }
         tracing::warn!("l'agent n'a pas fini de relire : fermeture quand même");
@@ -451,6 +453,7 @@ fn main() {
         Box::new(tauri::generate_handler![
             agent_send,
             agent_stop,
+            creation::creation_annuler,
             reglages_lire,
             reglages_changer,
             capteurs_etat,

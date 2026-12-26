@@ -170,20 +170,32 @@ fn ecrire(home: &Path, e: &Element, meme: Option<String>) -> Result<String> {
             }
             r
         }
-        None => {
-            let base: String = nom_de(&e.titre);
-            let nom = (1..)
-                .map(|i| match i {
-                    1 => format!("{base}.{}", e.langage),
-                    i => format!("{base} ({i}).{}", e.langage),
-                })
-                .find(|n| !dossier.join(n).exists())
-                .expect("suite sans fin");
-            format!("documents/{nom}")
-        }
+        None => nom_libre(&dossier, &e.titre, &e.langage),
     };
     std::fs::write(home.join(&r), &e.contenu)?;
     Ok(r)
+}
+
+/// Range un fichier déjà fait (image, vidéo) dans `documents/` ; renvoie son chemin relatif.
+pub fn ranger(home: &Path, titre: &str, ext: &str, octets: &[u8]) -> Result<String> {
+    let dossier = home.join("documents");
+    std::fs::create_dir_all(&dossier)?;
+    let r = nom_libre(&dossier, titre, ext);
+    std::fs::write(home.join(&r), octets)?;
+    Ok(r)
+}
+
+/// Chemin relatif encore libre pour ce titre.
+fn nom_libre(dossier: &Path, titre: &str, ext: &str) -> String {
+    let base = nom_de(titre);
+    let nom = (1..)
+        .map(|i| match i {
+            1 => format!("{base}.{ext}"),
+            i => format!("{base} ({i}).{ext}"),
+        })
+        .find(|n| !dossier.join(n).exists())
+        .expect("suite sans fin");
+    format!("documents/{nom}")
 }
 
 /// Nom de fichier lisible tiré d'un titre.
@@ -260,6 +272,8 @@ fn mime(p: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
+        Some("webm") => "video/webm",
+        Some("mp4") => "video/mp4",
         Some("wasm") => "application/wasm",
         _ => "text/plain; charset=utf-8",
     }

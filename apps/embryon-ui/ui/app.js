@@ -520,6 +520,10 @@ listen("embryon", ({ payload: ev }) => {
         $("intervention").hidden = false;
       }
       break;
+    case "suite": // elle parle d'elle-même, après une création
+      attendreReponse(ev.id);
+      enCours = attendues.get(ev.id);
+      break;
     case "debut":
       enCours = attendues.get(ev.id) || null;
       break;
@@ -575,7 +579,7 @@ listen("embryon", ({ payload: ev }) => {
       b.textContent = decrireOutil(ev.name, ev.args) + "…";
       if (enCours) $("fil").insertBefore(b, enCours); else $("fil").appendChild(b);
       outilEnCours = b;
-      if (["chercher_web", "ouvrir_page", "cliquer", "ecrire", "page_precedente", "voir_page", "lire_page", "defiler"].includes(ev.name)) {
+      if (["chercher_web", "ouvrir_page", "cliquer", "ecrire", "page_precedente", "voir_page", "lire_page", "defiler", "choisir_option", "survoler", "touche", "joindre_fichier"].includes(ev.name)) {
         $("panneau-nav").hidden = false;
       }
       $("fil").scrollTop = $("fil").scrollHeight;
@@ -635,6 +639,10 @@ const NOMS_OUTILS = {
   lire_page: (a) => `Je lis la page${a.partie > 1 ? " (partie " + a.partie + ")" : ""}`,
   cliquer: (a) => `Je clique sur l'élément ${a.element}`,
   ecrire: (a) => `J'écris « ${a.texte || ""} » dans l'élément ${a.element}`,
+  choisir_option: (a) => `Je choisis « ${a.option || ""} »`,
+  survoler: (a) => `Je passe la souris sur l'élément ${a.element}`,
+  touche: (a) => `J'appuie sur ${a.nom || "une touche"}`,
+  joindre_fichier: (a) => `Je joins ${a.fichier || "un fichier"}`,
   page_precedente: () => "Je reviens à la page précédente",
   defiler: () => "Je fais défiler la page",
   voir_page: () => "Je regarde la page",
@@ -797,9 +805,40 @@ listen("voix", ({ payload: ev }) => {
 });
 
 // ---------------------------------------------------------------- créations (images, vidéos)
-listen("creation_debut", ({ payload: c }) => bulle("info", "🎨 Création en cours (carte graphique libérée, je reviens après) : " + c.titre));
-listen("creation_erreur", ({ payload: c }) => bulle("info", "Création impossible (" + c.titre + ") : " + c.message));
+const creations = new Map(); // numéro → bulle d'avancement
+listen("creation_debut", ({ payload: c }) => {
+  const b = bulle("info creation-en-cours", "🎨 Je crée (je te répondrai après) : " + c.titre);
+  const barre = document.createElement("progress");
+  const stop = document.createElement("button");
+  stop.type = "button";
+  stop.className = "copier";
+  stop.textContent = "Annuler";
+  stop.addEventListener("click", () => {
+    stop.disabled = true;
+    invoke("creation_annuler", { numero: c.numero });
+  });
+  b.append(barre, stop);
+  creations.set(c.numero, b);
+  suivre(true);
+});
+listen("creation_avance", ({ payload: c }) => {
+  const barre = creations.get(c.numero)?.querySelector("progress");
+  if (barre) {
+    barre.max = c.total;
+    barre.value = c.faites;
+    barre.title = c.faites + " / " + c.total;
+  }
+});
+function finCreation(numero) {
+  creations.get(numero)?.remove();
+  creations.delete(numero);
+}
+listen("creation_erreur", ({ payload: c }) => {
+  finCreation(c.numero);
+  bulle("info", c.annulee ? "Création annulée : " + c.titre : "Création impossible (" + c.titre + ") : " + c.message);
+});
 listen("creation", ({ payload: c }) => {
+  finCreation(c.numero);
   const b = bulle("embryon image-creee");
   const octets = Uint8Array.from(atob(c.donnees), (x) => x.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([octets], { type: c.mime }));
@@ -823,7 +862,20 @@ listen("creation", ({ payload: c }) => {
   const t = document.createElement("div");
   t.className = "stats";
   t.textContent = c.titre + " · " + c.secondes + " s";
-  b.append(media, a, t);
+  b.append(media, a);
+  if (c.fichier) {
+    a.remove(); // déjà un vrai fichier
+    for (const [nom, montrer] of [["Ouvrir", false], ["Dossier", true]]) {
+      const o = document.createElement("button");
+      o.type = "button";
+      o.className = "copier";
+      o.textContent = nom;
+      o.title = c.fichier;
+      o.addEventListener("click", () => invoke("element_ouvrir", { fichier: c.fichier, montrer }).catch((e) => bulle("info", String(e))));
+      b.append(o);
+    }
+  }
+  b.append(t);
   $("fil").scrollTop = $("fil").scrollHeight;
 });
 

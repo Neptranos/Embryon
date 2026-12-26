@@ -57,15 +57,20 @@ carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercice
 | Éléments dans la discussion | outil `afficher` (avancement, tableau, document, code, fichier, page isolée), aussi en vrais fichiers dans `documents/` ; PDF par WebView2 ; formules (KaTeX) |
 | Carte graphique | experts mis en RAM seulement si la carte manque de place (`couches_en_ram`), revus quand Brave s'ouvre ou se ferme |
 | Images | 280 tokens par image, puis `regarder_de_pres` agrandit la partie utile à pleine finesse |
+| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
+| Reconnaissance vocale | un glissement du français vers l'anglais est détecté et la phrase transcrite autrement (`stt.rs`) ; Qwen3-ASR retiré |
+| Téléchargements (S8) | SHA-256 vérifié partout : figé pour la voix et les outils portables, publié par GitHub ou Hugging Face pour le reste ; signature Windows pour le kit Vulkan |
+| Navigateur (N1 à N4) | un monde isolé par cadre et composants « shadow DOM » ; outils `choisir_option`, `survoler`, `touche`, `joindre_fichier` ; `element_cherche` ; lecture et écriture DevTools séparées |
+| Images (I1, I2) | avancement, bouton Annuler, rangées dans `documents/` ; Embryon regarde le résultat et corrige, trois fois au plus (`outils::Suite`) |
+| Essais (X3) | la page de la fenêtre tourne dans Chromium en CI (`scripts/dev/essai-fenetre.js`) |
 | Fermeture | enregistrement demandé en premier, sortie forcée après 2 min, message coupé par un arrêt brutal retrouvé (`message_en_cours`) |
 
 **À vérifier sur le PC** : couper la parole avec le casque JBL Quantum810 ; PDF ; page isolée ; seuils de
 `couches_en_ram` avec Brave ouvert puis fermé ; fermeture par la croix (journal : « fermeture demandée », puis
 « l'agent s'est arrêté »). La première panne de fermeture n'a pas été reproduite.
 
-**Prochaine étape exacte** : Embryon peut intervenir pendant que Jérémie parle ou écrit (après environ 3 phrases ou
-15 mots, seulement pour une bonne raison, réglage pour l'éteindre) ; `speak_stream` de Pocket TTS dans `speak_loop`
-après la fusion de la PR 9 ; retirer Qwen3-ASR ; puis S8, N1 à N4, I1, I2, V6, V7, X1 à X3 de l'audit.
+**Prochaine étape exacte** : V6 et V7 (applications exclues, plusieurs écrans) après la fusion de la branche de
+l'avatar ; mesures sur la carte (premier mot avec et sans lecture au fil de l'eau, intervention).
 
 ## Premiers tests sur le PC de Jérémie (16-17/12, en pause : redémarrage du PC)
 

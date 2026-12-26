@@ -81,7 +81,21 @@ pub trait ToolBox: Send {
 }
 
 /// Travail exécuté carte graphique libérée.
-pub type TravailGpu = Box<dyn FnOnce() + Send>;
+pub type TravailGpu = Box<dyn FnOnce() -> Option<Suite> + Send>;
+
+/// Ce qu'Embryon doit savoir d'un travail terminé.
+#[derive(Debug, Clone, Default)]
+pub struct Suite {
+    /// Ce qui s'est passé, écrit pour elle.
+    pub note: String,
+    /// Le résultat, à regarder.
+    pub image: Option<Vec<u8>>,
+    /// Réagir tout de suite (vérifier l'image, expliquer un échec) ; sinon elle le saura au
+    /// prochain message.
+    pub reagir: bool,
+    /// Élément à garder dans la discussion (même forme que l'outil `afficher`).
+    pub element: Option<Value>,
+}
 
 /// Nombre maximal d'appels d'outils pour une seule réponse.
 pub const MAX_ETAPES: usize = 12;

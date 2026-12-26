@@ -410,6 +410,10 @@ const LISENT_LE_WEB: &[&str] = &[
     "lire_page",
     "cliquer",
     "ecrire",
+    "choisir_option",
+    "survoler",
+    "touche",
+    "joindre_fichier",
     "page_precedente",
     "voir_page",
 ];
@@ -522,17 +526,48 @@ impl Outils {
         }
     }
 
+    /// Fichier à joindre à une page : chemin complet, ou relatif au dossier d'Embryon.
+    fn fichier_a_joindre(&self, chemin: &str) -> std::path::PathBuf {
+        // Un chemin complet remplace le dossier d'Embryon.
+        self.home.join(chemin.trim().trim_matches('"'))
+    }
+
     fn page(&mut self, lue: PageLue, resume: String) -> ToolOutput {
+        self.page_filtree(lue, resume, None)
+    }
+
+    fn page_filtree(&mut self, lue: PageLue, resume: String, cherche: Option<&str>) -> ToolOutput {
         self.provenance.liens = lue
             .elements
             .iter()
             .filter(|e| !e.href.is_empty())
             .map(|e| e.href.clone())
             .collect();
-        // Éléments visibles d'abord, 60 au plus.
-        let mut elements: Vec<_> = lue.elements.iter().filter(|e| e.visible).collect();
-        elements.extend(lue.elements.iter().filter(|e| !e.visible));
-        let liste: Vec<String> = elements.iter().take(60).map(|e| e.describe()).collect();
+        // Éléments visibles d'abord, 60 au plus ; les autres se retrouvent par leur nom.
+        let mots: Vec<String> = cherche
+            .map(|c| {
+                let c = embryon_voice::text::normalize(c);
+                c.split(' ')
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let voulu = |e: &&embryon_browser::Element| {
+            let nom = embryon_voice::text::normalize(&e.describe());
+            mots.iter().all(|m| nom.contains(m.as_str()))
+        };
+        let mut elements: Vec<_> = lue.elements.iter().filter(voulu).collect();
+        elements.sort_by_key(|e| !e.visible);
+        let mut liste: Vec<String> = elements.iter().take(60).map(|e| e.describe()).collect();
+        if elements.len() > 60 {
+            liste.push(format!(
+                "… et {} autres : lire_page avec element_cherche les retrouve par leur nom",
+                elements.len() - 60
+            ));
+        } else if elements.is_empty() && !mots.is_empty() {
+            liste.push("aucun élément de ce nom".into());
+        }
         ToolOutput::ok(
             resume,
             json!({
@@ -699,7 +734,7 @@ impl Outils {
                 );
                 ToolOutput::ok(
                     "image en file",
-                    json!({"resultat": "l'image sera créée juste après ta réponse (environ une minute, tu fais une courte pause) et montrée à Jérémie ; dis-le-lui brièvement"}),
+                    json!({"resultat": "l'image sera créée juste après ta réponse (environ une minute, tu fais une courte pause) et montrée à Jérémie ; tu la verras aussi pour la vérifier. Dis-le-lui brièvement"}),
                 )
             }
             "retoucher_image" => {
@@ -716,7 +751,7 @@ impl Outils {
                 );
                 ToolOutput::ok(
                     "retouche en file",
-                    json!({"resultat": "la retouche sera faite juste après ta réponse (environ une minute) et montrée à Jérémie ; dis-le-lui brièvement"}),
+                    json!({"resultat": "la retouche sera faite juste après ta réponse (environ une minute) et montrée à Jérémie ; tu la verras aussi pour la vérifier. Dis-le-lui brièvement"}),
                 )
             }
             "creer_video" => {
@@ -856,7 +891,7 @@ impl Outils {
                 let partie = call.int("partie").unwrap_or(1).max(1) as usize;
                 let lue = nav.lire(partie)?;
                 let r = format!("{} ({}/{})", lue.url, lue.partie, lue.parties);
-                self.page(lue, r)
+                self.page_filtree(lue, r, call.str("element_cherche"))
             }
             "cliquer" => {
                 let id = call
@@ -879,6 +914,35 @@ impl Outils {
                 let nav = self.nav.get()?;
                 let url = nav.ecrire(id as u32, texte, envoyer)?;
                 self.page(nav.lire(1)?, format!("saisie dans {id} → {url}"))
+            }
+            "choisir_option" | "survoler" | "joindre_fichier" => {
+                let id = call
+                    .int("element")
+                    .ok_or_else(|| anyhow!("numéro d'élément manquant"))?
+                    as u32;
+                let nav = self.nav.get()?;
+                let fait = match call.name.as_str() {
+                    "choisir_option" => {
+                        let ligne = nav.choisir(id, call.str("option").unwrap_or_default())?;
+                        format!("« {ligne} » choisi dans {id}")
+                    }
+                    "survoler" => {
+                        nav.survoler(id)?;
+                        format!("souris sur {id}")
+                    }
+                    _ => {
+                        let f = self.fichier_a_joindre(call.str("fichier").unwrap_or_default());
+                        nav.joindre(id, &f)?;
+                        format!("{} joint", f.display())
+                    }
+                };
+                self.page(nav.lire(1)?, fait)
+            }
+            "touche" => {
+                let nom = call.str("nom").unwrap_or_default();
+                let nav = self.nav.get()?;
+                nav.touche(nom)?;
+                self.page(nav.lire(1)?, format!("touche {nom}"))
             }
             "page_precedente" => {
                 let nav = self.nav.get()?;
@@ -1252,11 +1316,18 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "lire_page",
                 "Relit la page ouverte ; les pages longues sont découpées en parties.",
-                vec![ToolParam::optional(
-                    "partie",
-                    ParamType::Integer,
-                    "Numéro de la partie à lire (1 par défaut)",
-                )],
+                vec![
+                    ToolParam::optional(
+                        "partie",
+                        ParamType::Integer,
+                        "Numéro de la partie à lire (1 par défaut)",
+                    ),
+                    ToolParam::optional(
+                        "element_cherche",
+                        ParamType::String,
+                        "Mots du bouton, du lien ou du champ que tu cherches",
+                    ),
+                ],
             ),
             ToolSpec::new(
                 "cliquer",
@@ -1274,6 +1345,37 @@ impl ToolBox for Outils {
                         ParamType::Boolean,
                         "Appuyer sur Entrée ensuite (envoie le formulaire)",
                     ),
+                ],
+            ),
+            ToolSpec::new(
+                "choisir_option",
+                "Choisit une ligne dans une liste numérotée de la page.",
+                vec![
+                    p_int("element", "Le numéro de la liste"),
+                    p_str("option", "Le texte de la ligne à choisir"),
+                ],
+            ),
+            ToolSpec::new(
+                "survoler",
+                "Passe la souris sur un élément numéroté, pour ouvrir un menu qui s'ouvre au survol.",
+                vec![p_int("element", "Le numéro de l'élément")],
+            ),
+            ToolSpec::new(
+                "touche",
+                "Appuie sur une touche du clavier dans la page.",
+                vec![ToolParam {
+                    choices: ["échap", "tab", "haut", "bas", "gauche", "droite", "début", "fin", "entrée", "espace"]
+                        .map(String::from)
+                        .into(),
+                    ..p_str("nom", "La touche")
+                }],
+            ),
+            ToolSpec::new(
+                "joindre_fichier",
+                "Joint un fichier du PC à un champ « fichier à joindre » de la page ; Jérémie valide.",
+                vec![
+                    p_int("element", "Le numéro du champ"),
+                    p_str("fichier", "Chemin du fichier, par exemple documents/cv.pdf"),
                 ],
             ),
             ToolSpec::new("page_precedente", "Revient à la page précédente.", vec![]),

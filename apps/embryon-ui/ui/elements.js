@@ -68,6 +68,17 @@ const Elements = (() => {
     const actions = creer("div", "actions");
     const corps = creer("div", "corps");
     tete.append(creer("span", "nom", el.titre), actions);
+    if (el.fichier && /^(png|jpe?g|webp|gif)$/.test(el.langage)) {
+      const i = creer("img");
+      i.src = adresse(el.fichier);
+      i.alt = el.titre;
+      corps.append(i);
+    } else if (el.fichier && /^(webm|mp4)$/.test(el.langage)) {
+      const v = creer("video");
+      v.src = adresse(el.fichier);
+      v.controls = v.loop = v.muted = true;
+      corps.append(v);
+    }
     const web = el.fichier && WEB.includes(el.langage);
     if (el.genre === "progression") progression(corps, el.contenu);
     else if (el.genre === "libre" && web) cadre(corps, el.fichier, el.titre);

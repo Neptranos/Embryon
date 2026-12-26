@@ -18,9 +18,9 @@ Avancement et prochaine étape : [docs/PROGRESS.md](docs/PROGRESS.md).
    avec les Shields de Brave, capteurs écran/caméra/micro/accessoires avec leurs interrupteurs).
 5. Facultatif, **`RUNNER-GPU.cmd`** : ton PC exécute alors tout seul les tests GPU envoyés par GitHub à chaque modification.
 6. Double-clic sur **`VOIX.cmd`** : conversation vocale (« Réveille-toi Embryon »). La première fois, il télécharge
-   les modèles vocaux (~620 Mo) et te fait lire 5 phrases pour reconnaître ta voix.
+   les modèles vocaux (~850 Mo) et te fait lire 5 phrases pour reconnaître ta voix.
 
-Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
+Au quotidien : [docs/GUIDE.md](docs/GUIDE.md). Détails, dépannage et commandes : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md).
 
 ## Commandes
 

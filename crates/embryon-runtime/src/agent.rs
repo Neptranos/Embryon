@@ -157,6 +157,9 @@ pub enum Event {
     /// Embryon commence à répondre au message de ce numéro. Suivi de [`Event::Answer`] ou
     /// d'[`Event::Echec`].
     Debut { id: u64 },
+    /// Embryon va parler d'elle-même, à la suite d'un travail terminé : même déroulé que
+    /// [`Event::Debut`], sans message de Jérémie.
+    Suite { id: u64 },
     /// Embryon réfléchit avant de répondre (sa réflexion n'est pas montrée).
     Reflexion,
     /// Morceau de réponse.
@@ -835,6 +838,10 @@ fn run(
         ),
     });
     let mut n_ctx: Option<u32> = None;
+    // Travaux terminés dont Embryon n'a pas encore parlé.
+    let mut suites: VecDeque<crate::outils::Suite> = VecDeque::new();
+    let mut reactions = 0;
+    let mut reactions_de_suite = 0;
     let mut disc = Discussion {
         charte,
         reflexion: 0,
@@ -940,6 +947,11 @@ fn run(
             }
         }
         let mut travaux: Vec<crate::outils::TravailGpu> = Vec::new();
+        for s in &mut suites {
+            if let Some(e) = s.element.take() {
+                contexte::ranger_poses(&memory, conversation, vec![e])?;
+            }
+        }
         let mut evoluer = false;
         let mut replacer = false;
         let mut retained = Vec::new();
@@ -982,6 +994,82 @@ fn run(
                 Ok(())
             };
             loop {
+                // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
+                if let Some(i) = (!signaux.en_attente())
+                    .then(|| suites.iter().position(|s| s.reagir))
+                    .flatten()
+                {
+                    let s = suites.remove(i).expect("position trouvée");
+                    reactions += 1;
+                    let id = SUITES + reactions;
+                    emit(Event::Suite { id });
+                    if session.ctx_used() == 0
+                        || session.ctx_used() + session.n_ctx() / 4 > session.n_ctx()
+                    {
+                        disc.reconstruire(&mut session, tools.as_deref(), emit);
+                        deleguees.clear();
+                    }
+                    let r = disc.repondre(
+                        &mut session,
+                        &mut vision,
+                        &load_vision,
+                        &mut tools,
+                        &memory,
+                        &format!(
+                            "{}\n\n(Pour toi, pas écrit par Jérémie : {})",
+                            note_date(),
+                            s.note
+                        ),
+                        s.image.as_deref(),
+                        emit,
+                    );
+                    match r {
+                        Ok((texte, stats)) => {
+                            contexte::ranger_poses(
+                                &memory,
+                                conversation,
+                                std::mem::take(&mut disc.poses),
+                            )?;
+                            if !texte.trim().is_empty() {
+                                memory.add_message(conversation, "assistant", &texte)?;
+                                match disc.fil.tours.last_mut() {
+                                    Some((_, avant)) => {
+                                        avant.push_str(&format!("\n\n{texte}"));
+                                    }
+                                    None => disc.fil.tours.push(("[suite]".into(), texte.clone())),
+                                }
+                            }
+                            emit(Event::Answer {
+                                text: texte,
+                                prompt_tps: stats.prompt_tps,
+                                gen_tps: stats.gen_tps,
+                                ctx_used: stats.ctx_used,
+                                ctx_max,
+                                memories_used: 0,
+                                extracts_used: 0,
+                                question: String::new(),
+                                expert: None,
+                                id,
+                                interrompue: stats.interrompue,
+                            });
+                        }
+                        Err(e) => {
+                            session.reset();
+                            emit(Event::Echec {
+                                id,
+                                message: format!("{e:#}"),
+                            });
+                        }
+                    }
+                    if let Some(t) = tools.as_mut() {
+                        travaux = t.travaux_gpu();
+                        if !travaux.is_empty() {
+                            etat = Some(session.sauver());
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let req = match rx.recv_timeout(if scans.is_empty() {
                     Duration::from_secs(60)
                 } else {
@@ -1242,6 +1330,10 @@ fn run(
                                      répéter.)"
                                 ));
                             }
+                            for s in suites.drain(..).filter(|s| !s.note.is_empty()) {
+                                prompt.push_str(&format!("\n\n(Pour toi : {})", s.note));
+                            }
+                            reactions_de_suite = 0;
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
                                 prompt.push_str("\n\n");
@@ -1410,6 +1502,7 @@ fn run(
                         Request::Reset => {
                             // Nouvelle discussion : l'ancienne sera relue à un moment calme.
                             disc.fil = Fil::default();
+                            suites.clear();
                             disc.groupes = contexte::groupes_de_depart(session.n_ctx());
                             disc.declarer(&mut session, tools.as_deref());
                             deleguees.clear();
@@ -1435,6 +1528,7 @@ fn run(
                             }
                             if id != conversation {
                                 conversation = id;
+                                suites.clear();
                                 disc.fil = Fil {
                                     resume: String::new(),
                                     tours: tours(&messages),
@@ -1821,7 +1915,15 @@ fn run(
             message: "Carte graphique libérée pour la création…".into(),
         });
         for t in travaux {
-            t();
+            suites.extend(t());
+        }
+        // Une image à refaire, puis une autre… : elle s'arrête d'elle-même après trois
+        // essais, et Jérémie juge.
+        if suites.iter().any(|s| s.reagir) {
+            reactions_de_suite += 1;
+            if reactions_de_suite > 3 {
+                suites.iter_mut().for_each(|s| s.reagir = false);
+            }
         }
         emit(Event::Progress {
             message: "Je reprends ma place sur la carte graphique…".into(),
@@ -1843,6 +1945,9 @@ fn note_date() -> String {
         chrono::Local::now().format("%d/%m/%Y, il est %H:%M")
     )
 }
+
+/// Numéros des réponses qu'Embryon commence d'elle-même, loin de ceux des messages.
+const SUITES: u64 = 1 << 50;
 
 /// Message auquel Embryon est en train de répondre : (conversation, texte).
 const CLE_EN_COURS: &str = "message_en_cours";
@@ -2000,7 +2105,9 @@ fn tours(messages: &[embryon_memory::StoredMessage]) -> Vec<(String, String)> {
             "user" => v.push((m.content.clone(), String::new())),
             "assistant" => match v.last_mut() {
                 Some((_, r)) if r.is_empty() => r.clone_from(&m.content),
-                _ => {}
+                // Elle a parlé d'elle-même ensuite (image regardée…).
+                Some((_, r)) => r.push_str(&format!("\n\n{}", m.content)),
+                None => {}
             },
             _ => {}
         }

@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -230,8 +232,46 @@ fn delai(t: &Travail) -> Duration {
     }
 }
 
+/// Étapes de calcul d'un travail : `sd-cli` affiche aussi l'avancement du chargement, qu'on
+/// reconnaît à son autre total.
+fn etapes(t: &Travail) -> u32 {
+    match t {
+        Travail::Image { .. } => 8,
+        Travail::Retouche { .. } => 4,
+        Travail::Video { .. } | Travail::RetoucheVideo { .. } => 20,
+    }
+}
+
+/// Étape en cours, lue dans une ligne d'avancement de `sd-cli` (`|====>  | 3/8 - 1.2s/it`).
+fn etape_lue(ligne: &str, total: u32) -> Option<u32> {
+    let (_, apres) = ligne.rsplit_once('|')?;
+    let (faites, reste) = apres.trim().split_once('/')?;
+    let t: String = reste.chars().take_while(char::is_ascii_digit).collect();
+    (t.parse() == Ok(total)).then(|| faites.trim().parse().ok())?
+}
+
+/// Suivi d'un travail par l'appelant.
+pub trait Suivi: Sync {
+    /// Faut-il s'arrêter ?
+    fn annule(&self) -> bool;
+    /// `faites` étapes sur `total`.
+    fn avance(&self, faites: u32, total: u32);
+}
+
+/// Travail arrêté par [`Suivi::annule`].
+#[derive(Debug)]
+pub struct Annule;
+
+impl std::fmt::Display for Annule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("création annulée")
+    }
+}
+
+impl std::error::Error for Annule {}
+
 /// Exécute un travail (bloquant : de quelques secondes à plusieurs minutes).
-pub fn executer(f: &Fichiers, t: &Travail, dossier_tmp: &Path) -> Result<Rendu> {
+pub fn executer(f: &Fichiers, t: &Travail, dossier_tmp: &Path, suivi: &dyn Suivi) -> Result<Rendu> {
     if let Some(m) = f.requis(t).into_iter().find(|p| !p.is_file()) {
         bail!(
             "création pas encore installée ({} absent) : relance INSTALLER.cmd",
@@ -259,7 +299,14 @@ pub fn executer(f: &Fichiers, t: &Travail, dossier_tmp: &Path) -> Result<Rendu> 
             };
             let chemin = dossier_tmp.join(nom_unique("entree", &ext));
             std::fs::write(&chemin, video)?;
-            let r = lancer(f, t, Some(&chemin), dossier_tmp, "video/webm", "webm");
+            let r = lancer(
+                f,
+                t,
+                Some(&chemin),
+                dossier_tmp,
+                ("video/webm", "webm"),
+                suivi,
+            );
             let _ = std::fs::remove_file(&chemin);
             return r;
         }
@@ -273,11 +320,29 @@ pub fn executer(f: &Fichiers, t: &Travail, dossier_tmp: &Path) -> Result<Rendu> 
         }
         None => None,
     };
-    let r = lancer(f, t, chemin.as_deref(), dossier_tmp, mime, ext);
+    let r = lancer(f, t, chemin.as_deref(), dossier_tmp, (mime, ext), suivi);
     if let Some(c) = chemin {
         let _ = std::fs::remove_file(c);
     }
     r
+}
+
+/// Lit la sortie au fil de l'eau : l'avancement réécrit sa ligne avec des retours chariot.
+fn suivre(mut sortie: impl std::io::Read, total: u32, faites: &AtomicU32) {
+    let mut tampon = [0u8; 4096];
+    let mut ligne = Vec::new();
+    while let Ok(n @ 1..) = sortie.read(&mut tampon) {
+        for &o in &tampon[..n] {
+            if o != b'\r' && o != b'\n' {
+                ligne.push(o);
+                continue;
+            }
+            if let Some(e) = etape_lue(&String::from_utf8_lossy(&ligne), total) {
+                faites.store(e, Ordering::Relaxed);
+            }
+            ligne.clear();
+        }
+    }
 }
 
 fn lancer(
@@ -285,14 +350,14 @@ fn lancer(
     t: &Travail,
     entree: Option<&Path>,
     dossier_tmp: &Path,
-    mime: &'static str,
-    ext: &str,
+    (mime, ext): (&'static str, &str),
+    suivi: &dyn Suivi,
 ) -> Result<Rendu> {
     let sortie = dossier_tmp.join(nom_unique("sortie", ext));
     let mut cmd = Command::new(&f.sd_cli);
     cmd.args(arguments(f, t, entree, &sortie))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = f.sd_cli.parent() {
         cmd.current_dir(dir);
@@ -315,16 +380,32 @@ fn lancer(
         }
         s
     });
+    let total = etapes(t);
+    let faites = Arc::new(AtomicU32::new(0));
+    if let Some(sortie) = enfant.stdout.take() {
+        let faites = faites.clone();
+        std::thread::spawn(move || suivre(sortie, total, &faites));
+    }
     let debut = Instant::now();
     let max = delai(t);
+    let mut dites = 0;
     let statut = loop {
         if let Some(s) = enfant.try_wait()? {
             break s;
         }
-        if debut.elapsed() > max {
+        let n = faites.load(Ordering::Relaxed);
+        if n != dites {
+            dites = n;
+            suivi.avance(n, total);
+        }
+        let annule = suivi.annule();
+        if annule || debut.elapsed() > max {
             let _ = enfant.kill();
             let _ = enfant.wait();
             let _ = std::fs::remove_file(&sortie);
+            if annule {
+                return Err(Annule.into());
+            }
             bail!("création trop longue (plus de {} min)", max.as_secs() / 60);
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -347,6 +428,51 @@ fn lancer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Non;
+    impl Suivi for Non {
+        fn annule(&self) -> bool {
+            true
+        }
+        fn avance(&self, _: u32, _: u32) {}
+    }
+
+    #[test]
+    fn avancement() {
+        assert_eq!(etape_lue("  |=====>      | 3/8 - 1.21s/it", 8), Some(3));
+        assert_eq!(etape_lue("  |=====| 1131/1131 - 5.2it/s", 8), None);
+        assert_eq!(etape_lue("[INFO ] stable-diffusion.cpp:12 - a/b", 8), None);
+        let faites = AtomicU32::new(0);
+        suivre(
+            &b"debut\n\r  |=> | 1/4 - 1s/it\r  |==> | 2/4 - 1s/it\r"[..],
+            4,
+            &faites,
+        );
+        assert_eq!(faites.load(Ordering::Relaxed), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn annulation_immediate() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(nom_unique("annule", "d"));
+        let mut f = Fichiers::dans(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        f.sd_cli = d.join("lent");
+        (f.diffusion, f.vae, f.llm) = (f.sd_cli.clone(), f.sd_cli.clone(), f.sd_cli.clone());
+        std::fs::write(&f.sd_cli, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&f.sd_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Travail::Image {
+            description: "un chat".into(),
+            largeur: 512,
+            hauteur: 512,
+        };
+        let t0 = Instant::now();
+        let e = executer(&f, &t, &d, &Non).unwrap_err();
+        assert!(e.is::<Annule>(), "{e:#}");
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::fs::remove_dir_all(&d).ok();
+    }
 
     #[test]
     fn tailles() {
@@ -397,7 +523,7 @@ mod tests {
             largeur: 512,
             hauteur: 512,
         };
-        let e = executer(&f, &t, Path::new("/tmp")).unwrap_err();
+        let e = executer(&f, &t, Path::new("/tmp"), &Non).unwrap_err();
         assert!(e.to_string().contains("INSTALLER"));
     }
 }

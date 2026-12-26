@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use embryon_core::Config;
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
+use embryon_runtime::outils::{Suite, ToolBox, ToolOutput, TravailGpu};
 
 const MDP: &str = "mot de passe d'essai";
 
@@ -40,8 +41,12 @@ fn config(dossier: &std::path::Path, coeur: &str) -> Config {
 
 impl Essai {
     fn ouvrir(cfg: Config, nouveau: bool) -> Self {
+        Self::ouvrir_avec(cfg, nouveau, None)
+    }
+
+    fn ouvrir_avec(cfg: Config, nouveau: bool, outils: Option<Box<dyn ToolBox>>) -> Self {
         let (tx, rx) = channel();
-        let agent = agent::spawn(cfg, false, move |e| {
+        let agent = agent::spawn_with_tools(cfg, false, outils, move |e| {
             let _ = tx.send(e);
         });
         let password = MDP.to_owned();
@@ -204,4 +209,67 @@ fn coeur_illisible_le_petit_modele_repond() {
     assert!(!e.reponse(7).0.is_empty());
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// Demande une création après chacune de ses réponses, sans jamais être satisfaite.
+struct Insatisfaite(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl ToolBox for Insatisfaite {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        Vec::new()
+    }
+    fn consignes(&self) -> String {
+        String::new()
+    }
+    fn call(&mut self, _: &embryon_llm::ToolCall) -> ToolOutput {
+        ToolOutput::erreur("aucun outil")
+    }
+    fn travaux_gpu(&mut self) -> Vec<TravailGpu> {
+        let faits = self.0.clone();
+        vec![Box::new(move || {
+            faits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Suite {
+                note: "ton image est prête, regarde-la.".into(),
+                image: None,
+                reagir: true,
+                element: Some(serde_json::json!({"id": "image", "genre": "fichier"})),
+            })
+        })]
+    }
+}
+
+#[test]
+fn elle_regarde_ses_creations_sans_tourner_en_rond() {
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("creations");
+    let faits = std::sync::Arc::default();
+    let e = Essai::ouvrir_avec(
+        config(&d, "bref.gguf"),
+        true,
+        Some(Box::new(Insatisfaite(std::sync::Arc::clone(&faits)))),
+    );
+    e.envoyer(1, "Dessine un chat.");
+    e.reponse(1);
+    for _ in 0..3 {
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(v.iter().any(|e| matches!(e, Event::Suite { .. })));
+        assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+    }
+    // Quatrième création : montrée, mais plus de nouvelle réaction ; un message repart.
+    e.envoyer(2, "Merci.");
+    e.reponse(2);
+    assert!(faits.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+    e.agent.send(Request::ListConversations { query: None });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
+    let Some(Event::Conversations { courante, .. }) = v.last() else {
+        unreachable!()
+    };
+    e.agent.send(Request::OpenConversation { id: *courante });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversation { .. }));
+    let Some(Event::Conversation { elements, .. }) = v.last() else {
+        unreachable!()
+    };
+    assert_eq!(elements.len(), 1, "l'image reste dans la discussion");
+    e.fermer();
+    std::fs::remove_dir_all(d).ok();
 }

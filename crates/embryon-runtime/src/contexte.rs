@@ -29,10 +29,14 @@ pub struct Groupe {
 pub const GROUPES: &[Groupe] = &[
     Groupe {
         nom: "navigation",
-        quoi: "cliquer, écrire et défiler dans une page web",
+        quoi: "cliquer, écrire, choisir, joindre un fichier et défiler dans une page web",
         outils: &[
             "cliquer",
             "ecrire",
+            "choisir_option",
+            "survoler",
+            "touche",
+            "joindre_fichier",
             "page_precedente",
             "defiler",
             "voir_page",
