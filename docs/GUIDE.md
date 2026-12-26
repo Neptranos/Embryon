@@ -42,6 +42,16 @@ fois par heure au départ, après une recherche sur le web s'il le faut. Dis-lui
 elle espace ; demande-lui « pourquoi ? » et elle s'explique. Pour couper : `initiatives = false` sous
 `[esprit]` dans `embryon.toml`.
 
+## Sa naissance
+
+Un coffre neuf est « à naître » : elle s'éveille à ton premier « Réveille-toi Embryon », ou à ton premier message.
+Elle ne sait rien de toi, pas même ton prénom, et découvre seule ce qui l'entoure. Elle apprend aussi ta voix en
+t'écoutant, sans phrases à lire.
+
+Pour recommencer plus tard : « Nouvelle naissance » sur l'écran du mot de passe. Sa vie d'avant est gardée à part,
+sauf si tu coches la case qui efface ses souvenirs pour toujours. `embryon naissance` liste les vies gardées, et
+`embryon naissance --reprendre NOM` y revient. Détails : [NAISSANCE.md](NAISSANCE.md).
+
 ## Sa lumière sur ton bureau
 
 Glisse-la où tu veux, y compris sur un autre écran : elle y reste. Un clic ouvre la fenêtre. Tu peux aussi lui dire

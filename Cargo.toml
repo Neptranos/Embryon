@@ -3,7 +3,8 @@ resolver = "2"
 members = ["crates/embryon-core", "crates/embryon-llm", "crates/embryon-memory", "crates/embryon-runtime",
     "crates/embryon-voice", "crates/embryon-pocket", "crates/embryon-avatar", "crates/embryon-browser", "crates/embryon-perception", "crates/embryon-sandbox", "crates/embryon-images", "crates/embryon-evolution", "crates/embryon-epreuves", "crates/embryon-medias", "crates/embryon-esprit",
     "apps/embryon", "apps/embryon-ui",
-    "apps/embryon-voix"]
+    "apps/embryon-voix",
+    "crates/embryon-naissance"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -44,6 +45,7 @@ embryon-perception = { path = "crates/embryon-perception" }
 embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
+embryon-naissance = { path = "crates/embryon-naissance" }
 embryon-epreuves = { path = "crates/embryon-epreuves" }
 # Mémoire vive libre ou occupée (tests exigeants).
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }

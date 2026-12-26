@@ -12,6 +12,7 @@
 //! Modules légers, sans moteur : [`wake`] (phrase d'éveil), [`resample`] (mono 16 kHz),
 //! [`micro`] (option `micro`), [`text`], [`dialogue`].
 
+pub mod apprise;
 pub mod coupure;
 pub mod dialogue;
 pub mod prononcer;
@@ -47,6 +48,7 @@ pub mod audio;
 #[cfg(all(feature = "moteurs", feature = "audio"))]
 pub mod session;
 
+pub use apprise::{Avancee, VoixApprise};
 pub use dialogue::{Dialogue, Outcome, Speaker};
 
 #[cfg(feature = "moteurs")]

@@ -11,6 +11,8 @@ const envoyer = (request) => invoke("agent_send", { request });
 
 let coffreExiste = false;
 let modeSecours = false;
+let modeNaissance = false;   // nouvelle naissance demandée sur l'écran du mot de passe
+let naissance = null;        // où en est sa naissance : a_naitre, decouvre, nee
 let enCours = null;          // bulle de la réponse que l'agent écrit en ce moment
 const attendues = new Map(); // numéro du message → bulle de sa réponse
 let numero = 0;              // dernier numéro donné à un message tapé
@@ -32,7 +34,10 @@ function preparerVerrou() {
   $("form-verrou").hidden = false;
   $("mdp2").hidden = coffreExiste && !modeSecours;
   $("code-secours").hidden = !modeSecours;
-  $("lien-secours").hidden = !coffreExiste;
+  $("lien-secours").hidden = !coffreExiste || modeNaissance;
+  $("lien-naissance").hidden = !coffreExiste || modeSecours || verrouillee;
+  $("choix-oublier").hidden = !modeNaissance;
+  $("lien-naissance").textContent = modeNaissance ? "Annuler" : "Nouvelle naissance";
   $("lien-secours").textContent = modeSecours ? "J'ai mon mot de passe" : "Mot de passe oublié ?";
   $("mdp").placeholder = modeSecours ? "Nouveau mot de passe" : "Mot de passe";
   if (verrouillee) {
@@ -42,6 +47,9 @@ function preparerVerrou() {
   } else if (!coffreExiste) {
     $("verrou-texte").textContent = "Premier lancement : choisis le mot de passe qui protégera la mémoire d'Embryon (8 caractères minimum).";
     $("btn-verrou").textContent = "Créer le coffre";
+  } else if (modeNaissance) {
+    $("verrou-texte").textContent = "Embryon renaîtra sans aucun souvenir, avec un nouveau code de secours. Sa vie actuelle est gardée entière et chiffrée, à part, avec son code de secours à elle, sauf si tu coches la case. Ton mot de passe reste le même.";
+    $("btn-verrou").textContent = "Préparer sa naissance";
   } else if (modeSecours) {
     $("verrou-texte").textContent = "Entre ton code de secours et choisis un nouveau mot de passe.";
     $("btn-verrou").textContent = "Réinitialiser";
@@ -55,6 +63,14 @@ function preparerVerrou() {
 $("lien-secours").addEventListener("click", (e) => {
   e.preventDefault();
   modeSecours = !modeSecours;
+  $("verrou-erreur").textContent = "";
+  preparerVerrou();
+});
+
+$("lien-naissance").addEventListener("click", (e) => {
+  e.preventDefault();
+  modeNaissance = !modeNaissance;
+  $("oublier").checked = false;
   $("verrou-erreur").textContent = "";
   preparerVerrou();
 });
@@ -74,7 +90,8 @@ $("form-verrou").addEventListener("submit", (e) => {
   }
   $("btn-verrou").disabled = true;
   $("verrou-texte").textContent = "Vérification…";
-  if (!coffreExiste) envoyer({ type: "create", password: mdp });
+  if (!coffreExiste) envoyer({ type: "create", password: mdp, naissance: true });
+  else if (modeNaissance) envoyer({ type: "nouvelle_naissance", password: mdp, oublier: $("oublier").checked });
   else if (modeSecours) envoyer({ type: "recover", code: $("code-secours").value, new_password: mdp });
   else envoyer({ type: "unlock", password: mdp });
 });
@@ -493,7 +510,7 @@ listen("embryon", ({ payload: ev }) => {
       break;
     case "unlocked":
       coffreExiste = true;
-      modeSecours = false;
+      modeSecours = modeNaissance = false;
       if (ev.recovery_code) {
         $("code-affiche").textContent = ev.recovery_code;
         montrer("ecran-secours");
@@ -512,6 +529,10 @@ listen("embryon", ({ payload: ev }) => {
       else $("btn-secours-ok").onclick = () => montrer("ecran-chat");
       actualiserSaisie();
       $("message").focus();
+      break;
+    case "naissance":
+      naissance = ev.phase;
+      $("message").placeholder = naissance === "a_naitre" ? "Réveille-toi Embryon" : "Écris à Embryon…";
       break;
     case "intervention":
       if (ev.voix) bulle("embryon", ev.texte);
@@ -745,7 +766,8 @@ listen("voix", ({ payload: ev }) => {
     case "pret":
       endormie();
       $("etat-voix").title = "Micro : " + ev.micro + " · sortie : " + ev.sortie;
-      if (!ev.empreinte) {
+      // Née ici, elle apprend sa voix en l'écoutant : rien à lire.
+      if (!ev.empreinte && !naissance) {
         const b = bulle("info", "Embryon ne connaît pas encore ta voix : elle écoute tout le monde. ");
         const btn = document.createElement("button");
         btn.className = "lien";
@@ -777,6 +799,15 @@ listen("voix", ({ payload: ev }) => {
         "Annuler", () => { invoke("voix_empreinte", { annuler: true }); finLecture(); }, "lecture");
       break;
     case "empreinte_faite":
+      if (!lecture) {
+        const b = bulle("info", "Embryon a appris ta voix en t'écoutant : elle n'écoute plus que toi. ");
+        const btn = document.createElement("button");
+        btn.className = "lien";
+        btn.textContent = "Ce n'était pas toi ? Lui réapprendre (cinq phrases à lire)";
+        btn.addEventListener("click", enregistrerVoix);
+        b.appendChild(btn);
+        break;
+      }
       finLecture();
       bulle("info", ev.coherence < 0.7
         ? "Ta voix est enregistrée, mais il y avait du bruit : refais-le au calme pour qu'Embryon te reconnaisse mieux."

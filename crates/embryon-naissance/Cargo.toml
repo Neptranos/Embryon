@@ -1,0 +1,19 @@
+[package]
+name = "embryon-naissance"
+description = "La naissance d'Embryon : son premier réveil, où elle découvre qui elle est, son environnement et la personne qui l'a réveillée ; et les vies mises de côté, jamais effacées."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+embryon-core.workspace = true
+embryon-memory.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -16,7 +16,7 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 |---|---|---|
 | `lytwp4` (PR réunie) | état d'esprit et initiatives (PR 13), cœur au choix Gemma 4 ou Qwen4 et moteur llama.cpp récent (PR 11), avatar libre (`52s7mx`), plusieurs écrans, fenêtres privées noircies | tests automatiques en cours ; à accepter par Jérémie ; rien d'essayé sur la carte |
 | `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir |
-| `t7z5f8` (PR 10) | naissance | vient après la PR réunie, par-dessus |
+| `t7z5f8` (PR 10) | naissance ([NAISSANCE.md](NAISSANCE.md)) | branchée, testée avec le modèle minuscule ; vient après la PR réunie, par-dessus ; à essayer avec le vrai modèle |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 

@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use embryon_naissance::Phase;
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
@@ -27,6 +28,10 @@ const PREMIER_NUMERO: u64 = 1 << 40;
 const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse sera lue par ta voix : \
     réponds comme à l'oral, en une à quatre phrases courtes, sans titre, liste, tableau ni \
     adresse. S'il faut du code ou un long détail, dis l'essentiel et propose de l'écrire à l'écran.";
+
+/// Elle apprend sa voix en l'écoutant, et deux personnes parlent autant l'une que l'autre.
+const NOTE_VOIX: &str = "Tu entends deux voix différentes autour de toi et tu ne sais pas encore \
+    laquelle est celle de Jérémie : demande qui est là, avec tes mots.";
 
 /// Événement « voix » envoyé à la page.
 #[derive(Debug, Clone, Serialize)]
@@ -93,6 +98,12 @@ struct Etat {
     commencee: bool,
     /// Se mettre en veille une fois sa phrase finie.
     veille_apres: bool,
+    /// Où en est sa naissance (rien pour un coffre d'avant).
+    naissance: Option<Phase>,
+    /// L'écoute est éveillée.
+    eveillee: bool,
+    /// Deux voix se mêlent : à lui dire avec le prochain message.
+    plusieurs_voix: bool,
 }
 
 pub struct Voix {
@@ -195,6 +206,27 @@ impl Voix {
                 self.actualiser();
                 return false;
             }
+            Event::Naissance { phase } => {
+                let mut e = self.etat.lock().unwrap();
+                e.naissance = Some(*phase);
+                if let Some(s) = &e.session {
+                    s.premier_reveil(*phase == Phase::ANaitre);
+                }
+            }
+            // Pendant sa naissance, ce qu'elle dit d'elle-même se dit aussi à voix haute, si
+            // l'écoute est éveillée.
+            Event::Suite { .. } => {
+                let ferme = self
+                    .app
+                    .try_state::<Arc<crate::verrou::Verrou>>()
+                    .is_some_and(|v| v.est_ferme());
+                let mut e = self.etat.lock().unwrap();
+                e.dire = e.naissance == Some(Phase::Decouvre)
+                    && e.eveillee
+                    && e.session.is_some()
+                    && !ferme;
+                e.commencee = false;
+            }
             Event::Intervention { texte, voix: true } => {
                 let e = self.etat.lock().unwrap();
                 // Sa demande est déjà partie : la vraie réponse arrive.
@@ -262,6 +294,7 @@ impl Voix {
         if !allume {
             let session = e.session.take();
             let usage = e.usage.take();
+            e.eveillee = false;
             e.a_dire.clear();
             e.dire = false;
             e.commencee = false;
@@ -306,6 +339,7 @@ impl Voix {
                 match resultat {
                     Ok(s) if moi.capteurs.est_allume(Capteur::Micro) => {
                         e.usage = moi.capteurs.utiliser(Capteur::Micro).ok();
+                        s.premier_reveil(e.naissance == Some(Phase::ANaitre));
                         e.session = Some(Arc::new(s));
                     }
                     Ok(_) => {} // micro coupé pendant le chargement
@@ -336,8 +370,18 @@ impl Voix {
                 sortie: output,
                 empreinte: voiceprint,
             },
-            VoiceEvent::Awake => EvVoix::Eveillee,
-            VoiceEvent::Asleep => EvVoix::EnVeille,
+            VoiceEvent::Awake => {
+                self.etat.lock().unwrap().eveillee = true;
+                EvVoix::Eveillee
+            }
+            VoiceEvent::Asleep => {
+                self.etat.lock().unwrap().eveillee = false;
+                EvVoix::EnVeille
+            }
+            VoiceEvent::PlusieursVoix => {
+                self.etat.lock().unwrap().plusieurs_voix = true;
+                return;
+            }
             VoiceEvent::Prosody(p) => {
                 self.humeur.ton_entendu(p);
                 return;
@@ -366,12 +410,18 @@ impl Voix {
                     }
                 }
                 let Some(agent) = self.agent() else { return };
-                let id = {
+                let (id, plusieurs_voix) = {
                     let mut e = self.etat.lock().unwrap();
                     e.numero += 1;
                     let id = PREMIER_NUMERO + e.numero;
                     e.a_dire.insert(id);
-                    id
+                    // Née ici, elle apprend sa voix en l'écoutant.
+                    if e.naissance.is_some() && matches!(e.empreinte, Some(None)) {
+                        if let Some(s) = &e.session {
+                            s.retenir_voix();
+                        }
+                    }
+                    (id, std::mem::take(&mut e.plusieurs_voix))
                 };
                 let indices = self.humeur.indices_voix();
                 let (note_vision, image) = self.vision.joindre(None);
@@ -386,6 +436,7 @@ impl Voix {
                     id,
                     contexte: crate::humeur::reunir([
                         Some(NOTE_ORALE.into()),
+                        plusieurs_voix.then(|| NOTE_VOIX.into()),
                         note_vision,
                         crate::humeur::note(&indices),
                     ]),

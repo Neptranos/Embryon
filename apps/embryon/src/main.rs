@@ -7,6 +7,7 @@
 //! embryon memoire              voir, chercher, oublier des souvenirs ; relire les conversations
 //! embryon charte               voir ou modifier la charte de personnalité
 //! embryon coffre               changer le mot de passe (ou --secours)
+//! embryon naissance            où en est sa naissance, vies mises de côté
 //! embryon docs ajouter <x>     ajouter des documents (texte, code, PDF) à sa base de savoir
 //! embryon bench                mesurer la vitesse des modèles
 //! embryon epreuves tout       tests exigeants : pièges, journée complète, intelligence
@@ -25,6 +26,7 @@ mod journee;
 mod langage;
 mod lora_test;
 mod memoire;
+mod naissance;
 
 use std::path::PathBuf;
 
@@ -63,6 +65,8 @@ enum Command {
     Charte(memoire::CharteArgs),
     /// Change le mot de passe du coffre (ou le réinitialise avec le code de secours).
     Coffre(coffre::Args),
+    /// Où en est sa naissance ; vies mises de côté, et retour à l'une d'elles.
+    Naissance(naissance::Args),
     /// Base documentaire : ajouter, lister, retirer, chercher des documents.
     Docs(docs::Args),
     /// Vérifie la mémoire, les images et l'agent de bout en bout (coffre temporaire).
@@ -101,6 +105,7 @@ fn main() -> Result<()> {
         Command::Memoire(args) => memoire::run(&config, args, cli.verbose),
         Command::Charte(args) => memoire::charte(&config, args),
         Command::Coffre(args) => coffre::run(&config, args),
+        Command::Naissance(args) => naissance::run(&config, args),
         Command::Docs(args) => docs::run(&config, args, cli.verbose),
         Command::Essai(args) => essai::run(&config, args, cli.verbose),
         Command::Epreuves(args) => {

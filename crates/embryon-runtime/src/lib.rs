@@ -7,6 +7,7 @@ pub mod docs;
 pub mod esprit;
 pub mod evolution;
 pub mod index;
+pub mod naissance;
 pub mod octets;
 pub mod outils;
 pub mod outils_agent;

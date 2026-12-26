@@ -58,6 +58,10 @@ pub trait ToolBox: Send {
     fn consignes_groupe(&self, _groupe: &str) -> String {
         String::new()
     }
+    /// Ce qui entoure Embryon en plus de ses outils (capteurs, avatar, PC), pour sa naissance.
+    fn environnement(&self) -> Vec<embryon_naissance::Chose> {
+        Vec::new()
+    }
     /// Exécute un appel (peut attendre une validation de Jérémie).
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
     /// Un nouveau message de Jérémie commence.
