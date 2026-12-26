@@ -69,7 +69,7 @@ jobs:
           d="$HOME/sherpa-onnx-2.0.4"
           if [ ! -d "$d/lib" ]; then
             mkdir -p "$d"
-            curl -sSL --retry 4 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2 | tar xj -C "$d" --strip-components=1
+            curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2 | tar xj -C "$d" --strip-components=1
           fi
           echo "SHERPA_ONNX_LIB_DIR=$d/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$d/lib" >> "$GITHUB_ENV"
@@ -79,13 +79,13 @@ jobs:
       - name: Exercices de code (MBPP, HumanEval) pour l'essai des solutions de référence
         run: |
           d=/tmp/exercices; mkdir -p $d
-          curl -sSL --retry 4 -o $d/mbpp.jsonl https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl
-          curl -sSL --retry 4 -o $d/HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
-          curl -sSL --retry 4 -o $d/cruxeval.jsonl https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl
+          curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 -o $d/mbpp.jsonl https://raw.githubusercontent.com/google-research/google-research/master/mbpp/mbpp.jsonl
+          curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 -o $d/HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
+          curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 -o $d/cruxeval.jsonl https://raw.githubusercontent.com/facebookresearch/cruxeval/main/data/cruxeval.jsonl
           for cfg in humaneval-rs mbpp-rs; do
             off=0; : > $d/multipl-e-$cfg.jsonl
             while :; do
-              curl -sSL --retry 4 "https://datasets-server.huggingface.co/rows?dataset=nuprl/MultiPL-E&config=$cfg&split=test&offset=$off&length=100" -o /tmp/page.json
+              curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 "https://datasets-server.huggingface.co/rows?dataset=nuprl/MultiPL-E&config=$cfg&split=test&offset=$off&length=100" -o /tmp/page.json
               python3 -c "import json,sys;d=json.load(open('/tmp/page.json'));[print(json.dumps({k:r['row'][k] for k in ('name','prompt','tests')})) for r in d['rows']];sys.exit(0 if $off+100<d['num_rows_total'] else 3)" >> $d/multipl-e-$cfg.jsonl && off=$((off+100)) || break
             done
             wc -l $d/multipl-e-$cfg.jsonl
@@ -94,13 +94,13 @@ jobs:
           # passent notre programme de test (entrée standard et fonctions).
           : > $d/taco-verified.jsonl
           for off in 0 100 200; do
-            curl -sSL --retry 4 "https://datasets-server.huggingface.co/rows?dataset=likaixin/TACO-verified&config=default&split=train&offset=$off&length=100" -o /tmp/page.json
+            curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 "https://datasets-server.huggingface.co/rows?dataset=likaixin/TACO-verified&config=default&split=train&offset=$off&length=100" -o /tmp/page.json
             python3 -c "import json;d=json.load(open('/tmp/page.json'));[print(json.dumps({'id':r['row']['id'],'question':r['row']['question'],'solutions':r['row']['solutions'][:1],'starter_code':r['row']['starter_code'],'input_output':r['row']['input_output']})) for r in d['rows'] if not r.get('truncated_cells')]" >> $d/taco-verified.jsonl
           done
           wc -l $d/taco-verified.jsonl
           rustup target add wasm32-wasip1
           # Langage appris (essai) : QuickJS-ng compilé en WebAssembly (MIT).
-          curl -sSL --retry 4 -o /tmp/qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm
+          curl -sSL --fail --retry 8 --retry-all-errors --retry-max-time 300 -o /tmp/qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm
           echo "EMBRYON_QJS_WASI=/tmp/qjs-wasi.wasm" >> "$GITHUB_ENV"
           echo "EMBRYON_EXERCICES=$d" >> "$GITHUB_ENV"
           echo "EMBRYON_EXERCICES_N=5000" >> "$GITHUB_ENV"
