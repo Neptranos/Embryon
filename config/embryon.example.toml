@@ -28,6 +28,7 @@ n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la c
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
+# assistant = "mtp-gemma-4-26B-A4B-it.gguf"   # devine les mots suivants : écriture plus rapide, si la carte a la place
 # mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
 # Modèle réflexe : Gemma 4 E4B en 8 bits (~8,2 Go).
