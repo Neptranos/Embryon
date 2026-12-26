@@ -96,6 +96,11 @@ impl NavHolder {
     }
 
     /// Place l'onglet dans le panneau (ou le cache).
+    /// Dernière place donnée par la page.
+    pub fn place(&self) -> Place {
+        *self.place.lock().expect("place")
+    }
+
     pub fn placer(&self, place: Place) {
         *self.place.lock().expect("place") = place;
         if let Some(w) = self.app.get_webview(ONGLET) {
