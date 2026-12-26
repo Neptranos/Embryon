@@ -35,6 +35,10 @@ pub fn veiller(
     arret: &Arc<AtomicBool>,
     progres: &dyn Fn(&str),
 ) -> Result<Vec<String>> {
+    // 0. Son programme de la nuit, composé par elle (une fois par nuit).
+    if let Err(e) = programme_de_la_nuit(cfg, session, memory, arret) {
+        tracing::warn!("programme de la nuit : {e:#}");
+    }
     let depuis: i64 = memory
         .meta(META_DERNIER)?
         .and_then(|v| v.parse().ok())
@@ -98,6 +102,8 @@ pub fn veiller(
     if permis.is_empty() {
         return Ok(Vec::new());
     }
+    let prives = embryon_esprit::prives(memory).unwrap_or_default();
+    let mut politesse = embryon_esprit::Politesse::new(cfg.esprit.politesse_ms);
     let mut faits = Vec::new();
     for s in sujets {
         if arret.load(Ordering::SeqCst) || fin.is_some_and(|f| std::time::Instant::now() >= f) {
@@ -115,7 +121,7 @@ pub fn veiller(
             &permis,
             0.3,
             stop.clone(),
-            |session| chercher(session, tools, &consigne, arret),
+            |session| chercher_garde(session, tools, &consigne, arret, &prives, &mut politesse),
         );
         if arret.load(Ordering::SeqCst) {
             break; // recherche inachevée : ni fiche, ni sujet marqué comme vu
@@ -154,6 +160,78 @@ pub fn veiller(
         memory.set_meta(META_A_DIRE, &serde_json::to_string(&faits)?)?;
     }
     Ok(faits)
+}
+
+/// Le modèle de la session, comme [`embryon_esprit::Penseur`] (session à part, interruptible).
+fn penseur<'s, 'm>(
+    session: &'s mut ChatSession<'m>,
+    arret: &'s Arc<AtomicBool>,
+) -> impl FnMut(&str, usize, &AtomicBool) -> Result<String> + use<'s, 'm> {
+    move |invite: &str, max: usize, _annuler: &AtomicBool| {
+        let (r, stats) =
+            session.a_part("Tu es Embryon.", &[], 0.3, Some(Arc::clone(arret)), |s| {
+                s.ask(invite, max, |_| {})
+            })?;
+        anyhow::ensure!(!stats.interrompue, "interrompue");
+        Ok(r)
+    }
+}
+
+/// Compose le programme de la nuit s'il n'y en a pas encore pour cette nuit, et compacte le
+/// carnet d'avis en leçons. Le matériel est mesuré ; le temps disponible va jusqu'à la fin de
+/// la nuit (`[evolution] nuit_fin`).
+pub fn programme_de_la_nuit(
+    cfg: &Config,
+    session: &mut ChatSession<'_>,
+    memory: &Memory,
+    arret: &Arc<AtomicBool>,
+) -> Result<Option<embryon_esprit::Programme>> {
+    use chrono::Timelike;
+    let maintenant = embryon_esprit::maintenant();
+    if let Some(p) = embryon_esprit::programme(memory)? {
+        if maintenant - p.quand < chrono::Duration::hours(12) {
+            return Ok(Some(p));
+        }
+    }
+    let mut materiel = embryon_esprit::mesurer(&cfg.home);
+    let fin = cfg.evolution.nuit_fin as i64;
+    let heure = maintenant.hour() as i64 * 60 + maintenant.minute() as i64;
+    let jusqua = (fin * 60 - heure).rem_euclid(24 * 60);
+    materiel.minutes_disponibles = Some(jusqua as u32);
+    let deja: Vec<String> = memory
+        .meta(META_DEJA)?
+        .and_then(|j| serde_json::from_str::<DejaVus>(&j).ok())
+        .map(|d| d.sujets.into_keys().rev().take(30).collect())
+        .unwrap_or_default();
+    let mut p = penseur(session, arret);
+    let _ = embryon_esprit::compacter(memory, &mut p, arret);
+    embryon_esprit::composer_programme(
+        memory,
+        &cfg.esprit,
+        &mut p,
+        &materiel,
+        &deja,
+        "experts de code (cœur s'il sait s'entraîner, sinon second niveau)",
+        arret,
+    )
+}
+
+/// Ce qui partirait sur le web contient-il une information personnelle ?
+fn refus_personnel(
+    call: &embryon_llm::ToolCall,
+    prives: &[String],
+) -> Option<embryon_esprit::Refus> {
+    let champ = match call.name.as_str() {
+        "chercher_web" => "requete",
+        "ouvrir_page" => "adresse",
+        _ => return None,
+    };
+    let valeur = call
+        .args
+        .get(champ)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    embryon_esprit::recherche_sure(valeur, prives).err()
 }
 
 /// Outils de lecture offerts par la boîte à outils.
@@ -230,6 +308,24 @@ pub fn chercher(
     consigne: &str,
     arret: &AtomicBool,
 ) -> Result<Trouvaille> {
+    let mut politesse = embryon_esprit::Politesse::new(POLITESSE_MS);
+    chercher_garde(session, tools, consigne, arret, &[], &mut politesse)
+}
+
+/// Écart par défaut entre deux requêtes au même site (ms).
+pub const POLITESSE_MS: u64 = 2_000;
+
+/// [`chercher`], avec les garde-fous dans le code : aucune recherche ne part si elle contient
+/// une information personnelle (mail, numéro, lien à paramètres, un des `prives`), et une
+/// requête au plus par site toutes les `politesse`.
+pub fn chercher_garde(
+    session: &mut ChatSession<'_>,
+    tools: &mut dyn ToolBox,
+    consigne: &str,
+    arret: &AtomicBool,
+    prives: &[String],
+    politesse: &mut embryon_esprit::Politesse,
+) -> Result<Trouvaille> {
     let (mut texte, _) = session.ask(consigne, 1200, |_| {})?;
     let mut sources = Vec::new();
     let mut etapes = 0;
@@ -243,7 +339,25 @@ pub fn chercher(
             ToolOutput::erreur(
                 "pendant la veille, seuls chercher_web, ouvrir_page et lire_page sont permis",
             )
+        } else if let Some(refus) = refus_personnel(&call, prives) {
+            ToolOutput::erreur(format!("{refus} : reformule sans aucun détail personnel"))
         } else {
+            let site = match call.name.as_str() {
+                "chercher_web" => "https://search.brave.com/".to_owned(),
+                "ouvrir_page" => call
+                    .args
+                    .get("adresse")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => String::new(), // lire_page relit la page déjà chargée
+            };
+            if !site.is_empty() {
+                let attente = politesse.attendre(&site, std::time::Instant::now());
+                if !attente.is_zero() {
+                    std::thread::sleep(attente);
+                }
+            }
             tools.call(&call)
         };
         // Page d'une source libre : gardée pour la base de savoir.
@@ -297,4 +411,39 @@ pub fn note_a_dire(memory: &Memory) -> Option<String> {
     let _ = memory.set_meta(META_A_DIRE, "");
     let sujets: Vec<String> = serde_json::from_str(&j).ok()?;
     veille::note_du_lendemain(&sujets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn appel(nom: &str, champ: &str, valeur: &str) -> embryon_llm::ToolCall {
+        let mut args = serde_json::Map::new();
+        args.insert(champ.into(), serde_json::Value::String(valeur.into()));
+        embryon_llm::ToolCall {
+            name: nom.into(),
+            args,
+        }
+    }
+
+    #[test]
+    fn rien_de_personnel_ne_part() {
+        let prives = vec!["Rue des Lilas".to_string()];
+        assert!(refus_personnel(
+            &appel("chercher_web", "requete", "nouveautés Vulkan 2026"),
+            &prives
+        )
+        .is_none());
+        assert!(refus_personnel(
+            &appel("chercher_web", "requete", "travaux rue des lilas"),
+            &prives
+        )
+        .is_some());
+        assert!(refus_personnel(
+            &appel("ouvrir_page", "adresse", "https://x.fr/?mail=a@b.fr"),
+            &prives
+        )
+        .is_some());
+        assert!(refus_personnel(&appel("lire_page", "partie", "2"), &prives).is_none());
+    }
 }

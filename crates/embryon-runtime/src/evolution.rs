@@ -194,8 +194,19 @@ fn jours_avant(n: i64) -> String {
 /// temps), puis le second niveau E4B (le reste), qui se compare au cœur.
 pub fn seance_nuit(s: &Seance<'_>) -> Result<Rapport> {
     let bases = s.cfg.evolution_bases();
+    // Le temps d'entraînement, c'est elle qui le choisit dans son programme de la nuit
+    // (composé pendant la veille) ; sinon `[evolution] duree_max_min`.
+    let choisi = s
+        .memoire
+        .and_then(|m| embryon_esprit::programme(m).ok().flatten())
+        .filter(|p| {
+            embryon_esprit::maintenant() - p.quand < chrono::Duration::hours(12)
+                && p.entrainement_min > 0
+        })
+        .map(|p| Duration::from_secs(p.entrainement_min as u64 * 60));
     let total = s
         .duree
+        .or(choisi)
         .unwrap_or(Duration::from_secs(s.cfg.evolution.duree_max_min * 60));
     let debut = Instant::now();
     let mut tout = Rapport::default();
