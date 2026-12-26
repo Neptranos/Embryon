@@ -1237,6 +1237,7 @@ fn run(
                                     emit(Event::Answer {
                                         text: i.texte,
                                         prompt_tps: 0.0,
+                                        prompt_tokens: 0,
                                         gen_tps: 0.0,
                                         ctx_used: session.ctx_used(),
                                         ctx_max,
