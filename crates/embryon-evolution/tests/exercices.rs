@@ -26,14 +26,24 @@ impl Verificateur for Natif {
         let mut c = Command::new("python3")
             .arg("-")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         c.stdin.take().unwrap().write_all(programme.as_bytes())?;
+        // Limite de temps, comme le bac à sable.
+        let debut = std::time::Instant::now();
+        while c.try_wait()?.is_none() {
+            if debut.elapsed() > _limite.max(Duration::from_secs(10)) {
+                let _ = c.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let o = c.wait_with_output()?;
         Ok(Issue {
             reussi: o.status.success(),
             erreur: String::from_utf8_lossy(&o.stderr).into_owned(),
+            sortie: String::from_utf8_lossy(&o.stdout).into_owned(),
         })
     }
 }
@@ -59,7 +69,11 @@ fn solutions_de_reference() {
     let exercices: Vec<_> = charger_dossier(&dossier)
         .unwrap()
         .into_iter()
-        .filter(|e| e.langage == Langage::Python && e.genre == Genre::Ecrire)
+        .filter(|e| {
+            e.langage == Langage::Python
+                && e.genre == Genre::Ecrire
+                && matches!(e.source, Source::Mbpp | Source::HumanEval)
+        })
         .collect();
     // Références : champ « code » de MBPP, « canonical_solution » de HumanEval.
     let mut refs = std::collections::HashMap::new();
