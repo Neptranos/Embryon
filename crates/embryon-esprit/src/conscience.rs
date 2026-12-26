@@ -49,6 +49,12 @@ pub const MOI: &[(&str, &str)] = &[
     ("cerveau", "mon cerveau (le modèle sur la carte)"),
 ];
 
+/// Ce qu'est son corps, en ses mots (formulation commune avec l'avatar).
+pub const CORPS: &str = "Mon corps, c'est la lumière qui flotte sur l'écran de Jérémie : il vit de \
+lui-même (réflexes, flâneries, humeur), et je peux aussi le diriger en temps réel, pour aller où je \
+veux, me cacher ou réapparaître, changer de couleur, de rayons, de cœur ou de rythme, faire des gestes \
+que j'invente et montrer une chose à l'écran ; il ne lance aucun programme et ne clique jamais.";
+
 /// Comment va une partie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,7 +257,7 @@ impl Conscience {
 
     /// Le tableau complet, lu à la demande.
     pub fn rapport(&self, monde: &Monde) -> String {
-        let mut s = String::from("Moi :\n");
+        let mut s = format!("Moi :\n{CORPS}\n");
         for (id, nom) in MOI {
             let l = match self.organes.get(*id) {
                 Some(o) => format!("- {nom} {}{}\n", o.sante.texte(), entre(&o.detail)),
