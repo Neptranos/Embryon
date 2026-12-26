@@ -264,7 +264,12 @@ impl Avatar {
     }
 
     /// Outil « montrer » : éclaire une zone vue dans la dernière capture de l'écran.
-    pub fn montrer(&self, cadre: &[f64], libelle: &str) -> anyhow::Result<()> {
+    pub fn montrer(
+        &self,
+        cadre: &[f64],
+        libelle: &str,
+        ecran: Option<[i32; 4]>,
+    ) -> anyhow::Result<()> {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         if !e.visible {

@@ -384,6 +384,8 @@ pub struct Outils {
     pub travaux: Vec<TravailGpu>,
     /// Dernière capture de cette réponse, en pleine finesse.
     pub vue: Option<Vec<u8>>,
+    /// Écran de la dernière capture (place sur le bureau), pour y montrer quelque chose.
+    pub vue_zone: Option<[i32; 4]>,
     /// Éléments posés dans la discussion.
     pub affichage: crate::affichage::Affichage,
     /// Provenance de ce que cette réponse a lu.
@@ -593,14 +595,35 @@ impl Outils {
             "regarder_ecran" => {
                 let _u = self.capteur(Capteur::Ecran, "regarder ton écran")?;
                 // Gardée en pleine finesse, pour regarder_de_pres.
-                let fine = embryon_perception::ecran::capturer(None, 8192, 90)?;
+                use embryon_perception::ecran::{regarder, Choix};
+                let choix = nombres(
+                    &call
+                        .args
+                        .get("ecran")
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                )
+                .first()
+                .map_or(Choix::Travail, |n| Choix::Numero(*n as usize));
+                let avatar = &self.config.avatar;
+                let v = regarder(choix, &|programme, titre| {
+                    embryon_avatar::regard::fenetre_privee(avatar, programme, titre)
+                })?;
+                let mut r = json!({"statut": "capture de l'écran jointe"});
+                if v.ecrans > 1 {
+                    r["ecran"] =
+                        json!(format!("{} sur {}, de gauche à droite", v.numero, v.ecrans));
+                }
+                if v.masquees > 0 {
+                    r["masque"] = json!(
+                        "les zones noires cachent des fenêtres privées, que tu ne regardes jamais"
+                    );
+                }
+                self.vue_zone = Some(v.zone);
+                let fine = v.image.jpeg(8192, 90)?;
                 let jpeg = embryon_perception::reduire(&fine, p.taille_max_image, p.qualite_jpeg)?;
                 self.vue = Some(fine);
-                ToolOutput::ok(
-                    "capture de l'écran",
-                    json!({"statut": "capture de l'écran jointe"}),
-                )
-                .with_image(jpeg)
+                ToolOutput::ok("capture de l'écran", r).with_image(jpeg)
             }
             "regarder_de_pres" => {
                 use embryon_avatar::pointage::{cadre_lu, consigne_pour};
@@ -699,7 +722,7 @@ impl Outils {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
                 match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
-                    Some(a) => match a.montrer(&cadre, libelle) {
+                    Some(a) => match a.montrer(&cadre, libelle, self.vue_zone) {
                         Ok(()) => ToolOutput::ok(
                             format!("montre {libelle}"),
                             json!({"statut": "ta lumière éclaire cette zone pendant 10 secondes"}),
@@ -1132,8 +1155,13 @@ impl ToolBox for Outils {
         let mut v = vec![
             ToolSpec::new(
                 "regarder_ecran",
-                "Prend une capture de l'écran de Jérémie et te la montre.",
-                vec![],
+                "Prend une capture de l'écran de Jérémie et te la montre : celui où il travaille, \
+                 s'il en a plusieurs.",
+                vec![ToolParam::optional(
+                    "ecran",
+                    ParamType::Integer,
+                    "Numéro d'un autre écran, de gauche à droite, à partir de 1",
+                )],
             ),
             ToolSpec::new(
                 "afficher",

@@ -50,8 +50,9 @@ pub enum Choix {
     Principal,
     /// Le énième, à partir de 1, de gauche à droite.
     Numero(usize),
-    /// Celui qui contient ce point (pixels physiques), sinon le principal.
-    Point(i32, i32),
+    /// Celui où Jérémie travaille : l'écran de la fenêtre la plus en avant, celles d'Embryon
+    /// mises à part (il vient souvent d'y écrire). Sinon le principal.
+    Travail,
 }
 
 /// Une capture, et d'où elle vient.
@@ -75,6 +76,8 @@ pub fn regarder(choix: Choix, prive: &dyn Fn(&str, &str) -> bool) -> Result<Vue>
     use anyhow::Context;
     let ecrans = moniteurs()?;
     let n = ecrans.len();
+    // Fenêtres lues avant et après : l'une d'elles peut bouger pendant la capture.
+    let avant = fenetres()?;
     let principal = || {
         ecrans
             .iter()
@@ -85,14 +88,12 @@ pub fn regarder(choix: Choix, prive: &dyn Fn(&str, &str) -> bool) -> Result<Vue>
         Choix::Principal => principal(),
         Choix::Numero(k) if (1..=n).contains(&k) => k - 1,
         Choix::Numero(k) => anyhow::bail!("pas d'écran {k} : il y en a {n}"),
-        Choix::Point(x, y) => ecrans
-            .iter()
-            .position(|(_, z)| x >= z[0] && y >= z[1] && x < z[0] + z[2] && y < z[1] + z[3])
-            .unwrap_or_else(principal),
+        Choix::Travail => {
+            let zones: Vec<_> = ecrans.iter().map(|e| e.1).collect();
+            ecran_de_travail(&avant, &zones).unwrap_or_else(principal)
+        }
     };
     let (m, zone) = &ecrans[i];
-    // Fenêtres lues avant et après : l'une d'elles peut bouger pendant la capture.
-    let avant = fenetres()?;
     let brute = m.capture_image().context("capture de l'écran")?;
     let apres = fenetres()?;
     let mut rgba = image::RgbaImage::from_raw(brute.width(), brute.height(), brute.into_raw())
@@ -143,12 +144,30 @@ struct Fenetre {
     titre: String,
     zone: [i32; 4],
     active: bool,
+    /// Fenêtre d'Embryon.
+    a_moi: bool,
+}
+
+/// L'écran où il travaille : celui du centre de la première fenêtre titrée qui n'est pas à
+/// Embryon.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn ecran_de_travail(fenetres: &[Fenetre], ecrans: &[[i32; 4]]) -> Option<usize> {
+    fenetres
+        .iter()
+        .filter(|f| !f.a_moi && !f.titre.is_empty())
+        .find_map(|f| {
+            let (x, y) = (f.zone[0] + f.zone[2] / 2, f.zone[1] + f.zone[3] / 2);
+            ecrans
+                .iter()
+                .position(|z| x >= z[0] && y >= z[1] && x < z[0] + z[2] && y < z[1] + z[3])
+        })
 }
 
 /// Fenêtres visibles, de la plus haute à la plus basse.
 #[cfg(windows)]
 fn fenetres() -> Result<Vec<Fenetre>> {
     use anyhow::Context;
+    let moi = std::process::id();
     // Sans cette liste, rien ne dit ce qui est privé : mieux vaut ne pas regarder.
     Ok(xcap::Window::all()
         .context("liste des fenêtres")?
@@ -165,6 +184,7 @@ fn fenetres() -> Result<Vec<Fenetre>> {
                 programme: w.app_name().unwrap_or_default(),
                 titre: w.title().unwrap_or_default(),
                 active: w.is_focused().unwrap_or(false),
+                a_moi: w.pid().is_ok_and(|p| p == moi),
             })
         })
         .collect())
@@ -284,7 +304,22 @@ mod tests {
             titre: String::new(),
             zone,
             active,
+            a_moi: programme == "embryon",
         }
+    }
+
+    #[test]
+    fn l_ecran_ou_il_travaille() {
+        let ecrans = [[-100, 0, 100, 100], [0, 0, 200, 100]];
+        let mut f = vec![
+            fen("embryon", [0, 0, 200, 100], true),
+            fen("surcouche", [0, 0, 200, 100], false),
+            fen("editeur", [-90, 0, 80, 80], false),
+        ];
+        assert_eq!(ecran_de_travail(&f, &ecrans), None);
+        f[0].titre = "Embryon".into();
+        f[2].titre = "main.rs".into();
+        assert_eq!(ecran_de_travail(&f, &ecrans), Some(0));
     }
 
     fn noir(img: &image::RgbaImage, x: u32, y: u32) -> bool {

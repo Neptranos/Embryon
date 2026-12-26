@@ -291,11 +291,16 @@ async fn capturer(
     use base64::Engine;
     let capteurs = capteurs.inner().clone();
     let p = cfg.perception.clone();
+    let avatar = cfg.avatar.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _u = capteurs.utiliser_ponctuel(capteur);
         match capteur {
             Capteur::Ecran => {
-                embryon_perception::ecran::capturer(None, p.taille_max_image, p.qualite_jpeg)
+                use embryon_perception::ecran::{regarder, Choix};
+                regarder(Choix::Travail, &|programme, titre| {
+                    embryon_avatar::regard::fenetre_privee(&avatar, programme, titre)
+                })
+                .and_then(|v| v.image.jpeg(p.taille_max_image, p.qualite_jpeg))
             }
             Capteur::Camera => embryon_perception::camera::photographier(
                 p.camera,
@@ -571,6 +576,7 @@ fn main() {
                 travaux: Vec::new(),
                 affichage: Default::default(),
                 vue: None,
+                vue_zone: None,
                 voix_cfg: cfg_voix.clone(),
                 provenance: Default::default(),
             };
