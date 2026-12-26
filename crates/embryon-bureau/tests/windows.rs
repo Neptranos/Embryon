@@ -14,6 +14,12 @@ const SOURCE: &str = r#"
 using System; using System.Drawing; using System.Windows.Forms;
 static class Essai {
   [STAThread] static void Main() {
+    // Deux programmes, comme Embryon devant Claude : « rideau » passe devant l'autre.
+    if (System.Diagnostics.Process.GetCurrentProcess().ProcessName == "rideau") {
+      var g = new Form { Text = "Rideau", StartPosition = FormStartPosition.Manual, Location = new Point(40, 40), Size = new Size(600, 560) };
+      g.Shown += (s, e) => { g.TopMost = true; g.TopMost = false; };
+      Application.Run(g); return;
+    }
     var f = new Form { Text = "Atelier du bureau", StartPosition = FormStartPosition.Manual, Location = new Point(80, 80), Size = new Size(420, 420) };
     int n = 0;
     var compte = new Label { Text = "Compte 0", Location = new Point(10, 10), AutoSize = true };
@@ -26,8 +32,6 @@ static class Essai {
     var dessin = new Panel { Location = new Point(10, 180), Size = new Size(200, 100), BackColor = Color.Orange };
     dessin.MouseClick += (s, e) => { compte.Text = "Dessin touche"; };
     f.Controls.AddRange(new Control[] { compte, plus, suppr, nom, code, dessin });
-    var g = new Form { Text = "Rideau", StartPosition = FormStartPosition.Manual, Location = new Point(40, 40), Size = new Size(600, 560) };
-    f.Shown += (s, e) => { g.Show(); g.Activate(); };
     Application.Run(f);
   }
 }"#;
@@ -66,29 +70,34 @@ fn une_application_cachee() {
     }
     let dossier = std::env::temp_dir().join(format!("atelier-{}", std::process::id()));
     let exe = construire(&dossier);
-    // Par l'explorateur, comme le menu Démarrer : pas une enfant de ce test.
-    std::process::Command::new("explorer.exe")
-        .arg(&exe)
-        .spawn()
-        .unwrap();
-    let t0 = Instant::now();
-    let f = loop {
-        let v = fenetres::lister().unwrap();
-        if v.iter().any(|f| f.titre == "Rideau") {
-            for f in &v {
-                println!("{f:?}");
-            }
-            break v
-                .into_iter()
-                .find(|f| f.titre == "Atelier du bureau")
-                .unwrap();
+    let rideau = dossier.join("rideau.exe");
+    std::fs::copy(&exe, &rideau).unwrap();
+    let mut v = Vec::new();
+    for (programme, titre) in [(&exe, "Atelier du bureau"), (&rideau, "Rideau")] {
+        // Par l'explorateur, comme le menu Démarrer : pas un enfant de ce test.
+        std::process::Command::new("explorer.exe")
+            .arg(programme)
+            .status()
+            .unwrap();
+        let t0 = Instant::now();
+        while !v.iter().any(|f: &fenetres::Fenetre| f.titre == titre) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(40),
+                "{titre} absent : {v:?}"
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            v = fenetres::lister().unwrap();
         }
-        assert!(
-            t0.elapsed() < Duration::from_secs(40),
-            "pas de fenêtre : {v:?}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let v = fenetres::lister().unwrap();
+    for f in &v {
+        println!("{f:?}");
+    }
+    let f = v
+        .into_iter()
+        .find(|f| f.titre == "Atelier du bureau")
+        .unwrap();
     assert!(!f.a_moi, "{f:?}");
     assert_eq!(f.programme, "atelier");
     assert_eq!(f.visible, 0, "elle doit être cachée : {f:?}");
@@ -174,6 +183,11 @@ fn une_application_cachee() {
     let r = b.agir(&demande("cliquer", "la croix", ""), &non).unwrap();
     println!("{}", r.reponse);
     assert!(!fenetres::lister().unwrap().iter().any(|x| x.hwnd == f.hwnd));
+    let rideau = Demande {
+        application: "rideau".into(),
+        ..demande("fermer", "", "")
+    };
+    b.agir(&rideau, &non).unwrap();
     let _ = std::fs::remove_dir_all(&dossier);
 }
 
