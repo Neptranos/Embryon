@@ -179,13 +179,14 @@ jobs:
       - name: Lavapipe seulement, accepter une adresse mémoire mal alignée
         # Le pilote logiciel de Windows rend parfois une adresse alignée à moins de 32 octets, et
         # llama.cpp s'arrête, alors qu'il réaligne ensuite cette adresse. Sans effet sur une vraie carte.
-        # Les restes compilés du cache sont effacés : ils pourraient masquer le correctif.
+        # Les sources de llama.cpp sont prises ici : sinon la compilation les prend plus tard, sans le
+        # correctif, et « git apply » n'en dit rien.
         shell: pwsh
         run: |
+          git submodule update --init --depth 1 vendor/llama-cpp-sys-2/llama.cpp
           git -C vendor/llama-cpp-sys-2/llama.cpp apply --ignore-whitespace "$PWD\scripts\correctifs\llama-lavapipe-alignement.patch"
           if ($LASTEXITCODE -ne 0) { throw 'Correctif Lavapipe non appliqué.' }
           if (-not (Select-String -Path vendor/llama-cpp-sys-2/llama.cpp/ggml/src/ggml-backend.cpp -Pattern 'unaligned pointer' -Quiet)) { throw 'Correctif Lavapipe absent du code.' }
-          Remove-Item -Recurse -Force target/release/build/llama-cpp-sys-2-* -ErrorAction SilentlyContinue
       - name: Compilation d'Embryon (même script que sur le PC de Jérémie)
         shell: pwsh
         run: |
