@@ -11,7 +11,9 @@ const envoyer = (request) => invoke("agent_send", { request });
 
 let coffreExiste = false;
 let modeSecours = false;
-let enCours = null;          // bulle de la réponse en cours
+let enCours = null;          // bulle de la réponse que l'agent écrit en ce moment
+const attendues = new Map(); // numéro du message → bulle de sa réponse
+let numero = 0;              // dernier numéro donné à un message tapé
 let imageJointe = null;      // { octets: number[], url: string }
 let pret = false;
 let outilEnCours = null;     // ligne « outil » en cours dans le fil
@@ -137,10 +139,33 @@ function formater(el, texte) {
   });
 }
 
-function occupe(oui) {
-  $("btn-envoyer").disabled = oui || !pret;
-  $("message").disabled = oui || !pret;
+// Le champ reste ouvert pendant une réponse : les messages suivants attendent leur tour.
+function actualiserSaisie() {
+  $("btn-envoyer").disabled = !pret;
+  $("message").disabled = !pret;
+  $("btn-stop").hidden = !attendues.size;
 }
+
+// Bulle vide où viendra la réponse au message de ce numéro.
+function attendreReponse(id) {
+  const b = bulle("embryon curseur");
+  b.dataset.brut = "";
+  attendues.set(id, b);
+  actualiserSaisie();
+}
+function finirReponse(id) {
+  const b = attendues.get(id);
+  attendues.delete(id);
+  if (enCours === b) enCours = null;
+  if (b) b.classList.remove("curseur", "reflechit");
+  actualiserSaisie();
+  return b;
+}
+function arreter() {
+  if (attendues.size) invoke("agent_stop");
+}
+$("btn-stop").addEventListener("click", arreter);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") arreter(); });
 
 // ---------------------------------------------------------------- frappe en direct
 // Voulu par Jérémie : Embryon voit comment il écrit (hésitations, pauses, passages
@@ -210,16 +235,15 @@ $("form-message").addEventListener("submit", (e) => {
     b.appendChild(img);
   }
   b.appendChild(document.createTextNode((visionActive && !imageJointe ? "👁 " : "") + (texte || "Décris cette image.")));
+  const id = ++numero;
   invoke("agent_send", {
-    request: { type: "send", text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null },
+    request: { type: "send", id, text: texte || "Décris cette image.", image: imageJointe ? imageJointe.octets : null },
     frappe: resumeFrappe(),
   });
   $("message").value = "";
   ajusterHauteur();
   retirerImage();
-  enCours = bulle("embryon curseur");
-  enCours.dataset.brut = "";
-  occupe(true);
+  attendreReponse(id);
 });
 
 $("message").addEventListener("keydown", (e) => {
@@ -343,7 +367,7 @@ listen("empreinte_refusee", () => {
 
 listen("embryon-fermeture", () => {
   pret = false;
-  occupe(true);
+  actualiserSaisie();
   montrer("ecran-chargement");
   $("chargement-texte").textContent = "Je relis notre conversation pour m'en souvenir…";
 });
@@ -371,11 +395,18 @@ listen("embryon", ({ payload: ev }) => {
       $("etat").textContent = ev.model + (ev.vision ? " · images" : "") + (ev.embeddings ? " · mémoire par le sens" : " · mémoire par mots-clés");
       if (!$("ecran-secours").classList.contains("actif")) montrer("ecran-chat");
       else $("btn-secours-ok").onclick = () => montrer("ecran-chat");
-      occupe(false);
+      actualiserSaisie();
       $("message").focus();
+      break;
+    case "debut":
+      enCours = attendues.get(ev.id) || null;
+      break;
+    case "reflexion":
+      if (enCours) enCours.classList.add("reflechit");
       break;
     case "token":
       if (enCours) {
+        enCours.classList.remove("reflechit");
         // Morceau vide : ce qui a été affiché n'était qu'une réflexion du modèle, on l'efface.
         enCours.dataset.brut = ev.text === "" ? "" : enCours.dataset.brut + ev.text;
         formater(enCours, enCours.dataset.brut);
@@ -383,22 +414,27 @@ listen("embryon", ({ payload: ev }) => {
       }
       break;
     case "answer": {
-      if (enCours) {
-        enCours.classList.remove("curseur");
-        formater(enCours, ev.text);
+      const b = finirReponse(ev.id);
+      if (b && !b.isConnected) break; // discussion effacée entre-temps
+      if (b) {
+        formater(b, ev.text);
         const s = document.createElement("span");
         s.className = "stats";
         const rappel = [];
+        if (ev.interrompue) rappel.push("arrêtée");
         if (ev.memories_used) rappel.push(ev.memories_used + " souvenir(s)");
         if (ev.extracts_used) rappel.push(ev.extracts_used + " extrait(s)");
         if (ev.expert) rappel.push("expert " + ev.expert);
         s.textContent = ev.gen_tps.toFixed(1) + " tok/s · contexte " + ev.ctx_used + "/" + ev.ctx_max + (rappel.length ? " · " + rappel.join(", ") : "");
-        enCours.appendChild(s);
-        if (ev.question) enCours.appendChild(boutonsAvis(ev.question, ev.text));
+        b.appendChild(s);
+        if (ev.question && !ev.interrompue) b.appendChild(boutonsAvis(ev.question, ev.text));
       }
-      enCours = null;
-      occupe(false);
-      $("message").focus();
+      break;
+    }
+    case "echec": {
+      const b = finirReponse(ev.id);
+      if (b) b.remove();
+      bulle("erreur", ev.message);
       break;
     }
     case "memories":
@@ -435,9 +471,7 @@ listen("embryon", ({ payload: ev }) => {
         $("btn-verrou").disabled = false;
         preparerVerrou();
       } else if ($("ecran-chat").classList.contains("actif")) {
-        if (enCours) { enCours.remove(); enCours = null; }
         bulle("erreur", ev.message);
-        occupe(false);
       } else {
         $("chargement-texte").textContent = "Erreur : " + ev.message;
       }
@@ -540,11 +574,7 @@ listen("voix", ({ payload: ev }) => {
       break;
     case "requete":
       bulle("moi", "🎙 " + (visionActive ? "👁 " : "") + ev.texte);
-      if (!enCours) {
-        enCours = bulle("embryon curseur");
-        enCours.dataset.brut = "";
-      }
-      occupe(true);
+      attendreReponse(ev.id);
       break;
     case "interrompue":
       etatVoix("🎙 je t'écoute", "ecoute");

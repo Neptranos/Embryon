@@ -5,7 +5,7 @@
 //! La session démarre quand l'agent est prêt, que l'empreinte vocale a été lue
 //! dans le coffre et que le micro est allumé ; couper le micro l'arrête.
 
-use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use embryon_perception::capteurs::Usage;
@@ -19,6 +19,9 @@ use crate::vision::VisionDirecte;
 
 /// Clé de l'empreinte vocale dans le coffre (comme `embryon-voix`).
 pub const CLE_EMPREINTE: &str = "empreinte_vocale";
+
+/// Numéros des messages dits : au-dessus de ceux que la page donne aux messages tapés.
+const PREMIER_NUMERO: u64 = 1 << 40;
 
 /// Événement « voix » envoyé à la page.
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +40,7 @@ pub enum EvVoix {
     /// Ce que Jérémie a dit (envoyé à l'agent).
     Requete {
         texte: String,
+        id: u64,
     },
     Interrompue,
     VoixInconnue,
@@ -55,8 +59,12 @@ struct Etat {
     session: Option<Arc<VoiceSession>>,
     usage: Option<Usage>,
     demarrage: bool,
-    /// Réponses attendues de l'agent, dans l'ordre : true = à dire à voix haute.
-    reponses: VecDeque<bool>,
+    /// Messages dits, dont la réponse est à lire à voix haute (numéros donnés à l'agent).
+    a_dire: HashSet<u64>,
+    /// Dernier numéro donné.
+    numero: u64,
+    /// La réponse en cours est à dire.
+    dire: bool,
     commencee: bool,
 }
 
@@ -101,9 +109,17 @@ impl Voix {
         let _ = self.app.emit("voix", e);
     }
 
-    /// Un message tapé part vers l'agent : sa réponse ne sera pas lue à voix haute.
-    pub fn message_tape(&self) {
-        self.etat.lock().unwrap().reponses.push_back(false);
+    /// Coupe la parole et abandonne les réponses à dire.
+    pub fn se_taire(&self) {
+        let mut e = self.etat.lock().unwrap();
+        e.a_dire.clear();
+        e.dire = false;
+        e.commencee = false;
+        let s = e.session.clone();
+        drop(e);
+        if let Some(s) = s {
+            s.stop_speaking();
+        }
     }
 
     /// À appeler pour chaque événement de l'agent. Renvoie `false` s'il ne doit
@@ -132,9 +148,14 @@ impl Voix {
                 self.actualiser();
                 return false;
             }
+            Event::Debut { id } => {
+                let mut e = self.etat.lock().unwrap();
+                e.dire = e.a_dire.remove(id);
+                e.commencee = false;
+            }
             Event::Token { text } => {
                 let mut e = self.etat.lock().unwrap();
-                if e.reponses.front() == Some(&true) {
+                if e.dire {
                     if let Some(s) = e.session.clone() {
                         if text.is_empty() {
                             // Ce qui précède était une réflexion du modèle : se taire et reprendre.
@@ -152,17 +173,13 @@ impl Voix {
                     }
                 }
             }
-            Event::Answer { .. } | Event::Error { .. } => {
+            Event::Answer { .. } | Event::Echec { .. } => {
                 let mut e = self.etat.lock().unwrap();
-                // Une erreur hors d'une réponse (ex. coffre) ne consomme rien.
-                if matches!(ev, Event::Error { .. }) && !e.agent_pret {
-                    return true;
-                }
-                if e.reponses.pop_front() == Some(true) {
+                if std::mem::take(&mut e.dire) {
                     if let Some(s) = e.session.clone() {
                         if !e.commencee {
                             s.begin_answer();
-                            if matches!(ev, Event::Error { .. }) {
+                            if matches!(ev, Event::Echec { .. }) {
                                 s.say("Désolée, je n'ai pas réussi à répondre.");
                             }
                         }
@@ -183,7 +200,8 @@ impl Voix {
         if !allume {
             let session = e.session.take();
             let usage = e.usage.take();
-            e.reponses.iter_mut().for_each(|r| *r = false);
+            e.a_dire.clear();
+            e.dire = false;
             e.commencee = false;
             drop(e);
             if session.is_some() {
@@ -264,17 +282,38 @@ impl Voix {
             }
             VoiceEvent::Request(texte) => {
                 let Some(agent) = self.agent() else { return };
-                self.etat.lock().unwrap().reponses.push_back(true);
+                let id = {
+                    let mut e = self.etat.lock().unwrap();
+                    e.numero += 1;
+                    let id = PREMIER_NUMERO + e.numero;
+                    e.a_dire.insert(id);
+                    id
+                };
                 let indices = self.humeur.indices_voix();
-                let text = crate::humeur::annoter(texte.clone(), &indices);
-                let (text, image) = self.vision.joindre(text, None);
-                agent.send(Request::Send { text, image });
-                EvVoix::Requete { texte }
+                let (note_vision, image) = self.vision.joindre(None);
+                // La page prépare la bulle de ce numéro avant que la réponse n'arrive.
+                self.emettre(EvVoix::Requete {
+                    texte: texte.clone(),
+                    id,
+                });
+                agent.send(Request::Send {
+                    text: texte,
+                    image,
+                    id,
+                    contexte: crate::humeur::reunir([note_vision, crate::humeur::note(&indices)]),
+                });
+                return;
             }
             VoiceEvent::Interrupted => {
                 let mut e = self.etat.lock().unwrap();
-                e.reponses.iter_mut().for_each(|r| *r = false);
+                e.a_dire.clear();
+                e.dire = false;
                 e.commencee = false;
+                drop(e);
+                // Inutile de finir d'écrire une réponse qu'il a coupée.
+                if let Some(a) = self.agent() {
+                    a.send(Request::Stop);
+                }
                 EvVoix::Interrompue
             }
             VoiceEvent::StrangerIgnored { .. } => EvVoix::VoixInconnue,

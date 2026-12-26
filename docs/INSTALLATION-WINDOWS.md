@@ -3,12 +3,22 @@
 Cible : Windows 11, AMD Radeon RX 6900 XT (16 Go), Ryzen 5 5600X, 16 Go de RAM.
 Tout passe par **Vulkan** : pas besoin de ROCm.
 
+## Tout dans un seul dossier (mode portable)
+
+Sur le PC de Jérémie, tout Embryon reste dans `L:\Embryon`. Pour cela, décompresse le dépôt dans le
+dossier voulu et crée dedans un dossier vide nommé **`donnees`** avant de lancer `INSTALLER.cmd` : les
+outils, les modèles, le coffre et les fichiers temporaires y vont, et rien n'est installé par `winget`.
+Sans ce dossier, Embryon s'installe comme un programme ordinaire (outils par `winget`, données dans
+`%LOCALAPPDATA%\Embryon`).
+
+Dans la suite, `<données>` désigne `L:\Embryon\donnees` en mode portable, `%LOCALAPPDATA%\Embryon` sinon.
+
 ## En bref (2 doubles-clics)
 
 1. **`INSTALLER.cmd`**
-   - installe avec `winget` : Git, CMake, Ninja, LLVM, Rust, Strawberry Perl, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
-   - compile **QVAC Fabric** (llama.cpp + entraînement LoRA) en Vulkan dans `%LOCALAPPDATA%\Embryon\outils` ;
-   - télécharge les modèles dans `%LOCALAPPDATA%\Embryon\modeles` :
+   - installe les outils (dans `<données>\outils` en mode portable, avec `winget` sinon) : Git, CMake, Ninja, LLVM, Rust, Strawberry Perl, Visual Studio 2022 Build Tools (C++), Vulkan SDK ;
+   - compile **QVAC Fabric** (llama.cpp + entraînement LoRA) en Vulkan dans `<données>\outils` ;
+   - télécharge les modèles dans `<données>\modeles` :
      | Rôle | Fichier | Taille |
      |---|---|---|
      | cœur | `gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf` | 12,9 Go |
@@ -74,16 +84,28 @@ conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souven
 
 | Quoi | Où |
 |---|---|
-| Modèles | `%LOCALAPPDATA%\Embryon\modeles` |
-| Outils QVAC Fabric | `%LOCALAPPDATA%\Embryon\outils\qvac-fabric\bin` |
-| Experts LoRA et rapports de test | `%LOCALAPPDATA%\Embryon\experts\tests` |
-| Mesures de vitesse | `%LOCALAPPDATA%\Embryon\mesures` |
-| Résumés de `TESTER.cmd` | `%LOCALAPPDATA%\Embryon\resultats` |
-| Coffre chiffré (mémoire, charte) | `%LOCALAPPDATA%\Embryon\coffre` |
+| Modèles | `<données>\modeles` |
+| Outils QVAC Fabric | `<données>\outils\qvac-fabric\bin` |
+| Experts LoRA et rapports de test | `<données>\experts\tests` |
+| Mesures de vitesse | `<données>\mesures` |
+| Résumés de `TESTER.cmd` | `<données>\resultats` |
+| Journal technique (pannes) | `<données>\journaux\embryon.log` |
+| Coffre chiffré (mémoire, charte) | `<données>\coffre` |
+| Sauvegardes du coffre (chiffrées, une par jour) | `<données>\sauvegardes` |
+| Deuxième copie des sauvegardes (facultative, 3 gardées) | sous-dossier `Embryon` du dossier réglé dans `[memory] copie_sauvegardes`, par ex. `'S:\My files'` |
 | Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
 
-Pour tout mettre ailleurs (autre disque), définis la variable d'environnement `EMBRYON_HOME`
-(par ex. `D:\Embryon`) avant de lancer les scripts.
+Le **journal technique** (`<données>\journaux\embryon.log`) garde la trace des pannes de la fenêtre. Il ne
+contient ni tes messages, ni tes souvenirs, ni tes pages visitées.
+
+## Discuter
+
+- **Stop** (ou Échap) arrête la réponse en cours. Tu peux écrire le message suivant pendant qu'elle répond.
+- Quand la conversation devient longue, Embryon en résume le début et continue ; « Nouvelle discussion »
+  repart de zéro, sans toucher à ses souvenirs.
+- Pour une demande difficile, elle affiche « Je réfléchis… » avant de répondre.
+- La taille de la conversation est choisie selon la mémoire libre de la carte (`[core] n_ctx = 0`). Un
+  ancien `embryon.toml` avec `n_ctx = 8192` garde 8K : efface cette ligne pour profiter du réglage automatique.
 
 ## Relancer une seule étape
 
@@ -103,10 +125,13 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes benc
 | `embryon info` ne montre pas de ligne `[Vulkan]` | Mets à jour le pilote AMD Adrenalin, redémarre, relance `INSTALLER.cmd -Etapes embryon`. |
 | Erreur `libclang` pendant la compilation | Ferme et rouvre la fenêtre (la variable `LIBCLANG_PATH` vient d'être créée), relance. |
 | « VRAM insuffisante » sur le cœur | Dans `embryon.toml`, baisse `[core] n_ctx` (4096) ou mets `moe_on_cpu = true`. |
+| La fenêtre se ferme toute seule | Regarde la fin de `<données>\journaux\embryon.log` et envoie-la dans la discussion avec Claude. |
 | `lora-test` : ÉCHEC | `target\release\embryon.exe lora-test --epochs 6`, puis envoie le rapport `.md` et le `.log`. |
 | `lora-test` : erreur de mémoire | `target\release\embryon.exe lora-test --ctx 256`. |
 | Erreur `openssl-src` / `perl` à la compilation | Relance `INSTALLER.cmd` (étape prérequis : Strawberry Perl). |
 | Mot de passe du coffre oublié | `target\release\embryon.exe coffre --secours` avec le code de secours. |
+| Coffre abîmé ou effacé | Ferme Embryon, puis `target\release\embryon.exe coffre --restaurer derniere` (ajoute `--secours` pour utiliser le code de secours). L'ancien coffre est gardé à côté. |
+| Disque d'Embryon perdu | Réinstalle Embryon, puis `target\release\embryon.exe coffre --restaurer derniere --depuis "S:\My files\Embryon"`. |
 
 ## Compiler à la main (développeurs)
 

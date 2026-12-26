@@ -30,6 +30,7 @@ pub mod aiguilleur;
 pub mod banc;
 pub mod charte;
 pub mod code;
+pub mod compilation;
 pub mod comprehension;
 pub mod entrainement;
 pub mod exemple;

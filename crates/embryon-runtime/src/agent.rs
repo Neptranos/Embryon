@@ -4,19 +4,25 @@
 //! moteur llama.cpp, la mémoire et la conversation vivent tous sur ce fil, ce qui
 //! évite tout partage de modèles entre fils.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use embryon_core::Config;
+use embryon_core::{Config, ModelSpec};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
-use embryon_llm::{Engine, ImageInput, LlamaLoraAdapter, LoadOptions, SessionOptions, Vision};
+use embryon_llm::{
+    ChatSession, ContextePlein, Engine, ImageInput, LlamaLoraAdapter, LoadOptions, SessionOptions,
+    Vision,
+};
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
 
+use crate::contexte::{self, Fil};
 use crate::index::{load_embedder_model, prepare_index};
 use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
@@ -36,8 +42,17 @@ pub enum Request {
         text: String,
         #[serde(default)]
         image: Option<Vec<u8>>,
+        /// Numéro choisi par l'appelant, repris par [`Event::Debut`] et [`Event::Answer`].
+        #[serde(default)]
+        id: u64,
+        /// Notes pour cette réponse seulement (humeur, avatar, vision) : ni gardées dans la
+        /// conversation, ni apprises.
+        #[serde(default)]
+        contexte: Option<String>,
     },
-    /// Oublier la conversation en cours (les souvenirs restent).
+    /// Arrêter la réponse en cours (et celles des messages déjà envoyés).
+    Stop,
+    /// Commencer une nouvelle discussion (les souvenirs restent).
     Reset,
     /// Lister (ou chercher) les souvenirs.
     ListMemories {
@@ -102,6 +117,11 @@ pub enum Event {
         vision: bool,
         embeddings: bool,
     },
+    /// Embryon commence à répondre au message de ce numéro. Suivi de [`Event::Answer`] ou
+    /// d'[`Event::Echec`].
+    Debut { id: u64 },
+    /// Embryon réfléchit avant de répondre (sa réflexion n'est pas montrée).
+    Reflexion,
     /// Morceau de réponse.
     Token { text: String },
     /// Réponse terminée.
@@ -117,7 +137,13 @@ pub enum Event {
         question: String,
         /// Expert (adaptateur LoRA) choisi par l'aiguilleur, s'il y en a un.
         expert: Option<String>,
+        /// Numéro du message.
+        id: u64,
+        /// Arrêtée par l'utilisateur : le texte est incomplet.
+        interrompue: bool,
     },
+    /// Pas de réponse au message de ce numéro.
+    Echec { id: u64, message: String },
     /// Liste de souvenirs.
     Memories { items: Vec<MemoryItem> },
     /// Embryon utilise un outil.
@@ -147,20 +173,88 @@ pub enum Event {
     Closed { retained: Vec<String> },
 }
 
+/// Les signaux qui passent avant la file des demandes : les messages de Jérémie ont
+/// toujours la priorité sur le travail de fond.
+#[derive(Default)]
+struct Signaux {
+    /// Arrête au plus tôt le travail de fond (tâche, relecture, évolution).
+    arret: Arc<AtomicBool>,
+    /// Arrête la réponse en cours.
+    stop: Arc<AtomicBool>,
+    /// Demandes de l'utilisateur envoyées, puis reçues par l'agent.
+    envoyees: AtomicU64,
+    recues: AtomicU64,
+    /// « Stop » vaut pour toutes les demandes envoyées jusqu'à celle-ci.
+    stop_jusqua: AtomicU64,
+}
+
+impl Signaux {
+    /// Demande de l'utilisateur, à servir avant tout travail de fond ?
+    fn prioritaire(req: &Request) -> bool {
+        !matches!(
+            req,
+            Request::Stop
+                | Request::Evoluer
+                | Request::Journal { .. }
+                | Request::Meta { .. }
+                | Request::SetMeta { .. }
+                | Request::CoupDOeil { .. }
+        )
+    }
+
+    /// Avant la mise en file.
+    fn envoi(&self, req: &Request) {
+        if Self::prioritaire(req) {
+            self.envoyees.fetch_add(1, Ordering::SeqCst);
+            self.arret.store(true, Ordering::SeqCst);
+        }
+        if matches!(req, Request::Stop | Request::Quit) {
+            self.stop_jusqua
+                .store(self.envoyees.load(Ordering::SeqCst), Ordering::SeqCst);
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// À la réception. Rend vrai si cette demande a déjà été annulée par un « Stop ».
+    fn recue(&self, req: &Request) -> bool {
+        if !Self::prioritaire(req) {
+            return false;
+        }
+        let n = self.recues.fetch_add(1, Ordering::SeqCst) + 1;
+        // Dans cet ordre : un « Stop » envoyé entre les deux n'est pas perdu.
+        self.stop.store(false, Ordering::SeqCst);
+        n <= self.stop_jusqua.load(Ordering::SeqCst)
+    }
+
+    /// Une demande de l'utilisateur attend-elle ?
+    fn en_attente(&self) -> bool {
+        self.envoyees.load(Ordering::SeqCst) > self.recues.load(Ordering::SeqCst)
+    }
+
+    /// Avant un travail de fond : faux si l'utilisateur attend (ne pas commencer).
+    fn debut_fond(&self) -> bool {
+        self.arret.store(false, Ordering::SeqCst);
+        if self.en_attente() {
+            self.arret.store(true, Ordering::SeqCst);
+            return false;
+        }
+        // Un « Stop » arrivé après la dernière réponse ne vise pas ce travail.
+        self.stop.store(false, Ordering::SeqCst);
+        true
+    }
+}
+
 /// Poignée pour parler à l'agent.
 #[derive(Clone)]
 pub struct AgentHandle {
     tx: Sender<Request>,
-    /// Levé quand l'utilisateur revient : arrête au plus tôt une séance d'évolution.
-    arret: Arc<AtomicBool>,
+    signaux: Arc<Signaux>,
 }
 
 impl AgentHandle {
     /// Envoie une demande (ignorée si l'agent est arrêté).
     pub fn send(&self, req: Request) {
-        if matches!(req, Request::Send { .. } | Request::Quit) {
-            self.arret.store(true, Ordering::SeqCst);
-        }
+        self.signaux.envoi(&req);
         let _ = self.tx.send(req);
     }
 }
@@ -178,12 +272,12 @@ pub fn spawn_with_tools(
     emit: impl Fn(Event) + Send + 'static,
 ) -> AgentHandle {
     let (tx, rx) = channel();
-    let arret = Arc::new(AtomicBool::new(false));
-    let arret_agent = Arc::clone(&arret);
+    let signaux = Arc::new(Signaux::default());
+    let s = Arc::clone(&signaux);
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
-            if let Err(e) = run(&cfg, use_reflex, tools, &rx, &arret_agent, &emit) {
+            if let Err(e) = run(&cfg, use_reflex, tools, &rx, &s, &emit) {
                 emit(Event::Error {
                     message: format!("{e:#}"),
                 });
@@ -193,15 +287,21 @@ pub fn spawn_with_tools(
             }
         })
         .expect("création du fil de l'agent");
-    AgentHandle { tx, arret }
+    AgentHandle { tx, signaux }
 }
 
-fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Option<Memory> {
+fn unlock_loop(
+    cfg: &Config,
+    rx: &Receiver<Request>,
+    signaux: &Signaux,
+    emit: &dyn Fn(Event),
+) -> Option<Memory> {
     let dir = cfg.vault_dir();
     emit(Event::Status {
         vault_exists: Vault::exists(&dir),
     });
     while let Ok(req) = rx.recv() {
+        signaux.recue(&req);
         let result: Result<(Memory, Option<String>)> = match req {
             Request::Unlock { password } => match Vault::open(&dir, &password) {
                 Ok(v) => Memory::open(&v).map(|m| (m, None)),
@@ -221,7 +321,7 @@ fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Op
                     Memory::open(&v).map(|m| (m, None))
                 }),
             Request::Quit => return None,
-            Request::Journal { .. } | Request::CoupDOeil { .. } => continue,
+            Request::Journal { .. } | Request::CoupDOeil { .. } | Request::Stop => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
         match result {
@@ -240,33 +340,363 @@ fn unlock_loop(cfg: &Config, rx: &Receiver<Request>, emit: &dyn Fn(Event)) -> Op
     None
 }
 
+/// Charge un modèle, en réessayant : juste après une création d'image ou une séance, la
+/// carte graphique peut mettre quelques secondes à rendre sa mémoire.
+fn charger_modele<'e>(
+    engine: &'e Engine,
+    chemin: &Path,
+    spec: &ModelSpec,
+) -> Result<embryon_llm::Model<'e>> {
+    let mut essai = 0;
+    loop {
+        essai += 1;
+        match engine.load(
+            chemin,
+            &LoadOptions {
+                n_gpu_layers: spec.n_gpu_layers,
+                moe_on_cpu: spec.moe_on_cpu,
+            },
+        ) {
+            Ok(m) => return Ok(m),
+            Err(e) if essai >= 3 || !chemin.is_file() => return Err(e),
+            Err(e) => {
+                tracing::warn!("chargement du modèle, essai {essai} : {e:#}");
+                std::thread::sleep(Duration::from_secs(2 * essai));
+            }
+        }
+    }
+}
+
+/// Ouvre la session, avec un contexte plus petit si la carte n'a pas la place.
+fn ouvrir_session<'m>(
+    model: &'m embryon_llm::Model<'_>,
+    n_ctx: &mut u32,
+) -> Result<ChatSession<'m>> {
+    loop {
+        let opts = SessionOptions {
+            n_ctx: *n_ctx,
+            ..SessionOptions::default()
+        };
+        match model.chat(&opts, "", 1.0) {
+            Ok(s) => return Ok(s),
+            Err(e) if *n_ctx <= 4096 => return Err(e),
+            Err(e) => {
+                tracing::warn!("contexte de {n_ctx} tokens impossible : {e:#}");
+                *n_ctx /= 2;
+            }
+        }
+    }
+}
+
+/// La discussion en cours : le fil en clair, les outils chargés, et de quoi remettre
+/// le contexte du modèle dans cet état.
+struct Discussion {
+    charte: String,
+    reflexion: usize,
+    fil: Fil,
+    groupes: BTreeSet<&'static str>,
+}
+
+/// Copie du coffre, si la dernière date de plus de 20 h, et deuxième copie sur un autre
+/// disque si elle est réglée. Un échec n'empêche pas de discuter.
+fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
+    if let Err(e) =
+        memory.sauvegarder_et_copier(&cfg.vault_dir(), cfg.memory.copie_sauvegardes.as_deref())
+    {
+        tracing::warn!("sauvegarde du coffre : {e:#}");
+        emit(Event::Info {
+            message: format!("Je n'ai pas pu sauvegarder mon coffre : {e:#}"),
+        });
+    }
+}
+
+/// Lit l'invite d'avance ; en cas d'échec, elle sera lue avec le prochain message.
+fn prechauffer(session: &mut ChatSession<'_>) {
+    if let Err(e) = session.prechauffer() {
+        tracing::warn!("invite non lue d'avance : {e:#}");
+        session.reset();
+    }
+}
+
+/// Limite d'une réponse, en tokens (la place restante limite aussi).
+const REPONSE_MAX: usize = 8192;
+
+impl Discussion {
+    fn systeme(&self, tools: Option<&dyn ToolBox>) -> String {
+        let mut s = self.charte.clone();
+        if let Some(t) = tools {
+            s.push_str("\n\n");
+            s.push_str(&t.consignes());
+            for g in &self.groupes {
+                let c = t.consignes_groupe(g);
+                if !c.is_empty() {
+                    s.push('\n');
+                    s.push_str(&c);
+                }
+            }
+        }
+        s
+    }
+
+    fn outils(&self, tools: Option<&dyn ToolBox>) -> Vec<embryon_llm::ToolSpec> {
+        let Some(t) = tools else { return Vec::new() };
+        let mut tous = t.specs();
+        tous.extend(crate::outils_agent::specs());
+        contexte::outils_declares(&tous, &self.groupes)
+    }
+
+    /// Prépare une session dont l'état va être restauré (rien n'est rejoué).
+    fn declarer(&self, session: &mut ChatSession<'_>, tools: Option<&dyn ToolBox>) {
+        session.preparer(
+            &self.systeme(tools),
+            &self.outils(tools),
+            Vec::new(),
+            self.reflexion,
+        );
+    }
+
+    /// Remet le contexte à neuf : invite, outils, résumé du début si le fil est trop
+    /// long, puis les derniers échanges mot pour mot.
+    fn reconstruire(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        tools: Option<&dyn ToolBox>,
+        emit: &dyn Fn(Event),
+    ) {
+        // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
+        let budget = (session.n_ctx() / 4).min(6144);
+        let n = self.fil.a_resumer(budget, &|t| session.compter(t));
+        if n > 0 {
+            emit(Event::Progress {
+                message: "Je résume le début de notre conversation…".into(),
+            });
+            let place = (session.n_ctx() / 2).min(8192);
+            let texte = self.fil.a_lire(n, place, &|t| session.compter(t));
+            session.preparer(contexte::SYSTEME_RESUME, &[], Vec::new(), 0);
+            let resume = match session.ask(&texte, 500, |_| {}) {
+                Ok((r, stats)) if !stats.interrompue => r,
+                Ok(_) => String::new(),
+                Err(e) => {
+                    tracing::warn!("résumé de la conversation : {e:#}");
+                    String::new()
+                }
+            };
+            let max = (session.n_ctx() / 12).clamp(64, 1024);
+            self.fil.resumer(n, &resume, max, &|t| session.compter(t));
+        }
+        let amorce = self.fil.amorce(budget, &|t| session.compter(t));
+        session.preparer(
+            &self.systeme(tools),
+            &self.outils(tools),
+            amorce,
+            self.reflexion,
+        );
+    }
+
+    /// Répond à un message : appels d'outils compris, et sans jamais buter sur un
+    /// contexte plein (il est alors résumé, et la demande reprise où elle en était).
+    #[allow(clippy::too_many_arguments)]
+    fn repondre(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        vision: &mut Option<Vision>,
+        charger_vision: &dyn Fn(&mut Option<Vision>) -> Result<()>,
+        tools: &mut Option<Box<dyn ToolBox>>,
+        memory: &Memory,
+        prompt: &str,
+        image: Option<&[u8]>,
+        emit: &dyn Fn(Event),
+    ) -> Result<(String, embryon_llm::GenStats)> {
+        let on_token = |piece: &str| {
+            emit(Event::Token {
+                text: piece.to_owned(),
+            })
+        };
+        let mut answer = String::new();
+        let mut etapes = 0;
+        let mut reprises = 0;
+        // Ce que les outils ont déjà donné, pour une reprise en contexte neuf.
+        let mut acquis: Vec<String> = Vec::new();
+        let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
+        let mut message = prompt.to_owned();
+        'demande: loop {
+            // ---------------------------------------------------- poser la demande
+            let entrees: Vec<ImageInput<'_>> =
+                images.iter().map(|b| ImageInput::Bytes(b)).collect();
+            let r = if entrees.is_empty() {
+                session.ask(&message, REPONSE_MAX, on_token)
+            } else {
+                charger_vision(vision)?;
+                session.ask_with_images(
+                    vision.as_mut().expect("chargé juste avant"),
+                    &entrees,
+                    &message,
+                    REPONSE_MAX,
+                    on_token,
+                )
+            };
+            let (texte, mut stats) = match r {
+                Ok(r) => r,
+                Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
+                    reprises += 1;
+                    let max = session.n_ctx() / 3;
+                    message = contexte::couper(&message, max, &|t| session.compter(t));
+                    self.reconstruire(session, tools.as_deref(), emit);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            ajouter(&mut answer, &texte);
+
+            // ---------------------------------------------------- outils demandés
+            loop {
+                if stats.interrompue {
+                    return Ok((answer, stats));
+                }
+                if stats.appel_coupe && reprises < 3 {
+                    // L'appel trop long est perdu : le lui dire, plutôt que d'échouer en silence.
+                    reprises += 1;
+                    images.clear();
+                    message = "[Note du système : ton appel d'outil était trop long et a été \
+                               coupé, rien n'a été exécuté. Recommence en plusieurs appels plus \
+                               courts, par exemple un fichier à la fois.]"
+                        .into();
+                    continue 'demande;
+                }
+                let Some(call) = session.take_tool_call() else {
+                    return Ok((answer, stats));
+                };
+                etapes += 1;
+                if call.name == contexte::OUTIL_ACTIVER {
+                    let voulu = call.str("groupe").and_then(contexte::groupe);
+                    if let Some(g) = voulu.filter(|g| self.groupes.insert(g.nom)) {
+                        // Les outils se déclarent en tête de contexte : on le refait.
+                        self.reconstruire(session, tools.as_deref(), emit);
+                        acquis.push(format!("outils « {} » chargés, sers-t'en", g.nom));
+                        images = image.map(<[u8]>::to_vec).into_iter().collect();
+                        message = reprise(prompt, &acquis);
+                        continue 'demande;
+                    }
+                }
+                emit(Event::ToolCall {
+                    name: call.name.clone(),
+                    args: serde_json::Value::Object(call.args.clone()),
+                });
+                let out = match tools.as_mut() {
+                    _ if etapes > MAX_ETAPES => ToolOutput::erreur(
+                        "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
+                    ),
+                    _ if call.name == contexte::OUTIL_ACTIVER => {
+                        ToolOutput::erreur("groupe inconnu ou déjà chargé")
+                    }
+                    Some(t) => crate::outils_agent::call(&call, memory, Some(t.as_ref()))
+                        .unwrap_or_else(|| t.call(&call)),
+                    None => ToolOutput::erreur("aucun outil disponible"),
+                };
+                let _ = memory.journal_add(
+                    "outil",
+                    &format!(
+                        "{} {} → {}",
+                        call.name,
+                        serde_json::Value::Object(call.args.clone()),
+                        out.resume
+                    ),
+                );
+                emit(Event::ToolDone {
+                    name: call.name.clone(),
+                    ok: out.ok,
+                    resume: out.resume.clone(),
+                });
+                let mut response =
+                    contexte::borner(&out.response, session.n_ctx() / 4, &|t| session.compter(t));
+                let images_ok = !out.images.is_empty()
+                    && match charger_vision(vision) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            response = serde_json::json!({
+                                "erreur": format!("image reçue mais illisible : {e:#}")
+                            });
+                            false
+                        }
+                    };
+                let entrees: Vec<ImageInput<'_>> = if images_ok {
+                    out.images.iter().map(|b| ImageInput::Bytes(b)).collect()
+                } else {
+                    Vec::new()
+                };
+                let imgs = match vision.as_mut() {
+                    Some(v) if images_ok => Some((v, &entrees[..])),
+                    _ => None,
+                };
+                let r = session.tool_response(&call.name, &response, imgs, REPONSE_MAX, on_token);
+                let trace = |r: &serde_json::Value| {
+                    let args = serde_json::Value::Object(call.args.clone()).to_string();
+                    format!(
+                        "{} {} → {r}",
+                        call.name,
+                        args.chars().take(200).collect::<String>()
+                    )
+                };
+                match r {
+                    Ok((suite, s2)) => {
+                        ajouter(&mut answer, &suite);
+                        stats = s2;
+                        // Une trace courte suffit : le détail est encore dans le contexte.
+                        acquis.push(trace(&out.resume.clone().into()));
+                    }
+                    Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
+                        reprises += 1;
+                        acquis.push(trace(&response));
+                        images = if images_ok {
+                            out.images.clone()
+                        } else {
+                            Vec::new()
+                        };
+                        self.reconstruire(session, tools.as_deref(), emit);
+                        message = reprise(prompt, &acquis);
+                        continue 'demande;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+}
+
+/// Demande reprise dans un contexte neuf, avec ce que les outils ont déjà donné.
+fn reprise(prompt: &str, acquis: &[String]) -> String {
+    format!(
+        "{prompt}\n\n[Déjà fait pour cette demande, ne le refais pas : continue]\n- {}",
+        acquis.join("\n- ")
+    )
+}
+
+fn ajouter(answer: &mut String, suite: &str) {
+    if !answer.is_empty() && !suite.is_empty() {
+        answer.push('\n');
+    }
+    answer.push_str(suite);
+}
+
 fn run(
     cfg: &Config,
     use_reflex: bool,
     mut tools: Option<Box<dyn ToolBox>>,
     rx: &Receiver<Request>,
-    arret: &AtomicBool,
+    signaux: &Signaux,
     emit: &dyn Fn(Event),
 ) -> Result<()> {
-    let Some(mut memory) = unlock_loop(cfg, rx, emit) else {
+    let Some(mut memory) = unlock_loop(cfg, rx, signaux, emit) else {
         emit(Event::Closed {
             retained: Vec::new(),
         });
         return Ok(());
     };
-    let mut system = format!(
-        "{}\n\nNous sommes le {}.",
-        memory
-            .meta("charte")?
-            .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned()),
-        chrono::Local::now().format("%d/%m/%Y")
-    );
-    // Le second niveau répond sans outils : la charte seule.
-    let system_simple = system.clone();
-    if let Some(t) = tools.as_ref() {
-        system.push_str("\n\n");
-        system.push_str(&t.consignes());
-    }
+    sauvegarder(cfg, &memory, emit);
+    // La date va avec chaque message : elle reste juste si la fenêtre reste ouverte des jours.
+    let charte = memory
+        .meta("charte")?
+        .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
 
     emit(Event::Progress {
         message: "Démarrage du moteur…".into(),
@@ -284,37 +714,58 @@ fn run(
         prepare_index(cfg, &mut memory, e)?;
     }
 
-    let spec = if use_reflex { &cfg.reflex } else { &cfg.core };
-    let path = cfg.model_path(&spec.file);
+    let mut spec = if use_reflex { &cfg.reflex } else { &cfg.core };
+    let mut path = cfg.model_path(&spec.file);
     emit(Event::Progress {
         message: format!(
             "Chargement de {} (jusqu'à une minute)…",
             spec.file.display()
         ),
     });
-    let opts = SessionOptions {
-        n_ctx: spec.n_ctx,
-        ..SessionOptions::default()
+    let mut n_ctx: Option<u32> = None;
+    let mut disc = Discussion {
+        charte,
+        reflexion: 0,
+        fil: Fil::default(),
+        groupes: BTreeSet::new(),
     };
-    let conversation = memory.new_conversation()?;
+    let mut conversation = memory.new_conversation()?;
     let mut etat: Option<embryon_llm::EtatSession> = None;
     let mut premier = true;
     let mut derniere_activite = Instant::now();
     // Dernier échange (question, réponse), en attente de ce que Jérémie dira ensuite.
     let mut dernier_echange: Option<(String, String)> = None;
+    // Échanges auxquels le second niveau a répondu, à montrer au cœur ensuite.
+    let mut deleguees: Vec<(String, String)> = Vec::new();
     let aiguilleur = Aiguilleur::default();
-    let nom_modele = path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
     loop {
-        let mut model = engine.load(
-            &path,
-            &LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-            },
-        )?;
+        let mut model = match charger_modele(&engine, &path, spec) {
+            Ok(m) => m,
+            // Le cœur ne se charge pas : mieux vaut répondre avec le petit modèle que se taire.
+            Err(e) if spec.file != cfg.reflex.file => {
+                let secours = cfg.model_path(&cfg.reflex.file);
+                let m = charger_modele(&engine, &secours, &cfg.reflex).map_err(|_| e)?;
+                emit(Event::Info {
+                    message: format!(
+                        "Je n'arrive pas à charger mon cœur ({}). Je te réponds avec mon petit \
+                         modèle en attendant ; relance-moi pour réessayer.",
+                        spec.file.display()
+                    ),
+                });
+                spec = &cfg.reflex;
+                path = secours;
+                etat = None;
+                n_ctx = None;
+                m
+            }
+            Err(e) => return Err(e),
+        };
+        let nom_modele = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut ctx_max = n_ctx.unwrap_or_else(|| model.taille_contexte(spec.n_ctx));
+        disc.reflexion = spec.reflexion as usize;
 
         if premier {
             emit(Event::Ready {
@@ -351,12 +802,10 @@ fn run(
             Vec::new()
         };
         let mut second: Option<(embryon_llm::Model<'_>, Vec<(String, LlamaLoraAdapter)>)> = None;
-        // Échanges auxquels le second niveau a répondu, à montrer au cœur ensuite.
-        let mut deleguees: Vec<(String, String)> = Vec::new();
         let mut experts: Vec<(String, LlamaLoraAdapter)> = Vec::new();
         for e in registre.actifs(&nom_modele) {
             if let Some(v) = e.courante() {
-                match model.load_lora(&v.adaptateur) {
+                match crate::scelles::charger_lora(&mut model, Some(&memory), &v.adaptateur) {
                     Ok(a) => experts.push((e.id.clone(), a)),
                     Err(err) => tracing::warn!("expert {} ignoré : {err:#}", e.id),
                 }
@@ -364,16 +813,24 @@ fn run(
         }
         let mut travaux: Vec<crate::outils::TravailGpu> = Vec::new();
         let mut evoluer = false;
+        let mut retained = Vec::new();
         {
             let mut expert_actif: Option<usize> = None;
-            let mut session = model.chat(&opts, &system, 1.0)?;
-            if let Some(t) = tools.as_ref() {
-                let mut specs = t.specs();
-                specs.extend(crate::outils_agent::specs());
-                session.set_tools(&specs)?;
+            let mut session = ouvrir_session(&model, &mut ctx_max)?;
+            n_ctx = Some(ctx_max);
+            if disc.fil.vide() {
+                disc.groupes = contexte::groupes_de_depart(ctx_max as usize);
             }
+            session.set_stop(Some(Arc::clone(&signaux.stop)));
+            disc.declarer(&mut session, tools.as_deref());
             if let Some(e) = etat.take() {
-                session.restaurer(&e)?;
+                if let Err(err) = session.restaurer(&e) {
+                    tracing::warn!("conversation à relire : {err:#}");
+                    session.reset();
+                }
+            }
+            if disc.fil.vide() {
+                prechauffer(&mut session);
             }
             let mut vision: Option<Vision> = None;
             let load_vision = |vision: &mut Option<Vision>| -> Result<()> {
@@ -393,23 +850,53 @@ fn run(
                 let req = match rx.recv_timeout(Duration::from_secs(60)) {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
-                        // Tâches de fond confiées par Jérémie, quand il ne parle pas.
-                        if derniere_activite.elapsed() >= Duration::from_secs(5 * 60) {
-                            if let Some(t) = tools.as_mut() {
+                        // Temps mort : une seule chose à la fois, et tout s'arrête dès
+                        // qu'une demande arrive.
+                        if !signaux.debut_fond() {
+                            continue;
+                        }
+                        let calme = derniere_activite.elapsed();
+                        // Un échec a déjà été annoncé à l'ouverture : pas de rappel chaque minute.
+                        sauvegarder(cfg, &memory, &|_| {});
+                        // Contexte bientôt plein : résumer maintenant, pas quand il attendra.
+                        if session.ctx_used() > session.n_ctx() * 7 / 10 {
+                            disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            deleguees.clear();
+                            prechauffer(&mut session);
+                        }
+                        if calme >= Duration::from_secs(5 * 60) {
+                            // Le travail de fond se fait avec le modèle seul, sans expert.
+                            if let Some(i) = expert_actif.take() {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            // Relire ce qui a été dit, tant que c'est frais.
+                            if let Some(c) = memory.conversations_to_review()?.into_iter().next() {
+                                if let Err(e) = souvenirs::extract(
+                                    &mut session,
+                                    &memory,
+                                    embedder.as_mut(),
+                                    c,
+                                    Some(Arc::clone(&signaux.arret)),
+                                ) {
+                                    tracing::warn!("relecture de la conversation {c} : {e:#}");
+                                }
+                            } else if let Some(t) = tools.as_mut() {
+                                // Tâches de fond confiées par Jérémie, quand il ne parle pas.
                                 if let Err(e) = tache_de_fond(
-                                    cfg,
-                                    &model,
+                                    &mut session,
                                     &mut memory,
                                     embedder.as_mut(),
                                     t.as_mut(),
-                                    arret,
+                                    &signaux.arret,
                                     emit,
                                 ) {
                                     tracing::warn!("tâche de fond : {e:#}");
                                 }
                             }
                         }
-                        if moment_d_evoluer(cfg, &memory, derniere_activite) {
+                        if !signaux.en_attente()
+                            && moment_d_evoluer(cfg, &memory, derniere_activite)
+                        {
                             evoluer = true;
                             etat = Some(session.sauver());
                             break;
@@ -418,6 +905,7 @@ fn run(
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
+                let annulee = signaux.recue(&req);
                 if matches!(req, Request::Send { .. }) {
                     derniere_activite = Instant::now();
                 }
@@ -426,9 +914,36 @@ fn run(
                     etat = Some(session.sauver());
                     break;
                 }
+                let id_message = match &req {
+                    Request::Send { id, .. } => Some(*id),
+                    _ => None,
+                };
                 let outcome: Result<()> = (|| {
                     match req {
-                        Request::Send { text, image } => {
+                        Request::Send {
+                            text,
+                            image,
+                            id,
+                            contexte: notes,
+                        } => {
+                            emit(Event::Debut { id });
+                            if annulee {
+                                // Stop demandé avant même que ce message soit lu.
+                                emit(Event::Answer {
+                                    text: String::new(),
+                                    prompt_tps: 0.0,
+                                    gen_tps: 0.0,
+                                    ctx_used: session.ctx_used(),
+                                    ctx_max,
+                                    memories_used: 0,
+                                    extracts_used: 0,
+                                    question: text,
+                                    expert: None,
+                                    id,
+                                    interrompue: true,
+                                });
+                                return Ok(());
+                            }
                             // Expérience compactée au fil de la journée : l'échange
                             // précédent + ce message, avec le signal lu dans ses mots.
                             if let Some((q, r)) = dernier_echange.take() {
@@ -480,7 +995,16 @@ fn run(
                                 3,
                                 cfg.memory.max_distance,
                             )?;
-                            let mut prompt = souvenirs::with_context(&text, &found, &extracts);
+                            let mut prompt = format!(
+                                "[{}]\n{}",
+                                chrono::Local::now().format("%d/%m/%Y, %H:%M"),
+                                souvenirs::with_context(&text, &found, &extracts)
+                            );
+                            // Indices d'humeur, avatar, vision : pour cette réponse seulement.
+                            if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
+                                prompt.push_str("\n\n");
+                                prompt.push_str(n.trim());
+                            }
                             // Initiative : compter les langages demandés ; proposer d'en
                             // apprendre un quand la séance de la nuit l'a décidé.
                             if let Some(note) = initiative(cfg, &memory, &text) {
@@ -490,24 +1014,13 @@ fn run(
                                 prompt.push_str(&note);
                             }
                             if let Some(note) = crate::evolution::note_charte(&memory) {
+                                // Accepter la proposition demande l'outil de la charte.
+                                if disc.groupes.insert("charte") {
+                                    session.reset();
+                                }
                                 prompt.push_str(&note);
                             }
-                            let on_token = |piece: &str| {
-                                emit(Event::Token {
-                                    text: piece.to_owned(),
-                                })
-                            };
-                            if delegue.is_none() && !deleguees.is_empty() {
-                                let mut avant = String::from(
-                                    "[Échanges précédents auxquels ton second niveau (E4B + un \
-                                     expert) a répondu à ta place : considère que c'est toi]\n",
-                                );
-                                for (q, r) in deleguees.drain(..) {
-                                    avant.push_str(&format!("Jérémie : {q}\nEmbryon : {r}\n"));
-                                }
-                                prompt = format!("{avant}\n{prompt}");
-                            }
-                            let (mut answer, mut stats) = if let Some(id) = &delegue {
+                            let (answer, stats) = if let Some(id) = &delegue {
                                 if second.is_none() {
                                     emit(Event::Progress {
                                         message: "Chargement de mon second niveau (E4B)…".into(),
@@ -522,173 +1035,132 @@ fn run(
                                     let mut a2 = Vec::new();
                                     for e in &delegables {
                                         if let Some(v) = e.courante() {
-                                            a2.push((e.id.clone(), m2.load_lora(&v.adaptateur)?));
+                                            a2.push((
+                                                e.id.clone(),
+                                                crate::scelles::charger_lora(
+                                                    &mut m2,
+                                                    Some(&memory),
+                                                    &v.adaptateur,
+                                                )?,
+                                            ));
                                         }
                                     }
                                     second = Some((m2, a2));
                                 }
                                 let (m2, a2) = second.as_mut().expect("chargé ci-dessus");
-                                let mut s2 = m2.chat(
-                                    &SessionOptions {
-                                        n_ctx: 8192,
-                                        ..SessionOptions::default()
-                                    },
-                                    &system_simple,
-                                    1.0,
-                                )?;
+                                // Le second niveau répond sans outils : la charte seule.
+                                let mut s2 =
+                                    m2.chat(&SessionOptions::default(), &disc.charte, 1.0)?;
                                 if let Some((_, a)) = a2.iter_mut().find(|(i, _)| i == id) {
                                     s2.set_lora(a, 1.0)?;
                                 }
-                                let mut tours: Vec<embryon_llm::Turn> = memory
-                                    .messages(conversation)?
-                                    .into_iter()
-                                    .rev()
-                                    .take(12)
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .rev()
-                                    .filter(|m| m.role == "user" || m.role == "assistant")
-                                    .map(|m| embryon_llm::Turn {
-                                        role: if m.role == "user" {
-                                            embryon_llm::Role::User
-                                        } else {
-                                            embryon_llm::Role::Assistant
-                                        },
-                                        content: m.content,
-                                    })
-                                    .collect();
-                                // Gemma attend une alternance qui commence par l'utilisateur.
-                                while tours
-                                    .first()
-                                    .is_some_and(|t| t.role != embryon_llm::Role::User)
-                                {
-                                    tours.remove(0);
-                                }
-                                tours.push(embryon_llm::Turn {
-                                    role: embryon_llm::Role::User,
-                                    content: prompt.clone(),
-                                });
-                                let debut = Instant::now();
-                                let a = s2.ask_conversation(&tours, 1024)?;
-                                emit(Event::Token { text: a.clone() });
-                                deleguees.push((text.clone(), a.clone()));
-                                let stats = embryon_llm::GenStats {
-                                    gen_tps: a.split_whitespace().count() as f64
-                                        / debut.elapsed().as_secs_f64().max(0.001),
-                                    ..Default::default()
-                                };
-                                (a, stats)
-                            } else {
-                                match &image {
-                                    Some(bytes) => {
-                                        load_vision(&mut vision)?;
-                                        session.ask_with_images(
-                                            vision.as_mut().expect("chargé juste avant"),
-                                            &[ImageInput::Bytes(bytes)],
-                                            &prompt,
-                                            1024,
-                                            on_token,
-                                        )?
-                                    }
-                                    None => session.ask(&prompt, 1024, on_token)?,
-                                }
-                            };
-                            // Appels d'outils : exécuter, rendre le résultat, laisser le modèle continuer.
-                            let mut etapes = 0;
-                            while let Some(call) = session.take_tool_call() {
-                                etapes += 1;
-                                emit(Event::ToolCall {
-                                    name: call.name.clone(),
-                                    args: serde_json::Value::Object(call.args.clone()),
-                                });
-                                let out = match tools.as_mut() {
-                                    _ if etapes > MAX_ETAPES => ToolOutput::erreur(
-                                        "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
-                                    ),
-                                    Some(t) => crate::outils_agent::call(
-                                        &call,
-                                        &memory,
-                                        Some(t.as_ref()),
-                                    )
-                                    .unwrap_or_else(|| t.call(&call)),
-                                    None => ToolOutput::erreur("aucun outil disponible"),
-                                };
-                                let _ = memory.journal_add(
-                                    "outil",
-                                    &format!(
-                                        "{} {} → {}",
-                                        call.name,
-                                        serde_json::Value::Object(call.args.clone()),
-                                        out.resume
-                                    ),
-                                );
-                                emit(Event::ToolDone {
-                                    name: call.name.clone(),
-                                    ok: out.ok,
-                                    resume: out.resume.clone(),
-                                });
-                                let mut response = out.response.clone();
-                                let images_ok = !out.images.is_empty()
-                                    && match load_vision(&mut vision) {
-                                        Ok(()) => true,
-                                        Err(e) => {
-                                            response = serde_json::json!({
-                                                "erreur": format!("image reçue mais illisible : {e:#}")
-                                            });
-                                            false
-                                        }
-                                    };
-                                let inputs: Vec<ImageInput<'_>> = if images_ok {
-                                    out.images.iter().map(|b| ImageInput::Bytes(b)).collect()
-                                } else {
-                                    Vec::new()
-                                };
-                                let imgs = if images_ok {
-                                    Some((
-                                        vision.as_mut().expect("chargé juste avant"),
-                                        &inputs[..],
-                                    ))
-                                } else {
-                                    None
-                                };
-                                let on_token = |piece: &str| {
+                                s2.set_stop(Some(Arc::clone(&signaux.stop)));
+                                let amorce = disc.fil.amorce(2000, &|t| s2.compter(t));
+                                s2.preparer(&disc.charte, &[], amorce, 0);
+                                let r = s2.ask(&prompt, 4096, |piece| {
                                     emit(Event::Token {
                                         text: piece.to_owned(),
                                     })
-                                };
-                                let (suite, s2) = session
-                                    .tool_response(&call.name, &response, imgs, 1024, on_token)?;
-                                if !answer.is_empty() && !suite.is_empty() {
-                                    answer.push('\n');
+                                })?;
+                                deleguees.push((text.clone(), r.0.clone()));
+                                r
+                            } else {
+                                // Outils dont cette demande a sans doute besoin.
+                                let mut neuf = false;
+                                if tools.is_some() {
+                                    for g in contexte::groupes_pour(&text) {
+                                        neuf |= disc.groupes.insert(g);
+                                    }
                                 }
-                                answer.push_str(&suite);
-                                stats = s2;
-                            }
+                                // Garder de quoi répondre, sinon résumer d'abord.
+                                let place = session.n_ctx() / 4;
+                                let plein = session.ctx_used() + session.compter(&prompt) + place
+                                    > session.n_ctx();
+                                if neuf || plein || session.ctx_used() == 0 {
+                                    disc.reconstruire(&mut session, tools.as_deref(), emit);
+                                    deleguees.clear(); // déjà dans le fil rejoué
+                                }
+                                if !deleguees.is_empty() {
+                                    let mut avant = String::from(
+                                        "[Échanges précédents auxquels ton second niveau (E4B + un \
+                                         expert) a répondu à ta place : considère que c'est toi]\n",
+                                    );
+                                    for (q, r) in deleguees.drain(..) {
+                                        avant.push_str(&format!("Jérémie : {q}\nEmbryon : {r}\n"));
+                                    }
+                                    prompt = format!("{avant}\n{prompt}");
+                                }
+                                let reflechir =
+                                    disc.reflexion > 0 && contexte::merite_reflexion(&text);
+                                session.set_direct(!reflechir);
+                                if reflechir {
+                                    emit(Event::Reflexion);
+                                }
+                                disc.repondre(
+                                    &mut session,
+                                    &mut vision,
+                                    &load_vision,
+                                    &mut tools,
+                                    &memory,
+                                    &prompt,
+                                    image.as_deref(),
+                                    emit,
+                                )?
+                            };
                             let said = if image.is_some() {
                                 format!("[image] {text}")
                             } else {
                                 text.clone()
                             };
                             memory.add_message(conversation, "user", &said)?;
-                            memory.add_message(conversation, "assistant", &answer)?;
-                            dernier_echange = Some((text.clone(), answer.clone()));
+                            let garde = if stats.interrompue {
+                                format!("{answer}\n[réponse arrêtée par Jérémie]")
+                            } else {
+                                answer.clone()
+                            };
+                            memory.add_message(conversation, "assistant", &garde)?;
+                            disc.fil.tours.push((said, garde));
+                            // Une réponse arrêtée en route n'apprend rien.
+                            if !stats.interrompue {
+                                dernier_echange = Some((text.clone(), answer.clone()));
+                            }
                             emit(Event::Answer {
                                 text: answer,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,
-                                ctx_max: opts.n_ctx,
+                                ctx_max,
                                 memories_used: found.len(),
                                 extracts_used: extracts.len(),
                                 question: text.clone(),
                                 expert,
+                                id,
+                                interrompue: stats.interrompue,
                             });
+                            if stats.tronquee {
+                                emit(Event::Info {
+                                    message: "Ma réponse a été coupée, elle était trop longue : \
+                                              dis « continue » et je reprends."
+                                        .into(),
+                                });
+                            }
                         }
+                        // Traité à part, dès l'envoi (voir `AgentHandle::send`).
+                        Request::Stop => {}
                         Request::Reset => {
-                            session.reset();
+                            // Nouvelle discussion : l'ancienne sera relue à un moment calme.
+                            disc.fil = Fil::default();
+                            disc.groupes = contexte::groupes_de_depart(session.n_ctx());
+                            disc.declarer(&mut session, tools.as_deref());
+                            deleguees.clear();
+                            dernier_echange = None;
+                            if !memory.messages(conversation)?.is_empty() {
+                                conversation = memory.new_conversation()?;
+                            }
                             emit(Event::Info {
-                                message: "Conversation effacée de ma mémoire de travail ; les souvenirs restent.".into(),
+                                message: "Nouvelle discussion ; mes souvenirs restent.".into(),
                             });
+                            prechauffer(&mut session);
                         }
                         Request::ListMemories { query } => {
                             let items = match query.as_deref().map(str::trim) {
@@ -749,20 +1221,42 @@ fn run(
                         }
                         Request::Evoluer => {}
                         Request::CoupDOeil { image, consigne } => {
-                            // Session à part, petite : la conversation n'est pas touchée.
+                            // Un regard de l'avatar ne fait jamais attendre Jérémie.
+                            if !signaux.debut_fond() {
+                                emit(Event::CoupDOeil {
+                                    reponse: String::new(),
+                                });
+                                return Ok(());
+                            }
                             load_vision(&mut vision)?;
-                            let o = SessionOptions {
-                                n_ctx: 4096,
-                                ..SessionOptions::default()
+                            let expert = expert_actif.take();
+                            if let Some(i) = expert {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            let r = session.a_part(
+                                &disc.charte,
+                                &[],
+                                0.7,
+                                Some(Arc::clone(&signaux.arret)),
+                                |s| {
+                                    s.ask_with_images(
+                                        vision.as_mut().expect("chargé juste avant"),
+                                        &[ImageInput::Bytes(&image)],
+                                        &consigne,
+                                        300,
+                                        |_| {},
+                                    )
+                                },
+                            );
+                            // Toujours répondre : l'avatar attend la fin de son regard.
+                            let reponse = match r {
+                                Ok((r, stats)) if !stats.interrompue => r,
+                                Ok(_) => String::new(),
+                                Err(e) => {
+                                    tracing::warn!("coup d'œil : {e:#}");
+                                    String::new()
+                                }
                             };
-                            let mut regard = model.chat(&o, &system, 0.7)?;
-                            let (reponse, _) = regard.ask_with_images(
-                                vision.as_mut().expect("chargé juste avant"),
-                                &[ImageInput::Bytes(&image)],
-                                &consigne,
-                                300,
-                                |_| {},
-                            )?;
                             emit(Event::CoupDOeil { reponse });
                         }
                         Request::Meta { key } => {
@@ -787,10 +1281,40 @@ fn run(
                 })();
                 if let Err(e) = outcome {
                     if e.to_string() == "__quit__" {
+                        // Relire ce qui ne l'a pas encore été, pour en garder les souvenirs.
+                        if let Some(i) = expert_actif.take() {
+                            let _ = session.clear_lora(&mut experts[i].1);
+                        }
+                        if memory.reviewed_until(conversation)? == 0
+                            && memory.messages(conversation)?.is_empty()
+                        {
+                            break;
+                        }
+                        emit(Event::Progress {
+                            message: "Je relis notre conversation pour m'en souvenir…".into(),
+                        });
+                        match souvenirs::extract(
+                            &mut session,
+                            &memory,
+                            embedder.as_mut(),
+                            conversation,
+                            None,
+                        ) {
+                            Ok(r) => retained = r,
+                            // Elle reste à relire : ce sera fait au prochain moment calme.
+                            Err(e) => tracing::warn!("relecture à la fermeture : {e:#}"),
+                        }
                         break;
                     }
-                    emit(Event::Error {
-                        message: format!("{e:#}"),
+                    let message = format!("{e:#}");
+                    tracing::warn!("demande en échec : {message}");
+                    emit(match id_message {
+                        Some(id) => {
+                            // Contexte peut-être à moitié écrit : refait au prochain message.
+                            session.reset();
+                            Event::Echec { id, message }
+                        }
+                        None => Event::Error { message },
                     });
                 }
                 // Création d'image ou de vidéo demandée : libérer la carte graphique.
@@ -802,21 +1326,18 @@ fn run(
                     }
                 }
             }
-        }
-
-        if evoluer {
-            arret.store(false, Ordering::SeqCst);
             // Veille (Embryon est curieuse) : modèle encore chargé, navigateur en lecture seule.
-            if cfg.evolution.veille {
+            if evoluer && cfg.evolution.veille && signaux.debut_fond() {
                 if let Some(t) = tools.as_mut() {
-                    let progres = |m: &str| tracing::info!("{m}");
+                    // Sujets de la journée : jamais dans le journal technique, en clair.
+                    let progres = |m: &str| tracing::trace!("{m}");
                     match crate::veille::veiller(
                         cfg,
-                        &model,
+                        &mut session,
                         &mut memory,
                         embedder.as_mut(),
                         t.as_mut(),
-                        arret,
+                        &signaux.arret,
                         &progres,
                     ) {
                         Ok(v) if !v.is_empty() => emit(Event::Info {
@@ -830,6 +1351,14 @@ fn run(
                     }
                 }
             }
+        }
+
+        if evoluer {
+            // Jérémie a écrit pendant la veille : lui répondre d'abord, s'entraîner plus tard.
+            if !signaux.debut_fond() {
+                derniere_activite = Instant::now();
+                continue;
+            }
             drop(second.take());
             drop(model);
             emit(Event::Info {
@@ -837,13 +1366,12 @@ fn run(
                           Écris-moi quand tu veux : je m'arrête dès que tu reviens."
                     .into(),
             });
-            arret.store(false, Ordering::SeqCst);
             let progres = |m: &str| tracing::info!("évolution : {m}");
             let r = crate::evolution::seance_nuit(&crate::evolution::Seance {
                 cfg,
                 engine: &engine,
                 memoire: Some(&memory),
-                arret,
+                arret: &signaux.arret,
                 progres: &progres,
                 sans_entrainement: false,
                 exercices: None,
@@ -862,14 +1390,6 @@ fn run(
             continue;
         }
         if travaux.is_empty() {
-            // Relire la conversation pour en garder les souvenirs.
-            let mut retained = Vec::new();
-            if !memory.messages(conversation)?.is_empty() {
-                emit(Event::Progress {
-                    message: "Je relis notre conversation pour m'en souvenir…".into(),
-                });
-                retained = souvenirs::extract(&model, &memory, embedder.as_mut(), conversation)?;
-            }
             emit(Event::Closed { retained });
             return Ok(());
         }
@@ -891,12 +1411,11 @@ fn run(
 /// Fait la prochaine tâche de fond due (une à la fois), et ne prévient Jérémie que s'il
 /// y a du nouveau.
 fn tache_de_fond(
-    _cfg: &Config,
-    model: &embryon_llm::Model<'_>,
+    session: &mut ChatSession<'_>,
     memory: &mut Memory,
     embedder: Option<&mut embryon_llm::Embedder<'_>>,
     tools: &mut dyn ToolBox,
-    arret: &AtomicBool,
+    arret: &Arc<AtomicBool>,
     emit: &dyn Fn(Event),
 ) -> Result<()> {
     use embryon_evolution::taches;
@@ -909,14 +1428,15 @@ fn tache_de_fond(
     if permis.is_empty() {
         return Ok(());
     }
-    arret.store(false, Ordering::SeqCst);
-    let opts = SessionOptions {
-        n_ctx: 8192,
-        ..SessionOptions::default()
-    };
     let mut embedder = embedder;
-    let trouve =
-        crate::veille::chercher(model, &opts, tools, &permis, &taches::consigne(&t), arret)?;
+    let consigne = taches::consigne(&t);
+    let trouve = session.a_part(
+        embryon_evolution::veille::SYSTEME_RECHERCHE,
+        &permis,
+        0.3,
+        Some(Arc::clone(arret)),
+        |s| crate::veille::chercher(s, tools, &consigne, arret),
+    )?;
     crate::veille::ranger_sources(memory, embedder.as_deref_mut(), &trouve.sources);
     let r = trouve.reponse;
     if arret.load(Ordering::SeqCst) {
@@ -1019,7 +1539,44 @@ fn dans_la_nuit(heure: u32, debut: u32, fin: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::dans_la_nuit;
+    use super::*;
+
+    fn message() -> Request {
+        Request::Send {
+            text: "a".into(),
+            image: None,
+            id: 1,
+            contexte: None,
+        }
+    }
+
+    #[test]
+    fn un_message_en_attente_passe_avant_le_travail_de_fond() {
+        let s = Signaux::default();
+        assert!(s.debut_fond());
+        s.envoi(&message());
+        assert!(s.arret.load(Ordering::SeqCst));
+        assert!(!s.debut_fond(), "le signal ne doit pas être effacé");
+        assert!(s.arret.load(Ordering::SeqCst));
+        assert!(!s.recue(&message()));
+        assert!(s.debut_fond());
+        // Le journal et l'avatar n'interrompent rien.
+        s.envoi(&Request::Meta { key: "x".into() });
+        assert!(s.debut_fond());
+    }
+
+    #[test]
+    fn stop_vaut_pour_ce_qui_est_deja_envoye() {
+        let s = Signaux::default();
+        s.envoi(&message());
+        s.envoi(&message());
+        s.envoi(&Request::Stop);
+        s.envoi(&message());
+        assert!(s.recue(&message()));
+        assert!(s.recue(&message()));
+        assert!(!s.recue(&message()));
+        assert!(!s.stop.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn plages_horaires() {

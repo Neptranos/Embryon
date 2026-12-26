@@ -86,7 +86,9 @@ pub struct StoredMessage {
 
 /// La mémoire d'Embryon, ouverte.
 pub struct Memory {
-    conn: Connection,
+    pub(crate) conn: Connection,
+    /// Clé SQLCipher, pour les copies de sauvegarde et les sous-clés des fichiers scellés.
+    pub(crate) cle: zeroize::Zeroizing<String>,
     dim: Option<usize>,
 }
 
@@ -148,7 +150,11 @@ impl Memory {
         .context("mémoire illisible : clé incorrecte ou fichier abîmé")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let mut mem = Self { conn, dim: None };
+        let mut mem = Self {
+            conn,
+            cle: zeroize::Zeroizing::new(key.to_owned()),
+            dim: None,
+        };
         mem.migrate()?;
         mem.dim = mem.meta("embedding_dim")?.and_then(|d| d.parse().ok());
         Ok(mem)
@@ -518,16 +524,32 @@ impl Memory {
         let mut stmt = self.conn.prepare(
             "SELECT c.id FROM conversations c
              WHERE EXISTS (SELECT 1 FROM messages m WHERE m.conversation = c.id)
-               AND NOT EXISTS (SELECT 1 FROM meta WHERE cle = 'relue:' || c.id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM meta WHERE cle = 'relue:' || c.id
+                   AND (valeur NOT LIKE 'm:%' OR CAST(substr(valeur, 3) AS INTEGER) >=
+                        (SELECT MAX(m.id) FROM messages m WHERE m.conversation = c.id)))
              ORDER BY c.id",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Marque une conversation comme relue.
-    pub fn mark_reviewed(&self, conversation: i64) -> Result<()> {
-        self.set_meta(&format!("relue:{conversation}"), &now())
+    /// Marque une conversation comme relue jusqu'à ce message : ce qui s'y ajoute ensuite
+    /// sera relu à son tour.
+    pub fn mark_reviewed(&self, conversation: i64, message: i64) -> Result<()> {
+        self.set_meta(&format!("relue:{conversation}"), &format!("m:{message}"))
+    }
+
+    /// Dernier message relu d'une conversation (0 : aucun).
+    pub fn reviewed_until(&self, conversation: i64) -> Result<i64> {
+        Ok(match self.meta(&format!("relue:{conversation}"))? {
+            None => 0,
+            // Ancien format (une date) : toute la conversation avait été relue.
+            Some(v) => v
+                .strip_prefix("m:")
+                .map(|n| n.parse().unwrap_or(0))
+                .unwrap_or(i64::MAX),
+        })
     }
 
     // ----------------------------------------------------------------- souvenirs
@@ -971,7 +993,16 @@ mod tests {
         m.add_message(c, "assistant", "Salut !").unwrap();
         assert_eq!(m.messages(c).unwrap().len(), 2);
         assert_eq!(m.conversations_to_review().unwrap(), vec![c]);
-        m.mark_reviewed(c).unwrap();
+        let dernier = m.messages_depuis(0).unwrap().last().unwrap().0;
+        m.mark_reviewed(c, dernier).unwrap();
+        assert!(m.conversations_to_review().unwrap().is_empty());
+        assert_eq!(m.reviewed_until(c).unwrap(), dernier);
+        // La conversation continue : la suite est à relire.
+        m.add_message(c, "user", "Autre chose").unwrap();
+        assert_eq!(m.conversations_to_review().unwrap(), vec![c]);
+        // Ancien format : tout était relu.
+        m.set_meta(&format!("relue:{c}"), "2026-12-16 22:00:00")
+            .unwrap();
         assert!(m.conversations_to_review().unwrap().is_empty());
     }
 

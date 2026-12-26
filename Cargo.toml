@@ -22,6 +22,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Même version que celle dont dépend llama-cpp-2 (signal d'arrêt de ggml).
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["mtmd"] }
 embryon-core = { path = "crates/embryon-core" }
 embryon-medias = { path = "crates/embryon-medias" }
@@ -39,7 +41,7 @@ embryon-sandbox = { path = "crates/embryon-sandbox" }
 embryon-images = { path = "crates/embryon-images" }
 embryon-evolution = { path = "crates/embryon-evolution" }
 # SQLite chiffré (SQLCipher) compilé avec OpenSSL embarqué (sous Windows : Strawberry Perl, installé par INSTALLER.cmd).
-rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 sqlite-vec = "0.1.9"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
@@ -47,6 +49,9 @@ getrandom = "0.3"
 zeroize = { version = "1", features = ["derive"] }
 base64 = "0.22"
 hex = "0.4"
+# Sous-clés du coffre (HKDF-SHA256, RustCrypto) : une par usage, jamais la clé maîtresse elle-même.
+hkdf = "0.12"
+sha2 = "0.10"
 rpassword = "7"
 pdf-extract = "0.9"
 
