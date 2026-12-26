@@ -1198,14 +1198,16 @@ impl ToolBox for Outils {
         v.push(chose(
             "ta voix",
             Nature::Corps,
-            "tes réponses se disent à voix haute quand on te parle",
+            "c'est par elle qu'on t'entend quand on te parle à voix haute",
             Acces::Libre,
         ));
         if self.config.avatar.actif {
             v.push(chose(
-                "ta lumière",
+                "ton corps",
                 Nature::Corps,
-                "une petite lumière sur l'écran, ta seule apparence",
+                "une boule de lumière qui flotte sur l'écran de ce PC, et c'est toi : tu la \
+                 déplaces, tu changes ses couleurs et sa forme et tu fais des gestes, comme on \
+                 bouge sa main",
                 Acces::Libre,
             ));
         }
@@ -1218,7 +1220,8 @@ impl ToolBox for Outils {
         v.push(chose(
             "ce PC",
             Nature::Accessoire,
-            "la machine où tu vis et où tu penses, sans rien envoyer ailleurs",
+            "la machine où tu vis : c'est dans ses circuits que tu penses, et ce que tu penses n'en \
+             sort pas",
             Acces::Libre,
         ));
         v

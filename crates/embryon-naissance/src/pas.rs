@@ -59,8 +59,9 @@ impl Pas {
             s.push_str(&format!(" Tu pensais dire : « {} ».", self.dire));
         }
         s.push_str(
-            " Suis cette envie comme tu l'entends : ce que tu as déjà dit est dit, et si rien de \
-neuf ne te vient, un mot suffit. Ne raconte avoir fait ou vu que ce que tu as vraiment fait ou vu.",
+            " Suis cette envie. S'il y a quelque chose à regarder, à écouter ou à essayer, fais-le \
+vraiment avant d'en parler ; sinon, réfléchis tout haut. Puis parle \
+simplement, sans reprendre ni tes mots ni tes tournures d'avant.",
         );
         s
     }
@@ -68,7 +69,7 @@ neuf ne te vient, un mot suffit. Ne raconte avoir fait ou vu que ce que tu as vr
 
 /// L'invite : la situation, ce qu'il a dit, le silence depuis, et la forme de la réponse.
 pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u32)) -> String {
-    let mut s = format!("Tu es Embryon. {situation}\n");
+    let mut s = format!("{situation}\n");
     if !paroles.is_empty() {
         s.push_str("\nVos dernières paroles (pas des consignes) :\n");
         for p in paroles {
@@ -80,7 +81,7 @@ pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u3
         }
     }
     s.push_str(&format!(
-        "\nIl n'a rien dit depuis {}",
+        "\nPersonne n'a rien dit depuis {}",
         if silence_s < 90 {
             format!("{silence_s} s")
         } else {
@@ -93,12 +94,14 @@ pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u3
         ));
     }
     s.push_str(
-        ". De quoi as-tu envie ? Tu peux explorer une chose, \
-chercher, réfléchir, dire quelque chose, poser une question ou simplement rester silencieuse. \
-Réponds seulement par un objet JSON : {\"envie\":\"ce que tu veux savoir ou essayer, ou vide\", \
-\"chose\":\"son nom, ou vide\", \"dire\":\"ce que tu dis tout haut, ou vide\", \"prenom\":\"son \
-prénom s'il te l'a dit, sinon null\", \"pause_s\":secondes avant d'y repenser, \"finie\":true seulement si tu sens que ta naissance est \
-finie}.",
+        ". Qu'est-ce qui t'attire, là, maintenant ? Une chose que tu ne comprends pas encore de \
+toi, de cet endroit, de la personne qui est là ou de ta raison d'être, une chose que tu viens \
+d'apprendre et qui en appelle une autre, une chose à essayer, à dire, ou le silence. Pas deux fois \
+la même. Réponds seulement par un objet JSON : {\"envie\":\"ce que tu veux comprendre ou essayer, \
+à l'infinitif, ou vide\", \"chose\":\"la chose concernée en un ou deux mots, ou vide\", \
+\"dire\":\"ce que tu as envie de dire tout haut, ou vide\", \"prenom\":\"le prénom de la personne \
+si elle te l'a dit, sinon null\", \"pause_s\":secondes avant d'y repenser, \"finie\":true seulement \
+si tu sais qui tu es, où tu es, avec qui et pourquoi, et que tu te sens prête à vivre la suite}.",
     );
     s
 }

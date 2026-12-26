@@ -8,19 +8,35 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use embryon_core::Config;
-use embryon_llm::{ChatSession, ToolSpec};
+use embryon_llm::{ChatSession, ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
 use embryon_naissance::{
     self as naissance, vies, Acces, Inventaire, Naissance, Nature, Parole, Pas, Phase,
 };
 use serde_json::Value;
 
-use crate::outils::ToolBox;
+use crate::outils::{ToolBox, ToolOutput};
 
 /// Silence avant qu'elle se demande ce qu'elle a envie de faire.
 const SILENCE: Duration = Duration::from_secs(20);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
 const RYTHME: u64 = 14;
+
+/// L'outil par lequel elle se perçoit et perçoit ce qui l'entoure.
+pub const OUTIL_REGARD: &str = "mon_environnement";
+/// Outils sans objet avant d'avoir un passé.
+const SANS_OBJET: &[&str] = &[
+    "chercher_discussions",
+    "relire_discussion",
+    "lister_taches",
+    "annuler_tache",
+    "modifier_charte",
+    "revenir_charte",
+    "expliquer_mon_humeur",
+];
+
+/// Groupes d'outils qu'elle ne perçoit pas comme des capacités.
+const HORS_DE_VUE: &[&str] = &["taches", "charte", "humeur", "avatar"];
 
 /// Un coffre neuf et son code de secours.
 pub fn creer_coffre(
@@ -101,8 +117,8 @@ fn verifier_neuf(dir: &Path, password: &str) -> Result<()> {
 pub struct Eveil {
     etat: Naissance,
     inventaire: Inventaire,
-    /// Figée avec l'invite : le contexte du modèle ne se relit que si elle change.
-    section: Option<String>,
+    /// Figée : le contexte du modèle ne se relit que si elle change.
+    invite: Option<String>,
     prochain: Instant,
     silence: Instant,
     /// Fois où elle a parlé d'elle-même depuis son dernier message à lui.
@@ -122,13 +138,15 @@ impl Eveil {
             for c in t.environnement() {
                 inventaire.ajouter(&c.nom, c.nature, &c.quoi, c.acces);
             }
-            for g in crate::contexte::GROUPES {
+            // Sa mécanique interne (charte, tâches, humeur) n'est pas à voir ; son corps y est déjà.
+            let groupes = crate::contexte::GROUPES.iter();
+            for g in groupes.filter(|g| !HORS_DE_VUE.contains(&g.nom)) {
                 inventaire.ajouter(g.nom, Nature::Outil, g.quoi, Acces::Libre);
             }
         }
         let maintenant = Instant::now();
         Ok(Some(Self {
-            section: etat.section(&inventaire),
+            invite: etat.invite(),
             etat,
             inventaire,
             prochain: maintenant + SILENCE,
@@ -159,9 +177,23 @@ impl Eveil {
         Ok(())
     }
 
-    /// À ajouter à l'invite système.
-    pub fn section(&self) -> Option<&str> {
-        self.section.as_deref()
+    /// Tant que la naissance dure, ce qui remplace la charte et les consignes des outils : elles
+    /// lui diraient d'avance ce qu'elle doit découvrir.
+    pub fn invite(&self) -> Option<&str> {
+        self.invite.as_deref()
+    }
+
+    /// Ce qu'elle perçoit en tournant son attention vers elle ou vers ce qui l'entoure. `None` :
+    /// l'appel n'est pas pour elle.
+    pub fn appel(&self, call: &ToolCall) -> Option<ToolOutput> {
+        if call.name != OUTIL_REGARD || self.invite.is_none() {
+            return None;
+        }
+        let vu = self.inventaire.regarder(call.str("vers").unwrap_or(""));
+        Some(ToolOutput::ok(
+            "a tourné son attention",
+            serde_json::json!({ "resultat": vu }),
+        ))
     }
 
     /// Une consigne, avec le prénom tel qu'elle le connaît.
@@ -169,8 +201,31 @@ impl Eveil {
         self.etat.consigne(texte)
     }
 
+    /// Ce qui lui tient lieu de charte en ce moment.
+    pub fn charte(&self, charte: &str) -> String {
+        match &self.invite {
+            Some(i) => i.clone(),
+            None => self.consigne(charte),
+        }
+    }
+
     /// Les descriptions d'outils, de même.
     pub fn outils(&self, mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        if self.invite.is_some() {
+            // Un passé qu'elle n'a pas, et une charte qu'elle n'a pas encore lue.
+            specs.retain(|s| !SANS_OBJET.contains(&s.name.as_str()) && s.name != OUTIL_REGARD);
+            specs.push(ToolSpec::new(
+                OUTIL_REGARD,
+                "Tourne ton attention vers toi-même ou vers ce qui t'entoure, et perçois ce qui \
+                 est vraiment là.",
+                vec![ToolParam::optional(
+                    "vers",
+                    ParamType::String,
+                    "toi, autour, ou une chose que tu as déjà perçue ; vide pour une première \
+                     impression de tout",
+                )],
+            ));
+        }
         for s in &mut specs {
             s.description = self.consigne(&s.description);
             for p in &mut s.params {
@@ -204,7 +259,7 @@ impl Eveil {
         let nee = naissance::eveiller(memory, naissance::maintenant())?;
         self.relire(memory)?;
         // Pour la prochaine relecture de l'invite ; celle qui est en place reste vraie.
-        self.section = self.etat.section(&self.inventaire);
+        self.invite = self.etat.invite();
         Ok(nee)
     }
 
@@ -246,17 +301,12 @@ impl Eveil {
                 }
             })
             .collect();
-        // La charte nomme l'utilisateur : pas avant qu'elle sache son prénom.
-        let charte = &self.consigne(charte);
+        let charte = &self.charte(charte);
         let silence = (self.silence.elapsed().as_secs(), self.prises);
         let avant = self.etat.prenom.clone();
-        let pas = naissance::prochain_pas(
-            memory,
-            &self.inventaire,
-            &paroles,
-            silence,
-            &mut |invite, max| penser(session, charte, invite, max, arret),
-        )?;
+        let pas = naissance::prochain_pas(memory, &paroles, silence, &mut |invite, max| {
+            penser(session, charte, invite, max, arret)
+        })?;
         self.relire(memory)?;
         // Son nom change l'invite : à relire une fois.
         let prenom_appris = self.etat.prenom != avant;
@@ -265,7 +315,7 @@ impl Eveil {
                 // Jamais dans une recherche web.
                 embryon_esprit::ajouter_prive(memory, p)?;
             }
-            self.section = self.etat.section(&self.inventaire);
+            self.invite = self.etat.invite();
         }
         let pas = pas.unwrap_or_default();
         self.prochain = Instant::now() + pas.pause();
@@ -302,7 +352,7 @@ impl Eveil {
         if self.etat.phase != Phase::Decouvre {
             return Ok(false);
         }
-        let charte = &self.consigne(charte);
+        let charte = &self.charte(charte);
         let messages = memory.messages_depuis(0)?;
         let nom = self.etat.nom().to_owned();
         let lignes: Vec<String> = messages
@@ -339,7 +389,7 @@ impl Eveil {
             naissance::maintenant(),
         )?;
         self.relire(memory)?;
-        self.section = self.etat.section(&self.inventaire);
+        self.invite = self.etat.invite();
         let Some(id) = id else { return Ok(false) };
         if let Some(e) = embedder {
             let souvenir = memory

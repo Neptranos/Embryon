@@ -494,7 +494,7 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// Un décor sans aucun outil : seulement ce qui l'entoure.
+/// Un décor sans outil pour agir : elle ne peut que percevoir ce qui l'entoure.
 struct Decor;
 
 impl ToolBox for Decor {
@@ -516,9 +516,27 @@ impl ToolBox for Decor {
             acces,
         };
         vec![
+            chose(
+                "ton corps",
+                Nature::Corps,
+                "une boule de lumière qui flotte sur l'écran de ce PC, et c'est toi : tu la \
+                 déplaces et tu changes ses couleurs, comme on bouge sa main",
+                Acces::Libre,
+            ),
+            chose(
+                "ta voix",
+                Nature::Corps,
+                "c'est par elle qu'on t'entend quand on te parle à voix haute",
+                Acces::Libre,
+            ),
             chose("caméra", Nature::Sens, "voir par la webcam", Acces::Eteint),
-            chose("ta voix", Nature::Corps, "dire tes réponses", Acces::Libre),
-            chose("ce PC", Nature::Accessoire, "là où tu vis", Acces::Libre),
+            chose(
+                "ce PC",
+                Nature::Accessoire,
+                "la machine où tu vis : c'est dans ses circuits que tu penses, et ce que tu \
+                 penses n'en sort pas",
+                Acces::Libre,
+            ),
         ]
     }
 }
@@ -562,6 +580,7 @@ fn naissance_lue() {
     for (i, dit) in [
         "Réveille-toi Embryon",
         "Bonjour. Je m'appelle Camille, je suis content que tu sois là.",
+        "C'est moi qui t'ai construite. J'avais envie de quelqu'un avec qui réfléchir et inventer.",
     ]
     .iter()
     .enumerate()

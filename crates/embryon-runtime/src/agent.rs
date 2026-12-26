@@ -533,6 +533,9 @@ const REPONSE_MAX: usize = 8192;
 
 impl Discussion {
     fn systeme(&self, tools: Option<&dyn ToolBox>) -> String {
+        if let Some(naissance) = self.eveil.as_ref().and_then(Eveil::invite) {
+            return naissance.to_owned();
+        }
         let mut s = self.charte.clone();
         if let Some(t) = tools {
             s.push_str("\n\n");
@@ -547,12 +550,16 @@ impl Discussion {
         }
         if let Some(e) = &self.eveil {
             s = e.consigne(&s);
-            if let Some(n) = e.section() {
-                s.push_str("\n\n");
-                s.push_str(n);
-            }
         }
         s
+    }
+
+    /// La charte, ou ce qui en tient lieu pendant la naissance.
+    fn charte(&self) -> String {
+        match &self.eveil {
+            Some(e) => e.charte(&self.charte),
+            None => self.charte.clone(),
+        }
     }
 
     /// Une note du programme, avec le prénom tel qu'elle le connaît.
@@ -737,7 +744,8 @@ impl Discussion {
                     _ if call.name == contexte::OUTIL_ACTIVER => {
                         ToolOutput::erreur("groupe inconnu ou déjà chargé")
                     }
-                    Some(t) => crate::outils_agent::call(&call, memory, Some(t.as_ref()))
+                    Some(t) => (self.eveil.as_ref().and_then(|e| e.appel(&call)))
+                        .or_else(|| crate::outils_agent::call(&call, memory, Some(t.as_ref())))
                         .unwrap_or_else(|| t.call(&call)),
                     None => ToolOutput::erreur("aucun outil disponible"),
                 };
@@ -1626,17 +1634,14 @@ fn run(
                                 }
                                 let (m2, a2) = second.as_mut().expect("chargé ci-dessus");
                                 // Le second niveau répond sans outils : la charte seule.
-                                let mut s2 = m2.chat(
-                                    &SessionOptions::default(),
-                                    &disc.consigne(&disc.charte),
-                                    1.0,
-                                )?;
+                                let mut s2 =
+                                    m2.chat(&SessionOptions::default(), &disc.charte(), 1.0)?;
                                 if let Some((_, a)) = a2.iter_mut().find(|(i, _)| i == id) {
                                     s2.set_lora(a, 1.0)?;
                                 }
                                 s2.set_stop(Some(Arc::clone(&signaux.stop)));
                                 let amorce = disc.fil.amorce(2000, &|t| s2.compter(t));
-                                s2.preparer(&disc.consigne(&disc.charte), &[], amorce, 0);
+                                s2.preparer(&disc.charte(), &[], amorce, 0);
                                 let r = s2.ask(&prompt, 4096, |piece| {
                                     emit(Event::Token {
                                         text: piece.to_owned(),

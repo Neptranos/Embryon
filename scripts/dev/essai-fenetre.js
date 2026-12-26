@@ -120,7 +120,8 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.click('#bandeau-action');ok(await dernier()==='voix_reveiller','réveil d\'un clic');
  await voix({type:'eveillee'});ok(await p.isHidden('#bandeau-voix'),'éveillée : bandeau rangé');
  await p.evaluate(()=>{attendues.clear();actualiserSaisie()});await voix({type:'parle',oui:true});ok(await p.isVisible('#btn-stop'),'Stop visible tant qu\'elle parle');
- await p.evaluate(()=>S.push(['']));await p.keyboard.press('Escape');ok(await dernier()==='agent_stop','Échap coupe la voix');
+ // Un autre appel (minuterie de la page) peut suivre celui-ci : on le cherche parmi les nouveaux.
+ const avant=await p.evaluate(()=>S.length);await p.keyboard.press('Escape');ok(await p.evaluate(n=>S.slice(n).some(s=>s[0]==='agent_stop'),avant),'Échap coupe la voix');
  await voix({type:'parle',oui:false});ok(await p.isHidden('#btn-stop'),'Stop rangé quand elle se tait');
  await p.getByText('Lui apprendre ma voix').click();ok(await dernier()==='voix_empreinte','enregistrer sa voix');
  await voix({type:'empreinte',numero:2,total:5,phrase:'Le soleil se lève.',refaire:true});ok((await p.innerText('#bandeau-voix')).includes('2 sur 5'),'phrase à lire');await photo('voix-lecture');
