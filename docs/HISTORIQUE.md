@@ -88,6 +88,9 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - La garde de la carte suspend `llama-server` environ deux secondes quand elle chauffe. Le programme repère ces arrêts
   (`/health` ne répond plus), les retire de la vitesse et les affiche. Avant cette PR, ils étaient comptés dans `duree`.
 - À 2 048 jetons de réflexion, des réponses étaient coupées : poser à 8 192. `comparer` réunit les deux et garde la plus longue.
+- **Tests longs de Gemma 4** (26/12) : l'examen sans `--serveur` passe par le vrai moteur d'Embryon, images comprises, à
+  température 1 comme dans une vraie discussion (`--temperature` pour changer). La journée pose trois problèmes
+  difficiles et refuse toute réponse vide ou coupée.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
