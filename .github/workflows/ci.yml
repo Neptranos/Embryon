@@ -463,6 +463,8 @@ jobs:
       - name: Essai de bout en bout (processeur)
         if: always()
         shell: pwsh
+        env:
+          RUST_LOG: embryon_runtime=debug,embryon_llm=info
         run: ./target/release/embryon.exe essai --modele gemma-4-E2B-it-Q8_0.gguf --sans-image --minutes 25
       - name: Évolution (processeur) - s'exercer au code, mesure du jour, sans entraînement
         if: always()

@@ -92,6 +92,7 @@ conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souven
 | Journal technique (pannes) | `<données>\journaux\embryon.log` |
 | Coffre chiffré (mémoire, charte) | `<données>\coffre` |
 | Sauvegardes du coffre (chiffrées, une par jour) | `<données>\sauvegardes` |
+| Deuxième copie des sauvegardes (facultative, 3 gardées) | sous-dossier `Embryon` du dossier réglé dans `[memory] copie_sauvegardes`, par ex. `'S:\My files'` |
 | Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
 
 Le **journal technique** (`<données>\journaux\embryon.log`) garde la trace des pannes de la fenêtre. Il ne
@@ -130,6 +131,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\tester.ps1 -Etapes benc
 | Erreur `openssl-src` / `perl` à la compilation | Relance `INSTALLER.cmd` (étape prérequis : Strawberry Perl). |
 | Mot de passe du coffre oublié | `target\release\embryon.exe coffre --secours` avec le code de secours. |
 | Coffre abîmé ou effacé | Ferme Embryon, puis `target\release\embryon.exe coffre --restaurer derniere` (ajoute `--secours` pour utiliser le code de secours). L'ancien coffre est gardé à côté. |
+| Disque d'Embryon perdu | Réinstalle Embryon, puis `target\release\embryon.exe coffre --restaurer derniere --depuis "S:\My files\Embryon"`. |
 
 ## Compiler à la main (développeurs)
 
