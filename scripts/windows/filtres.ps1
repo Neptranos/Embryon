@@ -39,7 +39,9 @@ foreach ($nom in $Listes.Keys) {
     if (-not $Force -and (Test-Path $dest) -and (Get-Item $dest).LastWriteTime -gt $limite) { $ok++; continue }
     $tmp = "$dest.part"
     try {
-        Invoke-WebRequest -Uri $Listes[$nom] -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+        # curl réessaie quand le serveur est surchargé (erreur 503), pas Invoke-WebRequest sous PowerShell 5.1.
+        & curl.exe -sSL --fail --max-time 60 --retry 5 --retry-delay 5 -o $tmp $Listes[$nom]
+        if ($LASTEXITCODE -ne 0) { throw "téléchargement impossible (curl $LASTEXITCODE)" }
         if ((Get-Item $tmp).Length -lt 100) { throw 'fichier vide' }
         Move-Item -Force $tmp $dest
         $ok++
