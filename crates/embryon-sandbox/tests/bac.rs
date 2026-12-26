@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use embryon_sandbox::{Bac, Limites};
+use embryon_sandbox::{Bac, Disque, Limites};
 
 fn dossier(nom: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("embryon-bac-{nom}-{}", std::process::id()));
@@ -128,4 +128,61 @@ fn noms_de_fichiers_dangereux_refuses() {
     assert!(b
         .executer(&["x"], &[("../x", b"")], &Limites::default())
         .is_err());
+}
+
+/// Crée `gros` dans /travail, puis y écrit 64 Kio en boucle (`tours`, ou sans fin si 0).
+fn remplir(tours: u32) -> String {
+    format!(
+        r#"
+(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 100) "gros")
+  (func (export "_start") (local $i i32)
+    (drop (call $open (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 4)
+      (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 48)))
+    (i32.store (i32.const 0) (i32.const 65536))
+    (i32.store (i32.const 4) (i32.const 65536))
+    (loop $l
+      (drop (call $fd_write (i32.load (i32.const 48)) (i32.const 0) (i32.const 1) (i32.const 20)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.ne (local.get $i) (i32.const {tours}))))))
+"#
+    )
+}
+
+#[test]
+fn disque_limite_pendant_l_execution() {
+    let disque = Disque {
+        octets: 4 << 20,
+        fichiers: 10,
+    };
+    let b = bac("disque", &remplir(0)).avec_disque(disque);
+    let r = b.executer(&["x"], &[], &Limites::default()).unwrap();
+    assert!(r.disque_depasse && !r.temps_depasse, "{r:?}");
+    assert_eq!(r.code, None);
+    assert!(r.erreurs.contains("4 Mo"), "{}", r.erreurs);
+    // Arrêté en route, pas au bout du temps permis.
+    assert!(r.duree < Duration::from_secs(5), "{:?}", r.duree);
+}
+
+#[test]
+fn disque_sous_la_limite() {
+    let disque = Disque {
+        octets: 4 << 20,
+        fichiers: 10,
+    };
+    // 32 × 64 Kio = 2 Mo écrits ; les 8 Mo fournis ne comptent pas.
+    let b = bac("petit", &remplir(32)).avec_disque(disque);
+    let r = b
+        .executer(
+            &["x"],
+            &[("fourni", &vec![0; 8 << 20])],
+            &Limites::default(),
+        )
+        .unwrap();
+    assert!(!r.disque_depasse, "{r:?}");
+    assert_eq!(r.code, Some(0), "{r:?}");
 }

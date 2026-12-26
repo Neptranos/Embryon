@@ -10,6 +10,7 @@
 //! embryon naissance            où en est sa naissance, vies mises de côté
 //! embryon docs ajouter <x>     ajouter des documents (texte, code, PDF) à sa base de savoir
 //! embryon bench                mesurer la vitesse des modèles
+//! embryon epreuves tout       tests exigeants : pièges, journée complète, intelligence
 //! embryon lora-test            test prioritaire : entraînement LoRA en Vulkan
 //! ```
 
@@ -17,9 +18,11 @@ mod bench;
 mod chat;
 mod coffre;
 mod docs;
+mod epreuves;
 mod essai;
 mod evoluer;
 mod info;
+mod journee;
 mod langage;
 mod lora_test;
 mod memoire;
@@ -68,6 +71,8 @@ enum Command {
     Docs(docs::Args),
     /// Vérifie la mémoire, les images et l'agent de bout en bout (coffre temporaire).
     Essai(essai::Args),
+    /// Tests exigeants : intelligence, pièges, journée complète, endurance, duel de modèles.
+    Epreuves(epreuves::Args),
     /// Séance d'évolution : s'exercer au code, trier le jour, créer/affiner/fusionner/retirer des experts.
     Evoluer(evoluer::Args),
     /// Liste les experts (et les retire ou revient à une version précédente).
@@ -103,6 +108,9 @@ fn main() -> Result<()> {
         Command::Naissance(args) => naissance::run(&config, args),
         Command::Docs(args) => docs::run(&config, args, cli.verbose),
         Command::Essai(args) => essai::run(&config, args, cli.verbose),
+        Command::Epreuves(args) => {
+            epreuves::run(&config, config_path.as_deref(), args, cli.verbose)
+        }
         Command::Evoluer(args) => evoluer::run(&config, args, cli.verbose),
         Command::Experts(args) => evoluer::experts(&config, args),
         Command::Langage(args) => langage::run(&config, args),

@@ -1,0 +1,22 @@
+[package]
+name = "embryon-epreuves"
+description = "Épreuves exigeantes d'Embryon : examen de code et de raisonnement jugé par exécution (concours de programmation, Exercism, ClassEval, BBEH, GPQA, reasoning-gym), statistiques appariées, et essais pour piéger le bac à sable, le juge et le coffre."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sysinfo.workspace = true
+embryon-sandbox.workspace = true
+embryon-evolution.workspace = true
+embryon-memory.workspace = true
+flate2 = "1"
+# Lecture de gpqa_diamond.csv (textes sur plusieurs lignes entre guillemets).
+csv = "1"
+# Archives Python (.whl) réécrites sans compression pour le bac à sable, qui n'a pas zlib.
+zip = { version = "9", default-features = false, features = ["deflate"] }
