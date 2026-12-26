@@ -11,6 +11,7 @@
 //! éclairer.
 
 pub mod cerveau;
+pub mod ecrans;
 pub mod geometrie;
 pub mod hasard;
 pub mod pointage;

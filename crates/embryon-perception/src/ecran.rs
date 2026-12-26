@@ -43,46 +43,182 @@ impl ImageEcran {
     }
 }
 
-/// Capture l'écran principal (ou l'écran `index`) et renvoie un JPEG réduit.
-#[cfg(windows)]
-pub fn capturer(index: Option<usize>, max: u32, qualite: u8) -> Result<Vec<u8>> {
-    capturer_image(index)?.jpeg(max, qualite)
+/// Quel écran regarder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Choix {
+    /// L'écran principal de Windows.
+    Principal,
+    /// Le énième, à partir de 1, de gauche à droite.
+    Numero(usize),
+    /// Celui qui contient ce point (pixels physiques), sinon le principal.
+    Point(i32, i32),
 }
 
-/// Capture l'écran principal (ou l'écran `index`), en mémoire.
+/// Une capture, et d'où elle vient.
+pub struct Vue {
+    /// L'image, fenêtres privées déjà masquées.
+    pub image: ImageEcran,
+    /// Place de cet écran sur le bureau : x, y, largeur, hauteur (pixels physiques).
+    pub zone: [i32; 4],
+    /// Son numéro, à partir de 1, de gauche à droite.
+    pub numero: usize,
+    /// Nombre d'écrans branchés.
+    pub ecrans: usize,
+    /// Fenêtres privées masquées dans l'image.
+    pub masquees: usize,
+}
+
+/// Capture un écran, en mémoire. Les fenêtres pour lesquelles `prive(programme, titre)` est
+/// vrai y sont noircies : elles n'atteignent jamais le modèle.
 #[cfg(windows)]
-pub fn capturer_image(index: Option<usize>) -> Result<ImageEcran> {
+pub fn regarder(choix: Choix, prive: &dyn Fn(&str, &str) -> bool) -> Result<Vue> {
     use anyhow::Context;
-    let monitors = xcap::Monitor::all().context("liste des écrans")?;
-    let monitor = match index {
-        Some(i) => monitors
-            .into_iter()
-            .nth(i)
-            .ok_or_else(|| anyhow::anyhow!("écran {i} introuvable"))?,
-        None => {
-            let mut all = monitors;
-            let pos = all
-                .iter()
-                .position(|m| m.is_primary().unwrap_or(false))
-                .unwrap_or(0);
-            if all.is_empty() {
-                anyhow::bail!("aucun écran trouvé");
-            }
-            all.swap_remove(pos)
-        }
+    let ecrans = moniteurs()?;
+    let n = ecrans.len();
+    let principal = || {
+        ecrans
+            .iter()
+            .position(|m| m.0.is_primary().unwrap_or(false))
+            .unwrap_or(0)
     };
-    let rgba = monitor.capture_image().context("capture de l'écran")?;
-    let img = image::DynamicImage::ImageRgba8(
-        image::RgbaImage::from_raw(rgba.width(), rgba.height(), rgba.into_raw())
-            .ok_or_else(|| anyhow::anyhow!("capture d'écran invalide"))?,
-    );
-    Ok(ImageEcran(img))
+    let i = match choix {
+        Choix::Principal => principal(),
+        Choix::Numero(k) if (1..=n).contains(&k) => k - 1,
+        Choix::Numero(k) => anyhow::bail!("pas d'écran {k} : il y en a {n}"),
+        Choix::Point(x, y) => ecrans
+            .iter()
+            .position(|(_, z)| x >= z[0] && y >= z[1] && x < z[0] + z[2] && y < z[1] + z[3])
+            .unwrap_or_else(principal),
+    };
+    let (m, zone) = &ecrans[i];
+    // Fenêtres lues avant et après : l'une d'elles peut bouger pendant la capture.
+    let avant = fenetres()?;
+    let brute = m.capture_image().context("capture de l'écran")?;
+    let apres = fenetres()?;
+    let mut rgba = image::RgbaImage::from_raw(brute.width(), brute.height(), brute.into_raw())
+        .ok_or_else(|| anyhow::anyhow!("capture d'écran invalide"))?;
+    let masquees =
+        masquer(&mut rgba, *zone, &avant, prive).max(masquer(&mut rgba, *zone, &apres, prive));
+    Ok(Vue {
+        image: ImageEcran(image::DynamicImage::ImageRgba8(rgba)),
+        zone: *zone,
+        numero: i + 1,
+        ecrans: n,
+        masquees,
+    })
 }
 
-/// Capture de l'écran : disponible sous Windows seulement pour l'instant.
+/// Capture d'un écran : disponible sous Windows seulement pour l'instant.
 #[cfg(not(windows))]
-pub fn capturer_image(_index: Option<usize>) -> Result<ImageEcran> {
+pub fn regarder(_choix: Choix, _prive: &dyn Fn(&str, &str) -> bool) -> Result<Vue> {
     anyhow::bail!("la capture d'écran n'est disponible que sous Windows")
+}
+
+/// Les écrans et leur place, de gauche à droite.
+#[cfg(windows)]
+fn moniteurs() -> Result<Vec<(xcap::Monitor, [i32; 4])>> {
+    use anyhow::Context;
+    let mut v = Vec::new();
+    for m in xcap::Monitor::all().context("liste des écrans")? {
+        let z = [
+            m.x()?,
+            m.y()?,
+            i32::try_from(m.width()?)?,
+            i32::try_from(m.height()?)?,
+        ];
+        v.push((m, z));
+    }
+    if v.is_empty() {
+        anyhow::bail!("aucun écran trouvé");
+    }
+    v.sort_by_key(|(_, z)| (z[0], z[1]));
+    Ok(v)
+}
+
+/// Une fenêtre ouverte.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+struct Fenetre {
+    programme: String,
+    titre: String,
+    zone: [i32; 4],
+    active: bool,
+}
+
+/// Fenêtres visibles, de la plus haute à la plus basse.
+#[cfg(windows)]
+fn fenetres() -> Result<Vec<Fenetre>> {
+    use anyhow::Context;
+    // Sans cette liste, rien ne dit ce qui est privé : mieux vaut ne pas regarder.
+    Ok(xcap::Window::all()
+        .context("liste des fenêtres")?
+        .into_iter()
+        .filter(|w| !w.is_minimized().unwrap_or(false))
+        .filter_map(|w| {
+            Some(Fenetre {
+                zone: [
+                    w.x().ok()?,
+                    w.y().ok()?,
+                    w.width().ok()? as i32,
+                    w.height().ok()? as i32,
+                ],
+                programme: w.app_name().unwrap_or_default(),
+                titre: w.title().unwrap_or_default(),
+                active: w.is_focused().unwrap_or(false),
+            })
+        })
+        .collect())
+}
+
+/// Noircit les fenêtres privées dans la capture d'un écran placé en `ecran`. Seule la fenêtre
+/// active, si elle n'est pas privée et passe devant, reste visible par-dessus : une fenêtre
+/// transparente posée devant ne doit rien dévoiler. Renvoie le nombre de fenêtres masquées.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn masquer(
+    img: &mut image::RgbaImage,
+    ecran: [i32; 4],
+    fenetres: &[Fenetre],
+    prive: &dyn Fn(&str, &str) -> bool,
+) -> usize {
+    let (l, h) = img.dimensions();
+    if ecran[2] <= 0 || ecran[3] <= 0 {
+        return 0;
+    }
+    // Du bureau à l'image (les tailles peuvent différer selon la mise à l'échelle).
+    let (kx, ky) = (l as f64 / ecran[2] as f64, h as f64 / ecran[3] as f64);
+    let place = |z: &[i32; 4]| {
+        let x = |v: i32| (v - ecran[0]) as f64 * kx;
+        let y = |v: i32| (v - ecran[1]) as f64 * ky;
+        [
+            x(z[0]).floor().clamp(0.0, l as f64) as u32,
+            y(z[1]).floor().clamp(0.0, h as f64) as u32,
+            x(z[0] + z[2]).ceil().clamp(0.0, l as f64) as u32,
+            y(z[1] + z[3]).ceil().clamp(0.0, h as f64) as u32,
+        ]
+    };
+    let devant = fenetres
+        .iter()
+        .position(|f| f.active && !prive(&f.programme, &f.titre));
+    let mut n = 0;
+    for (i, f) in fenetres.iter().enumerate() {
+        if !prive(&f.programme, &f.titre) {
+            continue;
+        }
+        let z = place(&f.zone);
+        let garde = devant.filter(|d| *d < i).map(|d| place(&fenetres[d].zone));
+        let mut touche = false;
+        for y in z[1]..z[3] {
+            for x in z[0]..z[2] {
+                if garde.is_some_and(|g| x >= g[0] && x < g[2] && y >= g[1] && y < g[3]) {
+                    continue;
+                }
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+                touche = true;
+            }
+        }
+        n += usize::from(touche);
+    }
+    n
 }
 
 /// Fenêtre au premier plan : (programme, titre). Lecture seule.
@@ -106,19 +242,13 @@ pub fn fenetre_active() -> Option<(String, String)> {
     None
 }
 
-/// Capture l'écran : disponible sous Windows seulement pour l'instant.
-#[cfg(not(windows))]
-pub fn capturer(_index: Option<usize>, _max: u32, _qualite: u8) -> Result<Vec<u8>> {
-    anyhow::bail!("la capture d'écran n'est disponible que sous Windows")
-}
-
-/// Liste des écrans.
+/// Liste des écrans, de gauche à droite.
 #[cfg(windows)]
 pub fn lister() -> Vec<InfoEcran> {
-    xcap::Monitor::all()
+    moniteurs()
         .unwrap_or_default()
         .into_iter()
-        .map(|m| InfoEcran {
+        .map(|(m, _)| InfoEcran {
             nom: m
                 .friendly_name()
                 .or_else(|_| m.name())
@@ -146,5 +276,67 @@ mod tests {
         assert_eq!(img.taille(), (320, 180));
         assert_eq!(img.apercu(64, 36).len(), 64 * 36 * 4);
         assert!(!img.jpeg(128, 70).unwrap().is_empty());
+    }
+
+    fn fen(programme: &str, zone: [i32; 4], active: bool) -> Fenetre {
+        Fenetre {
+            programme: programme.into(),
+            titre: String::new(),
+            zone,
+            active,
+        }
+    }
+
+    fn noir(img: &image::RgbaImage, x: u32, y: u32) -> bool {
+        img.get_pixel(x, y).0[..3] == [0, 0, 0]
+    }
+
+    #[test]
+    fn les_fenetres_privees_sont_noircies() {
+        let prive = |p: &str, _: &str| p == "banque";
+        // Deuxième écran, à droite du premier ; image réduite de moitié.
+        let ecran = [1000, 0, 200, 100];
+        let neuve = || image::RgbaImage::from_pixel(100, 50, image::Rgba([255; 4]));
+
+        // Privée derrière une fenêtre transparente quelconque : tout reste caché.
+        let mut img = neuve();
+        let f = [
+            fen("surcouche", [1000, 0, 200, 100], false),
+            fen("banque", [1100, 0, 300, 50], false),
+        ];
+        assert_eq!(masquer(&mut img, ecran, &f, &prive), 1);
+        assert!(noir(&img, 50, 0) && noir(&img, 99, 24));
+        assert!(!noir(&img, 49, 0) && !noir(&img, 50, 25));
+
+        // La fenêtre active, devant, reste visible.
+        let mut img = neuve();
+        let f = [
+            fen("editeur", [1100, 0, 50, 50], true),
+            fen("banque", [1000, 0, 200, 100], false),
+        ];
+        assert_eq!(masquer(&mut img, ecran, &f, &prive), 1);
+        assert!(!noir(&img, 60, 10) && noir(&img, 10, 10) && noir(&img, 80, 10));
+
+        // Active mais derrière (la privée est toujours au premier plan) : cachée.
+        let mut img = neuve();
+        let f = [
+            fen("banque", [1000, 0, 200, 100], false),
+            fen("editeur", [1000, 0, 200, 100], true),
+        ];
+        masquer(&mut img, ecran, &f, &prive);
+        assert!(noir(&img, 60, 10));
+
+        // Sur un autre écran, ou entièrement couverte : rien à masquer.
+        for f in [
+            vec![fen("banque", [0, 0, 1000, 100], true)],
+            vec![
+                fen("editeur", [1000, 0, 200, 100], true),
+                fen("banque", [1000, 0, 200, 100], false),
+            ],
+        ] {
+            let mut img = neuve();
+            assert_eq!(masquer(&mut img, ecran, &f, &prive), 0);
+            assert!(img.pixels().all(|p| p.0 == [255; 4]));
+        }
     }
 }

@@ -341,7 +341,7 @@ pub struct AvatarConfig {
     /// Coups d'œil réfléchis au plus par heure.
     pub coups_d_oeil_par_heure: u32,
     /// Fenêtres qu'elle ne regarde jamais (mots cherchés dans le titre ou le programme, sans
-    /// tenir compte des majuscules).
+    /// tenir compte des majuscules). Dans toute capture de l'écran, elles sont noircies.
     pub fenetres_privees: Vec<String>,
 }
 
@@ -370,6 +370,10 @@ impl Default for AvatarConfig {
                 "bank",
                 "inprivate",
                 "navigation privée",
+                "(privée)",
+                "(private)",
+                "private browsing",
+                "proton pass",
                 "incognito",
             ]
             .iter()
