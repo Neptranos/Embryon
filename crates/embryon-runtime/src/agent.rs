@@ -167,6 +167,8 @@ pub enum Event {
     /// Réponse terminée.
     Answer {
         text: String,
+        /// Tokens du nouveau message. Bien plus : toute la conversation a été relue.
+        prompt_tokens: usize,
         prompt_tps: f64,
         gen_tps: f64,
         ctx_used: usize,
@@ -1047,6 +1049,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: texte,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,
@@ -1258,6 +1261,7 @@ fn run(
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
                                     text: String::new(),
+                                    prompt_tokens: 0,
                                     prompt_tps: 0.0,
                                     gen_tps: 0.0,
                                     ctx_used: session.ctx_used(),
@@ -1485,6 +1489,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: answer,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,

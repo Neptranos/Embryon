@@ -255,6 +255,75 @@ fn qwen4_tient_une_longue_conversation() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Seul le nouveau message est lu à chaque tour, jamais toute la conversation : avec Qwen4,
+/// qui ne revient pas en arrière, la relire coûterait environ 17 s par question.
+#[test]
+fn la_conversation_n_est_jamais_relue() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for (modele, coeur) in [
+        ("glissant.gguf", embryon_core::Coeur::Gemma4),
+        ("qwen4.gguf", embryon_core::Coeur::Qwen4),
+    ] {
+        let d = dossier(modele);
+        let mut cfg = config(&d, modele);
+        cfg.coeur = coeur;
+        // Assez de place pour ne pas résumer : là, relire est normal.
+        cfg.core.n_ctx = 16384;
+        let e = Essai::ouvrir(cfg, true);
+        let mut avant = 0;
+        for i in 1..=8 {
+            let texte = format!("Question numero {i}. {}", "encore un peu ".repeat(40));
+            // Lu pendant qu'il écrit, puis il change la fin : rien d'autre n'est à relire.
+            if i % 2 == 0 {
+                e.agent.send(Request::Brouillon {
+                    texte: format!("{} et autre chose", &texte[..texte.len() / 2]),
+                    voix: false,
+                });
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            e.envoyer(i, &texte);
+            // Ces modèles écrivent au hasard, sans fin : on les coupe dès les premiers mots.
+            let mut v = e.jusqu_a(|e| {
+                matches!(
+                    e,
+                    Event::Token { .. }
+                        | Event::Reflexion
+                        | Event::Answer { .. }
+                        | Event::Echec { .. }
+                )
+            });
+            if matches!(v.last(), Some(Event::Token { .. } | Event::Reflexion)) {
+                e.agent.send(Request::Stop);
+                v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+            }
+            let Some(Event::Answer {
+                prompt_tokens,
+                ctx_used,
+                ..
+            }) = v.last()
+            else {
+                panic!("{modele} : pas de réponse : {v:?}");
+            };
+            eprintln!("{modele} {i} : {prompt_tokens} lus, {ctx_used} occupés (avant : {avant})");
+            if i > 1 {
+                assert!(
+                    *prompt_tokens < 1000,
+                    "{modele} : {prompt_tokens} tokens relus"
+                );
+                assert!(*ctx_used > avant, "{modele} : contexte vidé");
+            }
+            avant = *ctx_used;
+        }
+        // Sinon le test ne distinguerait pas une relecture.
+        assert!(
+            avant > 2500,
+            "{modele} : conversation trop courte ({avant})"
+        );
+        e.fermer();
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// Demande une création après chacune de ses réponses, sans jamais être satisfaite.
 struct Insatisfaite(std::sync::Arc<std::sync::atomic::AtomicU32>);
 
