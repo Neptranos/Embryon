@@ -178,7 +178,7 @@ jobs:
       # Pas de LTO ici : chaque programme de test se lie plus vite. La compilation exacte de la
       # cible est vérifiée par le job « windows ».
       CARGO_PROFILE_RELEASE_LTO: "false"
-    timeout-minutes: 60
+    timeout-minutes: 90
     concurrency:
       group: perception-${{ github.ref }}
       cancel-in-progress: true

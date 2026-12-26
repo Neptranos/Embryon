@@ -73,7 +73,10 @@ conversation. Écris chaque souvenir comme une phrase autonome à la 3e personne
 Remplace les dates relatives (« demain », « la semaine prochaine ») par la vraie date.
 
 Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
-{\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5}
+{\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5, \"prives\": [\"…\"]}
+« prives » (facultatif) : les noms propres personnels que contient ce souvenir et qui ne doivent \
+jamais partir dans une recherche web : son nom, ceux de ses proches, sa ville ou sa rue, son \
+employeur. Jamais un nom de produit, de langage, de lieu célèbre ou de domaine.
 Si rien ne mérite d'être retenu, réponds exactement : AUCUN";
 
 const RAPPEL_FORMAT: &str =
@@ -193,6 +196,10 @@ fn ranger(
     conversation: i64,
     answer: &str,
 ) -> Result<Vec<String>> {
+    // Détails privés : jamais dans une recherche web (embryon_esprit::recherche_sure).
+    for p in prives_extraits(answer) {
+        let _ = embryon_esprit::ajouter_prive(memory, &p);
+    }
     let mut added = Vec::new();
     for (kind, content, importance) in parse_extraction(answer) {
         let emb = match embedder.as_deref_mut() {
@@ -388,9 +395,27 @@ pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64)> {
         .collect()
 }
 
+/// Détails privés signalés par le modèle dans ses souvenirs (champ « prives »).
+pub fn prives_extraits(answer: &str) -> Vec<String> {
+    objets_json(answer)
+        .iter()
+        .filter_map(|v| v.get("prives")?.as_array().cloned())
+        .flatten()
+        .filter_map(|p| p.as_str().map(|s| s.trim().to_owned()))
+        .filter(|p| p.chars().count() >= 3 && p.chars().count() <= 80)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_prives_extraits() {
+        let r = "{\"genre\":\"fait\",\"contenu\":\"Sa sœur Léa vit à Annecy.\",\"prives\":[\"Léa\",\"Annecy\",\"x\"]}\n{\"genre\":\"fait\",\"contenu\":\"Il code en Rust.\"}";
+        assert_eq!(prives_extraits(r), vec!["Léa", "Annecy"]);
+        assert_eq!(parse_extraction(r).len(), 2);
+    }
 
     #[test]
     fn parses_noisy_json_lines() {
