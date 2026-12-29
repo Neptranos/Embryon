@@ -149,6 +149,6 @@ impl<'m> Predicteur<'m> {
 
     /// Part des devinettes justes de la dernière réponse.
     pub(crate) fn reussite(&self) -> Option<f32> {
-        (self.proposes > 0).then(|| self.justes as f32 / self.proposes as f32)
+        (self.proposes > 0).then_some(self.justes as f32 / self.proposes as f32)
     }
 }
