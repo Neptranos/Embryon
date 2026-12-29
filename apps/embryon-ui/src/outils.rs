@@ -531,7 +531,13 @@ impl Provenance {
         self.application |= crate::bureau::OUTILS.contains(&nom);
         self.prive |= SENSIBLES.contains(&nom);
         // Un écran, un fichier ou un appareil peuvent aussi montrer des consignes piégées.
-        self.ailleurs |= self.externe || self.application || self.prive;
+        self.ailleurs |= self.externe
+            || self.application
+            || self.prive
+            || matches!(
+                nom,
+                "decouvrir_appareils" | "lister_accessoires" | "regarder_de_pres"
+            );
     }
 
     /// Nouveau message de Jérémie : ses demandes redeviennent libres, les envois restent
@@ -1842,6 +1848,10 @@ impl ToolBox for Outils {
 
     fn message_recu(&mut self, texte: &str) {
         self.provenance.liens.extend(adresses(texte));
+    }
+
+    fn contenu_joint(&mut self) {
+        self.provenance.ailleurs = true;
     }
 
     fn nouvelle_discussion(&mut self) {

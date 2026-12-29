@@ -2062,6 +2062,12 @@ fn run(
                                 3,
                                 cfg.memory.max_distance,
                             )?;
+                            // Un document ou une image reçus d'ailleurs peuvent cacher des ordres.
+                            if image.is_some() || !extracts.is_empty() {
+                                if let Some(t) = tools.as_mut() {
+                                    t.contenu_joint();
+                                }
+                            }
                             let intervention = intervenue.take();
                             let mut prompt = format!(
                                 "{}\n\n{}",

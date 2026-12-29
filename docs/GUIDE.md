@@ -12,6 +12,8 @@ Tout se passe dans la fenêtre ouverte par **`EMBRYON.cmd`**. Pour l'installatio
 | La faire taire | parle, dis « stop », ou appuie sur Échap ou Stop. « Oui » et « d'accord » ne la coupent pas |
 | Qu'elle arrête d'écouter | dis-le-lui avec tes mots ; sinon elle s'endort après 3 minutes sans parole |
 | Qu'elle ne réponde qu'à ta voix | bandeau de la voix, « Lui apprendre ma voix » : 5 phrases à lire |
+| L'entendre | elle invente ses propres sons et les garde selon tes réactions ; ses réponses s'écrivent toujours. Pour des mots : `[voix] expression = "parole"` |
+| Qu'elle connaisse un bruit | micro allumé, elle remarque seule ceux qui changent : dis-lui ce que c'était, ou « oublie ce bruit » |
 | Lui montrer quelque chose | 🖼 joindre une image ou une vidéo, 🖥 ton écran, 📷 la caméra |
 
 Quand un message est long, elle peut t'interrompre d'une phrase si tu pars sur une erreur ou si elle a déjà la

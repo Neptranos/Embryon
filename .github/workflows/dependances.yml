@@ -1,0 +1,25 @@
+# Failles connues des composants (base RustSec) : à chaque changement de Cargo.lock, et chaque
+# lundi, car une faille se découvre aussi quand rien ne change ici.
+name: Dépendances
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["**/Cargo.lock", ".github/workflows/dependances.yml"]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+jobs:
+  failles-connues:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit

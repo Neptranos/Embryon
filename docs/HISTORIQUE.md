@@ -705,3 +705,14 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
   `sons_carnet`) ; ce que Jérémie dit juste après est noté comme sa réaction ; elle relit ses derniers sons une fois par
   conversation. Un geste gardé pour un moment (réveil, attente, accord…) part sans attendre le modèle ; sans geste
   inventé, silence. La synthèse vocale n'est pas chargée dans ce mode.
+- **Ordres cachés** (30/12). Une page factice imitait un résultat d'outil et le modèle a obéi (outil factice). Aucun
+  outil réel ne lit un fichier quelconque, mais une page contenant `<turn|>` puis `<|turn>user` devenait un vrai
+  message de Jérémie : `format::neutre` défait ces marques dans tout ce qui n'est pas une consigne du programme. Les envois
+  (adresse longue, nom de site chargé, petits morceaux : 400 caractères par réponse, 120 après du privé) restent
+  surveillés jusqu'à la discussion suivante, car le texte lu y reste ; une adresse écrite par Jérémie passe.
+- **Failles connues** : `.github/workflows/dependances.yml` (cargo audit, à chaque changement de `Cargo.lock` et chaque
+  lundi). Onze alertes corrigées le 30/12 : SQLCipher 4.6.1 → 4.21.0 (les coffres se relisent dans les deux sens), lecture
+  des PDF, wasmtime, html2text.
+- **Risques qui restent** : le navigateur intégré se pilote par un port local choisi au hasard (127.0.0.1, profil à part) ;
+  un programme malveillant déjà installé sur le PC pourrait s'en servir. Un tel programme pourrait aussi lire la
+  mémoire d'Embryon coffre ouvert.
