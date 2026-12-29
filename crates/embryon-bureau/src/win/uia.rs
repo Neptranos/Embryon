@@ -60,6 +60,8 @@ pub struct Uia {
     poignees: Vec<IUIAutomationElement>,
     /// Dernier réveil de chaque fenêtre (voir `elements`).
     reveils: HashMap<isize, Instant>,
+    /// Fenêtre rendue visible le temps d'une demande.
+    montree: Option<super::saisie::Montree>,
 }
 
 // SAFETY: les objets client de l'accessibilité vivent dans l'appartement multifil (voir
@@ -190,6 +192,7 @@ impl Uia {
                 filtre,
                 poignees: Vec::new(),
                 reveils: HashMap::new(),
+                montree: None,
             })
         }
     }
@@ -208,21 +211,29 @@ impl Uia {
             .sous(h(f.hwnd))
             .with_context(|| format!("{} ne répond pas", f.programme))?;
         // Les applications faites avec Chromium (Tidal, Claude, Discord…) ne construisent leur
-        // contenu accessible qu'à la première lecture, et pas du tout si la fenêtre est réduite ;
-        // réduite longtemps, elles le jettent.
-        let essai = self.reveils.get(&f.hwnd);
-        if f.classe.starts_with("Chrome_WidgetWin")
-            && !page_prete(&v)
-            && essai.is_none_or(|t| t.elapsed() > Duration::from_secs(20))
-        {
-            self.reveils.insert(f.hwnd, Instant::now());
-            // Réduite : la rouvrir derrière toutes les autres, sans clavier, le temps de lire.
-            let _derriere = f.reduite.then(|| super::saisie::Derriere::ouvrir(f));
-            for _ in 0..15 {
+        // contenu accessible qu'à la première lecture. Réduites ou entièrement couvertes, elles ne
+        // le tiennent plus à jour : les rendre visibles, sans clavier, jusqu'à la fin de la demande.
+        if f.classe.starts_with("Chrome_WidgetWin") {
+            let montrer = (f.reduite || f.visible == 0) && self.montree.is_none();
+            if montrer {
+                self.montree = Some(super::saisie::Montree::montrer(f));
+            }
+            let essai = self.reveils.get(&f.hwnd);
+            let reveiller =
+                !page_prete(&v) && essai.is_none_or(|t| t.elapsed() > Duration::from_secs(20));
+            if reveiller {
+                self.reveils.insert(f.hwnd, Instant::now());
+            }
+            let tours = match (montrer, reveiller) {
+                (_, true) => 15,
+                (true, false) => 3,
+                _ => 0,
+            };
+            for i in 0..tours {
                 std::thread::sleep(Duration::from_millis(200));
                 let n = v.len();
                 v = self.sous(h(f.hwnd))?;
-                if v.len() == n && page_prete(&v) {
+                if i > 0 && v.len() == n && page_prete(&v) {
                     break;
                 }
             }
@@ -248,6 +259,10 @@ impl Uia {
             r.push(x);
         }
         Ok(r)
+    }
+
+    pub fn finir(&mut self) {
+        self.montree = None;
     }
 
     fn poignee(&self, e: &Element) -> Result<&IUIAutomationElement> {

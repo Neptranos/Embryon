@@ -120,6 +120,8 @@ pub trait Mains: Send {
     fn installees(&mut self) -> Result<Vec<Installee>>;
     /// Lance l'une d'elles.
     fn lancer(&mut self, a: &Installee) -> Result<()>;
+    /// Une demande est finie : remettre en place ce qui a été dérangé pour la faire.
+    fn finir(&mut self) {}
     /// Attend un peu.
     fn attendre(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));

@@ -139,6 +139,9 @@ impl Mains for Windows {
     fn commander(&mut self, id: &str, c: Commande) -> Result<bool> {
         medias::commander(id, c)
     }
+    fn finir(&mut self) {
+        self.uia.finir();
+    }
     fn installees(&mut self) -> Result<Vec<Installee>> {
         if let Some((quand, v)) = &self.installees {
             if quand.elapsed().as_secs() < 600 {

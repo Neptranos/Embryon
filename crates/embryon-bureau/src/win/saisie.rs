@@ -7,15 +7,18 @@ use anyhow::{anyhow, bail, Result};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WindowFromPoint,
-    GA_ROOT, GA_ROOTOWNER, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WindowFromPoint, EVENT_OBJECT_STATECHANGE, GA_ROOT,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
+    OBJID_WINDOW, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
 };
 
-use super::fenetres::{classe, est_a_moi, pid};
+use super::fenetres::{classe, est_a_moi, pid, voilee};
 use super::h;
 use crate::fenetres::Fenetre;
 use crate::mains::{Continuer, Reprise};
@@ -96,15 +99,55 @@ pub fn sans_deranger<T>(f: &Fenetre, geste: impl FnOnce() -> Result<T>) -> Resul
     r
 }
 
-/// Une fenêtre réduite, rouverte derrière toutes les autres sans prendre le clavier ; réduite à
-/// nouveau à la fin.
-pub struct Derriere(HWND);
+/// Une fenêtre rendue visible le temps d'une demande, sans lui donner le clavier, puis remise
+/// comme elle était.
+pub enum Montree {
+    /// Elle était réduite : rouverte derrière toutes les autres.
+    Reduite(HWND),
+    /// Elle était entièrement couverte : passée au-dessus un instant. La fenêtre qui était juste
+    /// devant elle dit où la remettre.
+    Couverte(HWND, Option<HWND>),
+}
 
-impl Derriere {
-    pub fn ouvrir(f: &Fenetre) -> Self {
+/// La vraie fenêtre juste au-dessus. Ni une invisible, ni une « toujours devant » : se ranger
+/// derrière l'une de celles-là rendrait la nôtre « toujours devant » aussi.
+fn juste_devant(w: HWND) -> Option<HWND> {
+    let mut x = w;
+    // SAFETY: lecture seule, bornée.
+    unsafe {
+        for _ in 0..2000 {
+            x = GetWindow(x, GW_HWNDPREV).ok()?;
+            let style = GetWindowLongPtrW(x, GWL_EXSTYLE) as u32;
+            if IsWindowVisible(x).as_bool() && style & WS_EX_TOPMOST.0 == 0 && !voilee(x) {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+/// Chromium ne remarque pas un simple changement d'empilement : cet événement lui fait revoir ce
+/// qui est couvert.
+fn signaler(w: HWND) {
+    pause(30);
+    // SAFETY: simple avis donné aux programmes à l'écoute.
+    unsafe { NotifyWinEvent(EVENT_OBJECT_STATECHANGE, w, OBJID_WINDOW.0, 0) };
+}
+
+const SANS_BOUGER: SET_WINDOW_POS_FLAGS =
+    SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_ASYNCWINDOWPOS.0);
+
+impl Montree {
+    pub fn montrer(f: &Fenetre) -> Self {
         let w = h(f.hwnd);
         // SAFETY: fenêtre de la liste ; une fenêtre disparue est ignorée.
         unsafe {
+            if !f.reduite {
+                let devant = juste_devant(w);
+                let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SANS_BOUGER);
+                signaler(w);
+                return Self::Couverte(w, devant);
+            }
             let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
             for _ in 0..20 {
                 pause(20);
@@ -112,26 +155,29 @@ impl Derriere {
                     break;
                 }
             }
-            let _ = SetWindowPos(
-                w,
-                Some(HWND_BOTTOM),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
+            let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SANS_BOUGER);
         }
-        Self(w)
+        Self::Reduite(w)
     }
 }
 
-impl Drop for Derriere {
+impl Drop for Montree {
     fn drop(&mut self) {
-        // SAFETY: comme à l'ouverture. Si Jérémie l'a prise entre-temps, elle lui reste.
+        // SAFETY: comme à l'ouverture. Si elle a maintenant le clavier, elle reste devant.
         unsafe {
-            if GetForegroundWindow() != self.0 {
-                let _ = ShowWindowAsync(self.0, SW_SHOWMINNOACTIVE);
+            let active = GetForegroundWindow();
+            match *self {
+                Self::Reduite(w) if active != w => {
+                    let _ = ShowWindowAsync(w, SW_SHOWMINNOACTIVE);
+                }
+                Self::Couverte(w, devant) => {
+                    let _ = SetWindowPos(w, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SANS_BOUGER);
+                    if let Some(devant) = devant.filter(|_| active != w) {
+                        let _ = SetWindowPos(w, Some(devant), 0, 0, 0, 0, SANS_BOUGER);
+                        signaler(w);
+                    }
+                }
+                _ => {}
             }
         }
     }

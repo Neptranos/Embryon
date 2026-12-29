@@ -149,6 +149,12 @@ impl<M: Mains> Bureau<M> {
     /// Lit une application, sans la mettre devant.
     pub fn lire(&mut self, application: &str, cherche: &str) -> Result<Fait> {
         self.verifier()?;
+        let r = self.lire_ouverte(application, cherche);
+        self.mains.finir();
+        r
+    }
+
+    fn lire_ouverte(&mut self, application: &str, cherche: &str) -> Result<Fait> {
         let f = self.fenetre(application)?;
         if let Verdict::Interdit(r) = self.garde.juger(&Acte::Lire, &f, None) {
             bail!(r);
@@ -196,6 +202,7 @@ impl<M: Mains> Bureau<M> {
     pub fn agir(&mut self, d: &Demande, accord: Accord<'_>) -> Result<Fait> {
         self.verifier()?;
         let r = self.agir_sans_filet(d, accord);
+        self.mains.finir();
         if r.as_ref().is_err_and(|e| e.is::<Reprise>()) {
             self.reprise = true;
         }
