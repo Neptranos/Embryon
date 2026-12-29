@@ -49,6 +49,35 @@ fn regler_allure(a: Allure, debit: &str, volume: &str) -> anyhow::Result<Allure>
     Ok(Allure { debit, volume }.bornee())
 }
 
+/// Ce qui a changé et ce qui n'a pas changé, pour qu'elle n'annonce rien d'autre.
+fn decrire_allure(avant: Allure, apres: Allure) -> String {
+    let dire = |nom: &str, a: f32, b: f32, moins: &str, plus: &str| {
+        let sens = match b.total_cmp(&a) {
+            std::cmp::Ordering::Less => moins,
+            std::cmp::Ordering::Equal => "inchangé",
+            std::cmp::Ordering::Greater => plus,
+        };
+        format!("{nom} {sens} ({:.0} %)", b * 100.0)
+    };
+    format!(
+        "{}, {}, timbre inchangé",
+        dire(
+            "débit",
+            avant.debit,
+            apres.debit,
+            "plus lent",
+            "plus rapide"
+        ),
+        dire(
+            "volume",
+            avant.volume,
+            apres.volume,
+            "plus bas",
+            "plus fort"
+        ),
+    )
+}
+
 /// Ce qu'elle dit tout de suite avant une réflexion (`None`) ou un outil qui prend du temps.
 /// Les outils immédiats ne s'annoncent pas.
 fn annonce_orale(outil: Option<&str>, tour: usize) -> Option<&'static str> {
@@ -209,11 +238,8 @@ impl Voix {
                 value,
             });
         }
-        let etat = format!(
-            "débit {:.0} %, volume {:.0} %, timbre inchangé",
-            apres.debit * 100.0,
-            apres.volume * 100.0
-        );
+        let etat = decrire_allure(avant, apres);
+        tracing::info!("réglage de la voix : {etat}");
         Ok(if apres == avant {
             format!("rien n'a changé, le réglage est déjà au bout : {etat}")
         } else if self.session().is_none() {
@@ -677,5 +703,11 @@ mod tests {
         let bout = (0..9).fold(douce, |a, _| regler_allure(a, "plus_lent", "").unwrap());
         assert_eq!(regler_allure(bout, "plus_lent", "").unwrap(), bout);
         assert!(regler_allure(douce, "tendre", "").is_err());
+        // Un volume seul ne doit pas passer pour un débit plus lent.
+        let bas = regler_allure(Allure::default(), "", "plus_bas").unwrap();
+        assert_eq!(
+            decrire_allure(Allure::default(), bas),
+            "débit inchangé (100 %), volume plus bas (65 %), timbre inchangé"
+        );
     }
 }

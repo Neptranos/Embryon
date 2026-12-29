@@ -466,13 +466,32 @@ fn charger_modele<'e>(
     }
 }
 
-/// Place libre qu'il faut sur la carte pour brancher l'assistant : ~200 Mo pour lui, et de quoi
-/// absorber les pointes de Windows et des autres programmes (400 Mo relevés le 26/12).
-const PLACE_ASSISTANT: usize = 900 << 20;
-/// En dessous, la carte est trop pleine : rendre l'assistant, puis raccourcir le contexte.
-const PLACE_JUSTE: usize = 400 << 20;
+/// Place libre qu'il faut sur la carte pour brancher l'assistant ou allonger le contexte :
+/// ~300 Mo pour l'un ou l'autre, et de quoi rester au-dessus de `PLACE_JUSTE` ensuite.
+const PLACE_ASSISTANT: usize = 1_100 << 20;
+/// En dessous, une pointe de Windows ou d'un autre programme (400 Mo relevés le 26/12)
+/// remplirait la carte : rendre l'assistant, puis passer de 32K à 16K.
+const PLACE_JUSTE: usize = 700 << 20;
+/// En dessous, passer aussi à 8K (~120 Mo de plus seulement).
+const PLACE_FAIBLE: usize = 450 << 20;
 /// En dessous, il faut aussi déplacer des experts en RAM.
-const PLACE_CRITIQUE: usize = 200 << 20;
+const PLACE_CRITIQUE: usize = 300 << 20;
+/// Minutes de suite où la place doit être là avant de la reprendre.
+const MINUTES_ASSISTANT: u32 = 3;
+const MINUTES_REPRISE: u32 = 10;
+
+/// Taille du contexte selon la place libre du moment (`None` : garder celle-ci). `pleine` et
+/// `aise` : minutes de suite passées avec trop peu, ou assez de place.
+fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> {
+    let trop_long = (n > 16_384 && libre < PLACE_JUSTE) || (n > 8_192 && libre < PLACE_FAIBLE);
+    if trop_long && pleine >= 2 {
+        Some(n / 2)
+    } else if (8_192..32_768).contains(&n) && libre >= PLACE_ASSISTANT && aise >= MINUTES_REPRISE {
+        Some(n * 2)
+    } else {
+        None
+    }
+}
 
 /// Branche le petit modèle qui fait écrire plus vite, s'il est là et si la carte a la place.
 fn brancher_assistant<'m>(
@@ -1358,7 +1377,8 @@ fn run(
         let mut retained = Vec::new();
         {
             let mut expert_actif: Option<usize> = None;
-            let mut carte_pleine = 0;
+            let mut carte_pleine = 0u32;
+            let mut carte_aise = 0u32;
             let mut carte_vide = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
@@ -1551,7 +1571,11 @@ fn run(
                             carte_pleine = 0;
                             continue;
                         }
-                        brancher_assistant(&engine, cfg, spec, &mut session);
+                        let aise = libre.is_some_and(|l| l >= PLACE_ASSISTANT);
+                        carte_aise = if aise { carte_aise + 1 } else { 0 };
+                        if carte_aise >= MINUTES_ASSISTANT {
+                            brancher_assistant(&engine, cfg, spec, &mut session);
+                        }
                         let auto = spec.moe_couches_ram.is_none()
                             && !spec.moe_on_cpu
                             && spec.file != cfg.reflex.file;
@@ -1560,7 +1584,7 @@ fn run(
                         let large = auto
                             && couches_ram > 0
                             && libre.is_some_and(|l| {
-                                l > poids.experts_des_couches(couches_ram) + (700 << 20)
+                                l > poids.experts_des_couches(couches_ram) + PLACE_ASSISTANT
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
                         if (auto
@@ -1581,14 +1605,19 @@ fn run(
                             etat = Some(session.sauver());
                             break;
                         }
-                        if carte_pleine >= 2 && spec.n_ctx == 0 && ctx_max > 8192 {
+                        let nouvelle = libre
+                            .filter(|_| spec.n_ctx == 0 && spec.n_gpu_layers > 0)
+                            .and_then(|l| contexte_adapte(ctx_max, l, carte_pleine, carte_aise))
+                            .filter(|&n| n <= model.contexte_entraine());
+                        if let Some(taille) = nouvelle {
                             carte_pleine = 0;
+                            carte_aise = 0;
                             if let Some(i) = expert_actif.take() {
                                 session.clear_lora(&mut experts[i].1)?;
                             }
                             let copie = session.sauver();
                             drop(session);
-                            ctx_max /= 2;
+                            ctx_max = taille;
                             session = ouvrir_session(&model, &mut ctx_max)?;
                             n_ctx = Some(ctx_max);
                             session.set_stop(Some(Arc::clone(&signaux.stop)));
@@ -1599,7 +1628,10 @@ fn run(
                                 deleguees.clear();
                                 prechauffer(&mut session);
                             }
-                            tracing::warn!("carte pleine : contexte réduit à {ctx_max} tokens");
+                            tracing::info!(
+                                "place sur la carte : {libre:?} octets libres, contexte de \
+                                 {ctx_max} tokens"
+                            );
                             continue;
                         }
                         // Contexte bientôt plein : résumer maintenant, pas quand il attendra.
@@ -1761,6 +1793,21 @@ fn run(
                             contexte: notes,
                         } => {
                             emit(Event::Debut { id });
+                            // Une conversation sans pause ne passe jamais par le temps mort :
+                            // rendre l'assistant ici aussi, avant que la carte soit pleine.
+                            let libre = engine.gpu_free_memory();
+                            if let Some(l) = libre {
+                                tracing::info!(
+                                    "carte : {} Mo libres, contexte de {ctx_max} tokens, \
+                                     assistant : {}",
+                                    l >> 20,
+                                    session.acceleree()
+                                );
+                            }
+                            if session.acceleree() && libre.is_some_and(|l| l < PLACE_JUSTE) {
+                                tracing::info!("carte presque pleine : assistant débranché");
+                                session.ralentir();
+                            }
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
@@ -2804,6 +2851,25 @@ fn dans_la_nuit(heure: u32, debut: u32, fin: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_contexte_suit_la_place_libre() {
+        const MO: usize = 1 << 20;
+        // Une pointe d'une minute ne change rien ; deux minutes de suite, si.
+        assert_eq!(contexte_adapte(32_768, 600 * MO, 1, 0), None);
+        assert_eq!(contexte_adapte(32_768, 600 * MO, 2, 0), Some(16_384));
+        // 8K ne rend presque rien : seulement si la carte est vraiment pleine.
+        assert_eq!(contexte_adapte(16_384, 600 * MO, 5, 0), None);
+        assert_eq!(contexte_adapte(16_384, 400 * MO, 2, 0), Some(8_192));
+        assert_eq!(contexte_adapte(8_192, 0, 9, 0), None);
+        // La place revient : il reprend sa taille, par paliers.
+        assert_eq!(contexte_adapte(8_192, 1_200 * MO, 0, 9), None);
+        assert_eq!(contexte_adapte(8_192, 1_200 * MO, 0, 10), Some(16_384));
+        assert_eq!(contexte_adapte(16_384, 1_200 * MO, 0, 10), Some(32_768));
+        assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
+        // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
+        assert_eq!(contexte_adapte(16_384, 900 * MO, 0, 0), None);
+    }
 
     fn message() -> Request {
         Request::Send {

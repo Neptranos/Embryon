@@ -1259,7 +1259,8 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "regler_voix",
                 "Change vraiment ta voix parlée : son débit et son volume, dès ta prochaine phrase \
-                 et jusqu'à nouvel ordre. « Plus doucement » veut souvent dire les deux. Le timbre \
+                 et jusqu'à nouvel ordre. « Plus doucement » veut souvent dire les deux : donne alors debit ET volume. N'annonce \
+                 que ce que le résultat dit avoir changé. Le timbre \
                  et l'émotion ne se règlent pas : dis-le si c'est ce qu'il demande.",
                 vec![
                     ToolParam {

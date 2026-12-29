@@ -311,13 +311,14 @@ pub fn ram_libre() -> Option<usize> {
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
 /// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
-/// égale (~1,15 Go en tout, lots de 288). Il reste alors 500 Mo pour le bureau ; le lecteur
-/// d'images va sur le processeur s'il n'a pas la place.
+/// égale. Avec 32K il doit rester ~900 Mo : les autres programmes prennent jusqu'à 400 Mo de
+/// plus par moments (29/12), et une carte pleine fait tomber le pilote. L'agent rend ou reprend
+/// de la place ensuite, selon ce qui est libre.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_700 * MO => 32_768,
+        Some(l) if l >= 1_900 * MO => 32_768,
         Some(l) if l >= 1_450 * MO => 16_384,
         _ => 8_192,
     }
@@ -392,6 +393,11 @@ impl<'e> Model<'e> {
         let n = taille_auto(libre).min(self.model.n_ctx_train().max(512));
         tracing::info!("contexte : {n} tokens (mémoire libre : {libre:?})");
         n
+    }
+
+    /// Plus grand contexte pour lequel le modèle est fait.
+    pub fn contexte_entraine(&self) -> u32 {
+        self.model.n_ctx_train()
     }
 
     /// Mémoire libre sur la carte graphique.

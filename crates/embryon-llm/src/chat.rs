@@ -1409,7 +1409,7 @@ impl<'e> Model<'e> {
             .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", mmproj.display()))?;
         // Carte presque pleine : lire les images sur le processeur (plus lent). Déborder
         // ferait mourir tout le programme dans le pilote (mesuré sur la RX 6900 XT, 25/12).
-        let besoin = std::fs::metadata(mmproj).map_or(0, |m| m.len() as usize) + (700 << 20);
+        let besoin = std::fs::metadata(mmproj).map_or(0, |m| m.len() as usize) + (1_000 << 20);
         let sur_carte = self.memoire_libre().is_none_or(|l| l >= besoin);
         if !sur_carte {
             tracing::warn!("lecteur d'images sur le processeur : carte graphique presque pleine");
