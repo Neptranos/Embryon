@@ -12,6 +12,7 @@
 //! Modules légers, sans moteur : [`wake`] (phrase d'éveil), [`resample`] (mono 16 kHz),
 //! [`micro`] (option `micro`), [`text`], [`dialogue`].
 
+pub mod allure;
 pub mod coupure;
 pub mod dialogue;
 pub mod graphie;

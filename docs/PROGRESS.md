@@ -16,7 +16,7 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | suite du tour du produit : attente annoncée, état de son corps ; place sur la carte à régler avec les mesures du PC | en cours, pas de PR |
+| `lytwp4` | suite du tour du produit et défauts vus sur le PC le 29/12 : voix réglable, histoire en entier, matériel connu, réponse vide, attente annoncée, Tidal lancé une seule fois | essayé sur de petits modèles ; à revoir sur le PC |
 | `t7z5f8` (PR 10) | naissance | à ramener sur `main` ; à accepter par Jérémie |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)

@@ -5,6 +5,8 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
 - `bavard.gguf` ne finit presque jamais sa réponse ;
 - `bref.gguf` la finit au bout de quelques dizaines de lettres ;
 - `muet.gguf` la finit aussitôt, sans rien écrire ;
+- `pensif.gguf` réfléchit en majuscules, puis finit son tour sans fermer sa réflexion ; une fois
+  la réflexion fermée, il répond en minuscules ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -54,7 +56,7 @@ def fermer(w: gguf.GGUFWriter) -> None:
     w.close()
 
 
-def fabriquer(chemin: Path, longueur: int) -> None:
+def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
     jetons = vocabulaire()
     n = len(jetons)
 
@@ -77,9 +79,12 @@ def fabriquer(chemin: Path, longueur: int) -> None:
     sortie[n - len(LETTRES):] = 0.0
     fin = [t for t, _ in jetons].index("<turn|>")
     sortie[fin] = math.log(len(LETTRES) / longueur) / DIM
+    entree = np.ones((n, DIM), dtype=np.float32)
+    if pensif:
+        entree, sortie = poids_pensif([t for t, _ in jetons], longueur)
     zero = np.zeros((DIM, DIM), dtype=np.float32)
     un = np.ones(DIM, dtype=np.float32)
-    w.add_tensor("token_embd.weight", np.ones((n, DIM), dtype=np.float32))
+    w.add_tensor("token_embd.weight", entree)
     w.add_tensor("output_norm.weight", un)
     w.add_tensor("output.weight", sortie)
     for nom in ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_down", "ffn_up"):
@@ -87,6 +92,28 @@ def fabriquer(chemin: Path, longueur: int) -> None:
     for nom in ("attn_norm", "ffn_norm"):
         w.add_tensor(f"blk.0.{nom}.weight", un)
     fermer(w)
+
+
+def poids_pensif(noms: list, longueur: int) -> tuple:
+    """Le jeton suivant ne dépend que du dernier : pensée, réponse, ou autre chose.
+
+    Quatre lettres seulement : la fin, plus rare, serait écartée du tirage sinon."""
+    pensee, reponse, autre = 0, 1, 2
+    majuscules = [i for i, t in enumerate(noms) if len(t) == 1 and "A" <= t <= "D"]
+    minuscules = [i for i, t in enumerate(noms) if len(t) == 1 and "a" <= t <= "d"]
+    ouvre, ferme, fin = (noms.index(t) for t in ("<|channel>", "<channel|>", "<turn|>"))
+    entree = np.zeros((len(noms), DIM), dtype=np.float32)
+    entree[:, autre] = 1.0
+    for etat, membres in ((pensee, [ouvre, *majuscules]), (reponse, [ferme, *minuscules])):
+        entree[membres] = 0.0
+        entree[membres, etat] = 1.0
+    sortie = np.full((len(noms), DIM), -30.0, dtype=np.float32)
+    sortie[majuscules, pensee] = 0.0
+    sortie[minuscules, reponse] = 0.0
+    sortie[fin, [pensee, reponse]] = math.log(len(minuscules) / longueur)
+    sortie[ouvre, autre] = 0.0
+    # La normalisation multiplie par racine(DIM) un état qui n'a qu'une case à 1.
+    return entree, sortie / math.sqrt(DIM)
 
 
 def fabriquer_glissant(chemin: Path, fenetre: int) -> None:
@@ -136,4 +163,5 @@ if __name__ == "__main__":
     fabriquer(dossier / "bavard.gguf", 1_000_000)
     fabriquer(dossier / "bref.gguf", 60)
     fabriquer(dossier / "muet.gguf", 1e-6)
+    fabriquer(dossier / "pensif.gguf", 10, pensif=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

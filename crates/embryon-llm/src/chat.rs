@@ -1172,6 +1172,8 @@ impl<'m> ChatSession<'m> {
         // Ses dernières pensées, pour voir si elles se répètent.
         let mut rumine = String::new();
         let mut boucle = false;
+        // Réflexion refermée d'office parce qu'il finissait son tour dedans.
+        let mut refermee = false;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -1183,6 +1185,22 @@ impl<'m> ChatSession<'m> {
             let tok = match fin_pensee {
                 Some(f) if dans_pensee && (boucle || pensees >= budget) => f,
                 _ => self.sampler.sample(&self.ctx, last_idx),
+            };
+            // Il finit parfois son tour sans avoir fermé sa réflexion : rien ne serait montré.
+            // On la ferme à sa place, une fois, et il écrit sa réponse avec elle sous les yeux.
+            let tok = match fin_pensee {
+                Some(f)
+                    if dans_pensee && !refermee && call.is_none() && {
+                        vocab.is_eog(tok)
+                            || vocab.token_to_piece(tok, true, None)
+                                == self.famille.fin_tour().as_bytes()
+                    } =>
+                {
+                    tracing::info!("tour fini pendant la réflexion ({pensees} tokens) : fermée");
+                    refermee = true;
+                    f
+                }
+                _ => tok,
             };
             self.sampler.accept(tok);
             gen += 1;

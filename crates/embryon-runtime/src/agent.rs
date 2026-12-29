@@ -540,6 +540,8 @@ fn ouvrir_session<'m>(
 struct Discussion {
     cfg: Config,
     charte: String,
+    /// L'ordinateur où elle vit, en une ligne.
+    ordinateur: String,
     reflexion: usize,
     fil: Fil,
     groupes: BTreeSet<&'static str>,
@@ -603,7 +605,11 @@ const SUITES_MAX: usize = 2;
 
 impl Discussion {
     fn systeme(&self, tools: Option<&dyn ToolBox>) -> String {
-        let mut s = self.charte.clone();
+        let mut s = format!(
+            "{}\n\nTu tournes sur l'ordinateur de Jérémie : {}. S'il demande où tu tournes ou \
+             avec quel matériel, dis-le précisément.",
+            self.charte, self.ordinateur
+        );
         if let Some(t) = tools {
             s.push_str("\n\n");
             s.push_str(&t.consignes());
@@ -1188,6 +1194,17 @@ fn run(
     let mut disc = Discussion {
         cfg: cfg.clone(),
         charte,
+        ordinateur: embryon_esprit::ordinateur(
+            engine
+                .devices()
+                .into_iter()
+                .find(|d| d.is_gpu)
+                .map(|d| {
+                    let go = (d.memory_total as f64 / (1u64 << 30) as f64).round();
+                    format!("{} ({go} Go)", d.description)
+                })
+                .as_deref(),
+        ),
         reflexion: 0,
         fil: Fil::default(),
         groupes: BTreeSet::new(),
