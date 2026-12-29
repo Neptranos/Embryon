@@ -476,6 +476,11 @@ principe et non comme règle. C'est donc elle qui juge quand voir aide, sans tab
 - **Voix** : les dessins et les icônes ne se disent pas. Au passage, un bloc de code était lu à voix haute ligne par
   ligne : le découpage en phrases séparait les ``` du reste. `SentenceSplitter` retient maintenant qu'il y est.
 
+- **Défaut trouvé par la CI, sans lien avec les images** : quand elle intervient et qu'il se tait aussitôt, le détecteur
+  rapide entend encore sa voix un moment ; elle suspendait sa phrase, parfois pour de bon. Elle ne cède maintenant que
+  s'il y a eu du son après la seconde et demie de politesse (`Listener::parle_apres_politesse`). Reproduit avec les
+  vrais modèles : 5 suspensions à tort sur 20 essais avant, 0 sur 14 après ; s'il continue, elle se tait toujours.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
