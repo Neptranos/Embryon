@@ -1,5 +1,5 @@
 //! Un modèle qui finit son tour sans fermer sa réflexion doit quand même répondre.
-//! Modèle : scripts/dev/modele-minuscule.py (`pensif.gguf`).
+//! Modèles : scripts/dev/modele-minuscule.py (`pensif.gguf`, `distrait.gguf`).
 
 use std::path::PathBuf;
 
@@ -39,4 +39,31 @@ fn un_tour_fini_en_pleine_reflexion_donne_une_reponse() {
         .filter(|_| s.ask("Pourquoi ?", 400, |_| {}).unwrap().0.is_empty())
         .count();
     assert_eq!(vides, 10);
+}
+
+/// Il écrit, ferme une réflexion jamais ouverte (son texte est donc effacé), puis s'arrête.
+#[test]
+fn un_texte_efface_ne_laisse_pas_une_reponse_vide() {
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/distrait.gguf");
+    let engine = Engine::new(false).unwrap();
+    let options = LoadOptions {
+        n_gpu_layers: 0,
+        ..Default::default()
+    };
+    let model = engine.load(&modele, &options).unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let mut s = model.chat(&opts, "Tu es Embryon.", 1.0).unwrap();
+    s.preparer("Tu es Embryon.", &[], Vec::new(), 2048);
+    s.plafonner_reflexion(2048);
+    let mut effacees = 0;
+    for _ in 0..10 {
+        let (texte, stats) = s.ask("Pourquoi ?", 400, |_| {}).unwrap();
+        effacees += usize::from(stats.efface > 0);
+        assert!(!texte.is_empty(), "réponse vide : {stats:?}");
+    }
+    assert!(effacees > 0, "il doit effacer un texte");
 }
