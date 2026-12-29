@@ -606,3 +606,15 @@ tokens lus, réfléchis et écrits, et les durées, sans aucun texte.
   contexte.
 - **Écran en direct** : la note part avec chaque message, l'image seulement s'il parle de ce qui est à l'écran.
   Carte pleine, le lecteur d'images est sur le processeur : une image par message ferait attendre à chaque réponse.
+
+## Conscience de son monde, habitudes (26/12)
+
+Après son premier essai, Jérémie : « il manque de conscience de son environnement… le monde informatique
+dans lequel il vit » et « l'avatar, c'est son corps ». `embryon-esprit/src/conscience.rs` sépare « moi »
+(corps de lumière, voix, oreilles, yeux, regard, mémoire, cerveau, à la première personne, description du
+corps commune avec l'avatar) de « autour de moi » (machine, outils, fenêtres non privées, projets, limites,
+droits). Une panne se remarque seule (délai dépassé ou deux échecs) ; elle prévient dès 5 s d'attente.
+L'invite ne reçoit qu'une ligne, et seulement quand quelque chose change ; le reste se lit à la demande.
+`habitudes.rs` : ses habitudes à lui par simples comptes, sans le modèle (démarrage, action d'avant,
+tranche de deux heures) ; établie à 70 % sur 3 jours ; proposée d'abord, faite seule après son oui, tue
+après un non, oubliée sous 40 %. Coffre, clé `habitudes_routines`, visible et effaçable.

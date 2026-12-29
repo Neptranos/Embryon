@@ -14,7 +14,7 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet (PR 16) | essayé sur de petits modèles ; rien d'essayé sur la carte |
+| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet, conscience de son environnement et habitudes (PR 16), images dans les réponses (PR 20), voix Phonon | essayé sur de petits modèles ; rien d'essayé sur la carte |
 | `t7z5f8` (PR 10) | naissance | vient après, par-dessus |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
