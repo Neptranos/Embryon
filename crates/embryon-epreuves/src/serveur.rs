@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,8 @@ pub struct Serveur {
     fini: Arc<AtomicBool>,
     /// La surveillance a arrêté le serveur.
     ram_epuisee: Arc<AtomicBool>,
+    /// Millisecondes passées à l'arrêt depuis le démarrage.
+    arrets: Arc<AtomicU64>,
     adresse: SocketAddr,
     modele: PathBuf,
     reglages: Reglages,
@@ -143,6 +145,7 @@ impl Serveur {
             processus: Arc::new(Mutex::new(processus)),
             fini: Arc::default(),
             ram_epuisee: Arc::default(),
+            arrets: Arc::default(),
             adresse: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             modele: modele.to_path_buf(),
             reglages,
@@ -167,6 +170,7 @@ impl Serveur {
         }
         let (_, infos) = s.requete("GET", "/props", None)?;
         s.version = infos["build_info"].as_str().unwrap_or("?").to_owned();
+        s.surveiller_arrets();
         Ok(s)
     }
 
@@ -188,6 +192,31 @@ impl Serveur {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
+
+    /// Mesure le temps où le serveur est suspendu (pause pour refroidir la carte). En marche, il
+    /// répond à /health en quelques millisecondes, même en plein calcul.
+    fn surveiller_arrets(&self) {
+        let (fini, arrets, adresse) = (
+            Arc::clone(&self.fini),
+            Arc::clone(&self.arrets),
+            self.adresse,
+        );
+        const PAS: Duration = Duration::from_millis(100);
+        std::thread::spawn(move || {
+            while !fini.load(Ordering::SeqCst) {
+                let debut = Instant::now();
+                std::thread::sleep(PAS);
+                if echanger(adresse, "GET", "/health", None).is_err() {
+                    continue;
+                }
+                let retard = debut.elapsed().saturating_sub(PAS);
+                // Les pauses durent environ deux secondes.
+                if retard > Duration::from_millis(500) {
+                    arrets.fetch_add(retard.as_millis() as u64, Ordering::SeqCst);
+                }
             }
         });
     }
@@ -215,19 +244,28 @@ impl Serveur {
     }
 
     fn requete(&self, methode: &str, chemin: &str, corps: Option<&Value>) -> Result<(u16, Value)> {
-        let mut flux = TcpStream::connect_timeout(&self.adresse, Duration::from_secs(5))?;
-        flux.set_read_timeout(Some(Duration::from_secs(3600)))?;
-        let corps = corps.map(Value::to_string).unwrap_or_default();
-        write!(
-            flux,
-            "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{corps}",
-            corps.len()
-        )?;
-        let mut reponse = Vec::new();
-        flux.read_to_end(&mut reponse)?;
-        lire_reponse(&reponse)
+        echanger(self.adresse, methode, chemin, corps)
     }
+}
+
+fn echanger(
+    adresse: SocketAddr,
+    methode: &str,
+    chemin: &str,
+    corps: Option<&Value>,
+) -> Result<(u16, Value)> {
+    let mut flux = TcpStream::connect_timeout(&adresse, Duration::from_secs(5))?;
+    flux.set_read_timeout(Some(Duration::from_secs(3600)))?;
+    let corps = corps.map(Value::to_string).unwrap_or_default();
+    write!(
+        flux,
+        "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{corps}",
+        corps.len()
+    )?;
+    let mut reponse = Vec::new();
+    flux.read_to_end(&mut reponse)?;
+    lire_reponse(&reponse)
 }
 
 /// Sépare le code et le corps JSON d'une réponse HTTP complète.
@@ -290,12 +328,19 @@ impl Modele for Serveur {
     }
 
     fn repondre(&mut self, e: &Epreuve) -> Result<Reponse> {
-        let contenu = match &e.image {
-            None => json!(e.consigne),
-            Some(i) => json!([
-                {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{i}")}},
-                {"type": "text", "text": e.consigne},
-            ]),
+        let contenu = if e.images.is_empty() {
+            json!(e.consigne)
+        } else {
+            let mut v = Vec::new();
+            for i in &e.images {
+                if !i.legende.is_empty() {
+                    v.push(json!({"type": "text", "text": i.legende}));
+                }
+                let url = format!("data:image/jpeg;base64,{}", i.jpeg);
+                v.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+            v.push(json!({"type": "text", "text": e.consigne}));
+            Value::Array(v)
         };
         let mut demande = json!({
             "messages": [
@@ -314,6 +359,7 @@ impl Modele for Serveur {
             demande["parallel_tool_calls"] = json!(true);
         }
         let debut = Instant::now();
+        let arrets = self.arrets.load(Ordering::SeqCst);
         let (code, r) = self
             .requete("POST", "/v1/chat/completions", Some(&demande))
             .map_err(|e| {
@@ -352,11 +398,13 @@ impl Modele for Serveur {
                 .collect();
             texte = juge::ecrire_appels(&appels, &texte);
         }
+        let arrets = self.arrets.load(Ordering::SeqCst) - arrets;
         Ok(Reponse {
             texte,
             jetons: r["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize,
             duree: debut.elapsed().as_secs_f64(),
             lecture: r["timings"]["prompt_ms"].as_f64().unwrap_or(0.0) / 1000.0,
+            pause: arrets as f64 / 1000.0,
             coupee: choix["finish_reason"] == "length",
         })
     }

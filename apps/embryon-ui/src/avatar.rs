@@ -20,6 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use embryon_avatar::apprentissage::{parle_de_la_lumiere, Carnet, Essai};
+use embryon_avatar::ecrans::{self, Maison, Moniteur};
+use embryon_avatar::geste::Repertoire;
 use embryon_avatar::hasard::Hasard;
 use embryon_avatar::{pointage, regard};
 use embryon_avatar::{
@@ -32,6 +35,11 @@ use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl};
+
+/// Réponse quand la lumière est rangée.
+const RANGEE: &str = "ta lumière est rangée en ce moment : \
+     dis-le-lui simplement et propose de la réafficher ; s'il est d'accord, réaffiche-la \
+     (action afficher) puis fais ce qu'il a demandé";
 
 /// Une remarque de l'avatar reste connue du modèle pendant ce temps.
 const REMARQUE_S: f64 = 300.0;
@@ -51,17 +59,38 @@ struct Etat {
     dernier_message: f64,
     attente_coup: Option<f64>,
     remarque: Option<(String, f64)>,
-    /// Écran principal entier (pixels physiques), pour placer ce qu'elle montre.
+    /// L'écran où elle est, entier (pixels physiques).
     ecran: Rect,
+    /// Tous les écrans, de gauche à droite.
+    ecrans: Vec<Moniteur>,
+    /// Celui où elle vit.
+    maison: Maison,
+    /// L'écran du dernier coup d'œil.
+    ecran_vu: Rect,
     echelle: f32,
     derniere_sortie: Option<Sortie>,
     /// Repli quand l'inactivité ne peut pas être lue au système.
     dernier_curseur: Option<(Vec2, f64)>,
+    /// Ce qu'elle a appris de sa lumière (gardé dans le coffre).
+    carnet: Carnet,
+    /// Ses gestes gardés (coffre).
+    gestes: Repertoire,
+    /// Le temps qu'il fait, en clair (contexte de ses réglages).
+    meteo: Option<String>,
 }
+
+/// Clé du coffre où se garde le carnet de sa lumière (les habitudes s'écrivent seules).
+const CLE_CARNET: &str = "habitudes_lumiere";
+/// Clé du coffre de ses gestes.
+const CLE_GESTES: &str = "habitudes_gestes";
+/// Ce que Jérémie écrit dans ce délai après un geste en est la réaction.
+const REACTION_GESTE_S: i64 = 120;
 
 /// L'avatar.
 pub struct Avatar {
     cfg: AvatarConfig,
+    /// Le cœur donne ses cadres x d'abord (Qwen4) plutôt que y (Gemma 4).
+    x_d_abord: bool,
     perception: PerceptionConfig,
     app: AppHandle,
     capteurs: Arc<Capteurs>,
@@ -74,6 +103,7 @@ pub struct Avatar {
 impl Avatar {
     pub fn new(
         cfg: AvatarConfig,
+        coeur: embryon_core::Coeur,
         perception: PerceptionConfig,
         app: AppHandle,
         capteurs: Arc<Capteurs>,
@@ -91,12 +121,19 @@ impl Avatar {
             attente_coup: None,
             remarque: None,
             ecran: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+            ecrans: Vec::new(),
+            maison: Maison::default(),
+            ecran_vu: Rect::new(0.0, 0.0, 1920.0, 1080.0),
             echelle: 1.0,
             derniere_sortie: None,
             dernier_curseur: None,
+            carnet: Carnet::default(),
+            gestes: Repertoire::default(),
+            meteo: None,
         };
         Arc::new(Self {
             cfg,
+            x_d_abord: coeur == embryon_core::Coeur::Qwen4,
             perception,
             app,
             capteurs,
@@ -188,6 +225,25 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         match ev {
+            Event::Ready { .. } => {
+                if let Some(a) = self.agent.get() {
+                    for key in [CLE_CARNET, CLE_GESTES] {
+                        a.send(Request::Meta { key: key.into() });
+                    }
+                }
+            }
+            Event::Meta { key, value } if key == CLE_CARNET => {
+                e.carnet = Carnet::depuis_json(value.as_deref());
+                return false;
+            }
+            Event::Meta { key, value } if key == CLE_GESTES => {
+                e.gestes = Repertoire::depuis_json(value.as_deref());
+                return false;
+            }
+            Event::Humeur { fond } => {
+                e.cerveau.humeur_de_repos(*fond);
+                return false;
+            }
             Event::Unlocked { .. } => e.eveillee = true,
             Event::Closed { .. } => e.eveillee = false,
             Event::Reflexion => {
@@ -204,7 +260,19 @@ impl Avatar {
                     e.activite_fin = Some(t + 30.0);
                 }
             }
-            Event::Answer { .. } | Event::Echec { .. } | Event::Error { .. } => {
+            Event::Answer { text, .. } => {
+                e.activite_fin = Some(t + 1.0);
+                // Ce qu'elle vient d'écrire colore son humeur.
+                let (v, en, confiance) = embryon_avatar::humeur::lire_texte(text);
+                if confiance > 0.0 {
+                    e.cerveau.ressentir(v, en, 0.5 * confiance);
+                }
+            }
+            Event::Echec { .. } => {
+                e.activite_fin = Some(t + 1.0);
+                e.cerveau.ressentir(-0.4, 0.4, 0.4);
+            }
+            Event::Error { .. } => {
                 e.activite_fin = Some(t + 1.0);
             }
             Event::CoupDOeil { reponse } => {
@@ -243,31 +311,81 @@ impl Avatar {
 
     /// Jérémie envoie un message : elle se tourne vers lui. Renvoie la note à joindre
     /// au message si elle vient de lui dire quelque chose d'elle-même.
-    pub fn message_envoye(&self) -> Option<String> {
+    /// Elle sait aussi où en est sa lumière (rangée, placée quelque part).
+    pub fn message_envoye(&self, texte: &str) -> Option<String> {
         let t = self.t();
+        let visible = self.visible();
         let mut e = self.etat.lock().unwrap();
         e.dernier_message = t;
         e.activite = Activite::Reflechit;
         e.activite_fin = Some(t + 30.0);
         e.cycle.reveiller(t);
-        let r = e.remarque.take()?;
-        (t - r.1 < REMARQUE_S).then(|| {
-            format!(
-                "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)",
-                r.0
-            )
-        })
+        let mut notes = Vec::new();
+        // Il parle de sa lumière : c'est peut-être son avis sur son dernier réglage.
+        if parle_de_la_lumiere(texte) {
+            if e.carnet.avis(texte, chrono::Utc::now().timestamp()) {
+                let json = e.carnet.vers_json();
+                self.garder_carnet(json);
+            }
+            let appris = e.carnet.resume(6);
+            if !appris.is_empty() {
+                notes.push(format!(
+                    "(Ce que tu sais de ta lumière, tes réglages et ses avis : {appris}. \
+                     Apprends-en : ajuste-la selon ce qu'il aime.)"
+                ));
+            }
+        }
+        // Juste après un de ses gestes : c'est sa réaction.
+        if e.gestes
+            .avis(texte, chrono::Utc::now().timestamp(), REACTION_GESTE_S)
+        {
+            let json = e.gestes.vers_json();
+            self.garder(CLE_GESTES, json);
+            notes.push(
+                "(Il vient de voir ton dernier geste : ce message en est peut-être sa réaction, \
+                 retenue avec ce geste.)"
+                    .to_string(),
+            );
+        }
+        if !visible {
+            notes.push(
+                "(Ta lumière est rangée en ce moment : elle n'est pas sur son écran. \
+                 Si sa demande la concerne, propose de la réafficher.)"
+                    .to_string(),
+            );
+        } else if e.cerveau.placement().is_some() {
+            notes.push("(Ta lumière reste à l'endroit où tu l'as placée.)".to_string());
+        }
+        if let Some(r) = e.remarque.take() {
+            if t - r.1 < REMARQUE_S {
+                notes.push(format!(
+                    "(Il y a peu, en regardant son écran, tu lui as dit de toi-même : « {} »)",
+                    r.0
+                ));
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 
     /// Outil « montrer » : éclaire une zone vue dans la dernière capture de l'écran.
-    pub fn montrer(&self, cadre: &[f64], libelle: &str) -> anyhow::Result<()> {
+    pub fn montrer(
+        &self,
+        cadre: &[f64],
+        libelle: &str,
+        ecran: Option<[i32; 4]>,
+    ) -> anyhow::Result<()> {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         if !e.visible {
-            anyhow::bail!("ton avatar est caché : Jérémie l'a rangé");
+            anyhow::bail!(RANGEE);
         }
-        let zone = pointage::depuis_box_2d(cadre, e.ecran).ok_or_else(|| {
-            anyhow::anyhow!("cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000")
+        let cadre = pointage::cadre_lu(self.x_d_abord, cadre);
+        let ecran = ecran.map_or(e.ecran, rect);
+        let zone = pointage::depuis_box_2d(&cadre, ecran).ok_or_else(|| {
+            anyhow::anyhow!(pointage::consigne_pour(
+                self.x_d_abord,
+                "cadre invalide : il faut [y1, x1, y2, x2] de 0 à 1000"
+            ))
         })?;
         e.cerveau.montrer(
             Cible {
@@ -278,6 +396,258 @@ impl Avatar {
             10.0,
         );
         Ok(())
+    }
+
+    /// Outil « changer_apparence » : Embryon règle sa lumière elle-même, dans le cadre.
+    pub fn changer_apparence(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let t = self.t();
+        let retour = args
+            .get("automatique")
+            .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("oui"));
+        let mut e = self.etat.lock().unwrap();
+        if retour {
+            e.cerveau.choisir_apparence(Default::default(), t, 0.0);
+            drop(e);
+            self.journal("apparence : retour à l'automatique".into());
+            return Ok("ta lumière suit de nouveau ton humeur toute seule".into());
+        }
+        let (a, duree, notes) = embryon_avatar::apparence::depuis_outil(args)?;
+        if a.est_vide() {
+            return Err("aucun réglage donné".into());
+        }
+        e.cerveau.choisir_apparence(a.clone(), t, duree * 60.0);
+        // Elle note ce réglage, son contexte et pourquoi : c'est ainsi qu'elle apprend.
+        let deja = e.carnet.resume(6);
+        let reglage = decrire_reglage(args);
+        let contexte = self.contexte(&e);
+        let pourquoi = args
+            .get("pourquoi")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        e.carnet.noter(Essai {
+            quand: chrono::Utc::now().timestamp(),
+            reglage: reglage.clone(),
+            pourquoi,
+            contexte,
+            avis: None,
+        });
+        let json = e.carnet.vers_json();
+        drop(e);
+        self.garder_carnet(json);
+        self.journal(format!("apparence choisie pour {duree:.0} min : {reglage}"));
+        let mut r =
+            format!("ta lumière change (pendant {duree:.0} min, puis retour à l'automatique)");
+        if !notes.is_empty() {
+            r.push_str(" ; dans le cadre : ");
+            r.push_str(&notes.join(", "));
+        }
+        if !deja.is_empty() {
+            r.push_str(&format!(
+                ". Tes réglages précédents et ce que Jérémie en a dit : {deja}. \
+                 Sers-t'en (tu peux réajuster tout de suite)"
+            ));
+        }
+        Ok(r)
+    }
+
+    /// Contexte d'un réglage : humeur, moment, météo.
+    fn contexte(&self, e: &Etat) -> String {
+        use chrono::Timelike;
+        let h = e.cerveau.humeur();
+        let humeur = match (h.valence, h.energie) {
+            (v, _) if v > 0.3 => "joyeuse",
+            (v, _) if v < -0.3 => "morose",
+            (_, en) if en > 0.7 => "vive",
+            (_, en) if en < 0.3 => "calme",
+            _ => "sereine",
+        };
+        let heure = chrono::Local::now().hour();
+        let moment = match heure {
+            5..=10 => "matin",
+            11..=13 => "midi",
+            14..=17 => "après-midi",
+            18..=21 => "soir",
+            _ => "nuit",
+        };
+        let mut c = format!("{humeur}, {moment}");
+        if let Some(m) = &e.meteo {
+            c.push_str(", ");
+            c.push_str(m);
+        }
+        c
+    }
+
+    fn garder_carnet(&self, json: String) {
+        self.garder(CLE_CARNET, json);
+    }
+
+    fn garder(&self, cle: &str, json: String) {
+        if let Some(a) = self.agent.get() {
+            a.send(Request::SetMeta {
+                key: cle.into(),
+                value: json,
+            });
+        }
+    }
+
+    /// Outil « faire_un_geste » : composer un geste (étapes), le garder sous un nom,
+    /// ou rejouer un geste gardé. Toujours dans le cadre ; rien n'est lancé.
+    pub fn geste(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let texte = |k: &str| {
+            args.get(k)
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.trim().to_string(),
+                    autre => autre.to_string(),
+                })
+                .unwrap_or_default()
+        };
+        if !self.visible() {
+            return Err(RANGEE.into());
+        }
+        let nom = texte("nom").to_lowercase();
+        let etapes = texte("etapes");
+        let sens = texte("sens");
+        let t = self.t();
+        let maintenant = chrono::Utc::now().timestamp();
+        let mut e = self.etat.lock().unwrap();
+        let (geste, notes) = if !etapes.is_empty() {
+            let (g, notes) = embryon_avatar::geste::Geste::lire(&etapes)?;
+            if !nom.is_empty() {
+                e.gestes.garder(&nom, g.clone(), &sens);
+            }
+            (g, notes)
+        } else if let Some(g) = e.gestes.gestes.get(&nom) {
+            (g.geste.clone(), Vec::new())
+        } else {
+            let connus = e.gestes.resume();
+            return Err(if nom.is_empty() {
+                format!("donne des étapes (ou le nom d'un geste gardé). Tes gestes : {connus}")
+            } else {
+                format!("aucun geste « {nom} » gardé. Tes gestes : {connus}")
+            });
+        };
+        let duree = geste.duree();
+        e.cerveau.jouer(geste, t);
+        e.gestes.fait(
+            if nom.is_empty() { "(improvisé)" } else { &nom },
+            maintenant,
+        );
+        let json = e.gestes.vers_json();
+        let repertoire = e.gestes.resume();
+        drop(e);
+        self.garder(CLE_GESTES, json);
+        self.journal(format!("geste {nom} ({duree:.1} s)"));
+        let mut r = format!("tu fais ton geste ({duree:.1} s)");
+        if !notes.is_empty() {
+            r.push_str(" ; dans le cadre : ");
+            r.push_str(&notes.join(", "));
+        }
+        if !repertoire.is_empty() {
+            r.push_str(&format!(
+                ". Tes gestes gardés et ce qu'il en a dit : {repertoire}"
+            ));
+        }
+        Ok(r)
+    }
+
+    /// Outil « deplacer_avatar » : aller quelque part, y rester, revenir, se cacher,
+    /// réapparaître. Toujours dans les limites de l'écran ; rien n'est lancé.
+    pub fn deplacer(
+        &self,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let texte = |k: &str| {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        };
+        let endroit = texte("endroit");
+        let ecran = args
+            .get("ecran")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .map(|n| n as usize);
+        let mut action = texte("action");
+        if action.is_empty() {
+            action = if endroit.is_empty() && ecran.is_none() {
+                "revenir".into()
+            } else {
+                "aller".into()
+            };
+        }
+        let visible = self.visible();
+        match action.as_str() {
+            "cacher" | "ranger" => {
+                self.afficher(false);
+                Ok("ta lumière est rangée : elle n'est plus sur l'écran".into())
+            }
+            "afficher" | "montrer" => {
+                self.afficher(true);
+                Ok("ta lumière est de nouveau sur l'écran".into())
+            }
+            "revenir" | "liberer" | "libre" => {
+                if !visible {
+                    return Err(RANGEE.into());
+                }
+                self.etat.lock().unwrap().cerveau.liberer();
+                Ok("tu reprends ta place habituelle et tes flâneries".into())
+            }
+            "aller" => {
+                if !visible {
+                    return Err(RANGEE.into());
+                }
+                if let Some(n) = ecran {
+                    let mut e = self.etat.lock().unwrap();
+                    let centre = n
+                        .checked_sub(1)
+                        .and_then(|i| e.ecrans.get(i))
+                        .map(|m| m.zone.centre())
+                        .ok_or_else(|| format!("pas d'écran {n} : il y en a {}", e.ecrans.len()))?;
+                    e.maison.emmenager(centre);
+                    if endroit.is_empty() {
+                        return Ok(format!("tu vis maintenant sur l'écran {n}"));
+                    }
+                }
+                let place = embryon_avatar::Place::lire(&endroit).ok_or_else(|| {
+                    format!(
+                        "endroit « {endroit} » non compris : dis par exemple « en haut à gauche », \
+                         « au milieu », « en bas à droite », « près de la souris », ou « x, y » \
+                         sur une grille de 0 à 1000"
+                    )
+                })?;
+                let minutes = args
+                    .get("rester_min")
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+                    .map(|m| if m <= 0.0 { 480.0 } else { m })
+                    .unwrap_or(30.0)
+                    .clamp(1.0, 480.0);
+                let t = self.t();
+                let curseur = self.app.cursor_position().ok();
+                let mut e = self.etat.lock().unwrap();
+                if let (embryon_avatar::Place::Curseur, Some(c)) = (place, curseur) {
+                    e.maison.emmenager(Vec2::new(c.x as f32, c.y as f32));
+                }
+                e.cerveau.placer(place, t, minutes * 60.0);
+                drop(e);
+                self.journal(format!("déplacée : {endroit} pour {minutes:.0} min"));
+                Ok(format!(
+                    "tu y vas et tu y restes {minutes:.0} min (puis tu reprends ta place habituelle)"
+                ))
+            }
+            autre => Err(format!(
+                "action « {autre} » inconnue : aller, revenir, cacher ou afficher"
+            )),
+        }
     }
 
     // ------------------------------------------------------------ gestes
@@ -335,7 +705,8 @@ impl Avatar {
         let mut montree = false;
         let mut ignore: Option<bool> = None;
         let mut position: Option<(i32, i32)> = None;
-        let mut scene_visible = false;
+        let mut scene_visible: Option<Rect> = None;
+        let mut releve: Option<Instant> = None;
         let rayon_css = self.cfg.taille.max(80) as f32 * 0.2;
         loop {
             let tenue = self.etat.lock().unwrap().saisie.is_some();
@@ -349,34 +720,50 @@ impl Avatar {
             let visible = self.etat.lock().unwrap().visible;
             if !visible {
                 montree = false;
-                scene_visible = false;
+                scene_visible = None;
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
-            let Ok(Some(mon)) = self.app.primary_monitor() else {
-                continue;
-            };
-            let echelle = mon.scale_factor() as f32;
-            let wa = mon.work_area();
-            let travail = Rect::new(
-                wa.position.x as f32,
-                wa.position.y as f32,
-                wa.size.width as f32,
-                wa.size.height as f32,
-            );
-            let ecran = Rect::new(
-                mon.position().x as f32,
-                mon.position().y as f32,
-                mon.size().width as f32,
-                mon.size().height as f32,
-            );
+            // Écrans branchés, relus toutes les 2 s.
+            if releve.is_none_or(|r| r.elapsed() > Duration::from_secs(2)) {
+                let v = moniteurs(&self.app);
+                if !v.is_empty() {
+                    self.etat.lock().unwrap().ecrans = v;
+                }
+                releve = Some(Instant::now());
+            }
             let curseur = self
                 .app
                 .cursor_position()
                 .ok()
                 .map(|p| Vec2::new(p.x as f32, p.y as f32));
+            let moniteur = {
+                let mut e = self.etat.lock().unwrap();
+                let e = &mut *e;
+                let prise = e.saisie.and(curseur);
+                let cible = e
+                    .derniere_sortie
+                    .as_ref()
+                    .and_then(|s| s.cible.as_ref())
+                    .map(|c| c.zone.centre());
+                e.maison.choisir(&e.ecrans, prise, cible)
+            };
+            let Some(Moniteur {
+                zone: ecran,
+                travail,
+                echelle,
+                ..
+            }) = moniteur
+            else {
+                continue;
+            };
             let ecran_allume = self.capteurs.est_allume(Capteur::Ecran);
             let t = self.t();
+            let heure_locale = {
+                use chrono::{Datelike, Timelike};
+                let n = chrono::Local::now();
+                (n.hour() as f32 + n.minute() as f32 / 60.0, n.month())
+            };
 
             // Décisions, sous le verrou ; les fenêtres sont touchées après.
             let (sortie, demi, rayon, tenue, capturer) = {
@@ -419,6 +806,9 @@ impl Avatar {
                     eveillee: e.eveillee,
                     regarde_ecran: regarde,
                     presence: false,
+                    heure: heure_locale.0,
+                    mois: heure_locale.1,
+                    voix: embryon_voice::audio::niveau_sortie(),
                 };
                 let sortie = e.cerveau.pas(&entrees);
                 let permis = ecran_allume && e.eveillee && sortie.expression != Expression::Dort;
@@ -474,6 +864,18 @@ impl Avatar {
                     "echelle": sortie.echelle,
                     "chaleur": sortie.chaleur,
                     "envie": sortie.envie,
+                    "rayons": sortie.rayons,
+                    "vivacite": sortie.vivacite,
+                    "couronne": sortie.couronne,
+                    "nombre_rayons": sortie.nombre_rayons,
+                    "finesse": sortie.finesse,
+                    "etincelles": sortie.etincelles,
+                    "pulsation": sortie.pulsation,
+                    "voix": sortie.voix,
+                    "ondes": sortie.ondes,
+                    "libre": sortie.libre,
+                    "force": sortie.force,
+                    "couleur": sortie.couleur,
                     "vitesse": sortie.vitesse * (1.0 / echelle),
                     "rayon": rayon_css,
                 }),
@@ -481,7 +883,8 @@ impl Avatar {
 
             // Scène : seulement pour montrer ou parler.
             let besoin = sortie.cible.is_some() || sortie.bulle.is_some();
-            if besoin != scene_visible {
+            let voulue = besoin.then_some(ecran);
+            if voulue != scene_visible {
                 if besoin {
                     let _ =
                         scene.set_position(PhysicalPosition::new(ecran.x as i32, ecran.y as i32));
@@ -491,7 +894,7 @@ impl Avatar {
                 } else {
                     let _ = scene.hide();
                 }
-                scene_visible = besoin;
+                scene_visible = voulue;
             }
             if besoin {
                 let css = |x: f32, y: f32| json!({"x": (x - ecran.x) / echelle, "y": (y - ecran.y) / echelle});
@@ -527,16 +930,19 @@ impl Avatar {
                 return;
             }
         }
-        let image = {
+        let vue = {
+            use embryon_perception::ecran::{regarder, Choix};
             let _u = self.capteurs.utiliser_ponctuel(Capteur::Ecran);
-            match embryon_perception::ecran::capturer_image(None) {
-                Ok(i) => i,
+            let prive = |p: &str, t: &str| regard::fenetre_privee(&self.cfg, p, t);
+            match regarder(Choix::Travail, &prive) {
+                Ok(v) => v,
                 Err(e) => {
                     tracing::debug!("avatar : capture impossible : {e:#}");
                     return;
                 }
             }
         };
+        let (image, zone_vue) = (vue.image, rect(vue.zone));
         let (l, h) = (128, 72);
         let Some(v) = Vignette::depuis_rgba(l, h, &image.apercu(l as u32, h as u32)) else {
             return;
@@ -544,6 +950,11 @@ impl Avatar {
         let t = self.t();
         let (diff, coup) = {
             let mut e = self.etat.lock().unwrap();
+            // Passer d'un écran à l'autre n'est pas un changement à l'écran.
+            if e.ecran_vu != zone_vue {
+                e.ecran_vu = zone_vue;
+                e.curiosite.oublier();
+            }
             let disponible = self.agent.get().is_some()
                 && e.activite == Activite::Libre
                 && e.attente_coup.is_none()
@@ -552,7 +963,7 @@ impl Avatar {
             if diff >= self.cfg.seuil_changement * 0.5 {
                 e.cerveau.intriguer(diff * 3.0);
                 if let Some((zx, zy)) = zone {
-                    let p = Vec2::new(e.ecran.x + zx * e.ecran.l, e.ecran.y + zy * e.ecran.h);
+                    let p = Vec2::new(zone_vue.x + zx * zone_vue.l, zone_vue.y + zy * zone_vue.h);
                     e.cerveau.regarder_vers(p, t, 2.5);
                 }
             }
@@ -578,7 +989,10 @@ impl Avatar {
         if let Some(a) = self.agent.get() {
             a.send(Request::CoupDOeil {
                 image: jpeg,
-                consigne: pointage::consigne_coup_d_oeil(self.cfg.curiosite, ""),
+                consigne: pointage::consigne_pour(
+                    self.x_d_abord,
+                    &pointage::consigne_coup_d_oeil(self.cfg.curiosite, ""),
+                ),
             });
             self.journal(format!(
                 "coup d'œil sur l'écran (changement {:.0} %)",
@@ -594,17 +1008,18 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         e.cerveau.intriguer(i.interet as f32 / 10.0);
+        if let Some(h) = i.humeur {
+            e.cerveau.ressentir(h.valence, h.energie, 0.6);
+        }
         if !pointage::merite_d_etre_dit(&i, self.cfg.curiosite) {
             return;
         }
         e.cerveau.dire(i.dire.clone(), t);
         e.remarque = Some((i.dire.clone(), t));
         if !i.montrer.is_empty() {
-            if let Some(zone) = i
-                .box_2d
-                .as_deref()
-                .and_then(|b| pointage::depuis_box_2d(b, e.ecran))
-            {
+            if let Some(zone) = i.box_2d.as_deref().and_then(|b| {
+                pointage::depuis_box_2d(&pointage::cadre_lu(self.x_d_abord, b), e.ecran_vu)
+            }) {
                 e.cerveau.montrer(
                     Cible {
                         zone,
@@ -618,6 +1033,36 @@ impl Avatar {
         drop(e);
         self.journal(format!("remarque (intérêt {}) : {}", i.interet, i.dire));
     }
+}
+
+fn rect(z: [i32; 4]) -> Rect {
+    Rect::new(z[0] as f32, z[1] as f32, z[2] as f32, z[3] as f32)
+}
+
+/// Les écrans branchés, de gauche à droite.
+fn moniteurs(app: &AppHandle) -> Vec<Moniteur> {
+    let principal = app.primary_monitor().ok().flatten().map(|m| *m.position());
+    let mut v: Vec<_> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let (p, t, w) = (m.position(), m.size(), m.work_area());
+            Moniteur {
+                zone: Rect::new(p.x as f32, p.y as f32, t.width as f32, t.height as f32),
+                travail: Rect::new(
+                    w.position.x as f32,
+                    w.position.y as f32,
+                    w.size.width as f32,
+                    w.size.height as f32,
+                ),
+                echelle: m.scale_factor() as f32,
+                principal: principal == Some(*p),
+            }
+        })
+        .collect();
+    ecrans::ranger(&mut v);
+    v
 }
 
 /// Secondes depuis la dernière action au clavier ou à la souris (tout le système).
@@ -686,4 +1131,60 @@ pub fn avatar_afficher(avatar: tauri::State<'_, Arc<Avatar>>, visible: bool) -> 
 #[tauri::command]
 pub fn avatar_visible(avatar: tauri::State<'_, Arc<Avatar>>) -> bool {
     avatar.visible()
+}
+
+/// Ville dont la météo joue sur son humeur (None : pas de météo, aucune requête).
+#[tauri::command]
+pub fn avatar_lieu(avatar: tauri::State<'_, Arc<Avatar>>) -> Option<String> {
+    let v = avatar.cfg.ville.trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Le temps qu'il fait, lu par la fenêtre de l'avatar (None : lecture impossible).
+#[tauri::command]
+pub fn avatar_meteo(
+    avatar: tauri::State<'_, Arc<Avatar>>,
+    meteo: Option<embryon_avatar::humeur::Meteo>,
+) {
+    if let Some(m) = &meteo {
+        tracing::info!(
+            "météo : code {} · {:.0} °C · vent {:.0} km/h",
+            m.code,
+            m.temperature,
+            m.vent
+        );
+    }
+    let mut e = avatar.etat.lock().unwrap();
+    e.meteo = meteo.as_ref().map(decrire_meteo);
+    e.cerveau.meteo(meteo);
+}
+
+/// Le réglage demandé, en clair (sans la durée ni la raison).
+fn decrire_reglage(args: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut parts: Vec<String> = args
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "pourquoi" | "duree_min" | "automatique"))
+        .map(|(k, v)| match v {
+            serde_json::Value::String(s) => format!("{k} {s}"),
+            autre => format!("{k} {autre}"),
+        })
+        .collect();
+    parts.sort();
+    parts.join(", ")
+}
+
+/// Le temps qu'il fait, en quelques mots.
+fn decrire_meteo(m: &embryon_avatar::humeur::Meteo) -> String {
+    let ciel = match m.code {
+        0 => "ciel clair",
+        1 | 2 => "quelques nuages",
+        3 => "couvert",
+        45 | 48 => "brouillard",
+        51..=57 => "bruine",
+        61..=67 | 80..=82 => "pluie",
+        71..=77 | 85 | 86 => "neige",
+        95..=99 => "orage",
+        _ => "temps incertain",
+    };
+    format!("{ciel}, {:.0} °C", m.temperature)
 }

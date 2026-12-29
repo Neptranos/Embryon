@@ -15,6 +15,7 @@
 //! ([`compacter`]). Tout reste dans le coffre.
 
 pub mod carnet;
+pub mod corps;
 pub mod curiosite;
 pub mod etat;
 pub mod facteurs;
@@ -41,8 +42,10 @@ pub const CLE_ETAT: &str = "esprit_etat";
 pub const CLE_CARNET: &str = "habitudes_esprit";
 /// Programme qu'elle s'est composé pour le moment libre en cours (soir, nuit).
 pub const CLE_PROGRAMME: &str = "esprit_programme";
-/// Ancien carnet de lumière de l'avatar, repris au premier démarrage.
+/// Carnet de sa lumière, tenu par l'avatar (lu ici, jamais écrit).
 pub const CLE_LUMIERE: &str = "habitudes_lumiere";
+/// Carnet de ses gestes, tenu par l'avatar (lu ici, jamais écrit).
+pub const CLE_GESTES: &str = "habitudes_gestes";
 /// Noms, lieux et détails privés que les recherches ne doivent jamais contenir (liste JSON).
 pub const CLE_PRIVES: &str = "esprit_prives";
 /// Genre des lignes du journal.
@@ -111,17 +114,9 @@ fn ecrire_json<T: Serialize>(m: &Memory, cle: &str, v: &T) -> Result<()> {
     m.set_meta(cle, &serde_json::to_string(v)?)
 }
 
-/// Le carnet, avec l'ancien carnet de lumière repris au premier appel.
+/// Le carnet.
 pub fn carnet(m: &Memory) -> Result<Carnet> {
-    let mut c: Carnet = lire_json(m, CLE_CARNET)?;
-    if !c.lumiere_reprise {
-        if let Some(l) = m.meta(CLE_LUMIERE)? {
-            c.reprendre_lumiere(&l);
-        }
-        c.lumiere_reprise = true;
-        ecrire_json(m, CLE_CARNET, &c)?;
-    }
-    Ok(c)
+    lire_json(m, CLE_CARNET)
 }
 
 /// Le tableau des facteurs.
@@ -270,6 +265,15 @@ imposé. Tiens compte de ce qui a plu ou déplu à Jérémie.\n\n",
     if !resume.is_empty() {
         s.push_str("\nTes initiatives récentes et ses réactions :\n");
         s.push_str(&resume);
+    }
+    let corps = corps::reactions(
+        m.meta(CLE_LUMIERE)?.as_deref(),
+        m.meta(CLE_GESTES)?.as_deref(),
+        4,
+    );
+    if !corps.is_empty() {
+        s.push_str("\nTa lumière, tes gestes et ses réactions :\n");
+        s.push_str(&corps);
     }
     s.push_str(
         "\nRéponds seulement par un objet JSON : {\"facteurs\":[{\"nom\":\"…\",\"poids\":0.0-1.0}], \
@@ -653,11 +657,6 @@ mod tests {
     #[test]
     fn initiatives_et_avis() {
         let (_d, m) = coffre();
-        m.set_meta(
-            CLE_LUMIERE,
-            r#"{"essais":[{"quand":"2026-12-25T21:00:00+01:00","reglage":"plus douce","pourquoi":"soir","contexte":"","avis":"aime"}]}"#,
-        )
-        .unwrap();
         let la = Presence {
             tape: false,
             depuis_message_min: Some(10),
@@ -694,8 +693,7 @@ mod tests {
             "silence après « arrête »"
         );
         let c = carnet(&m).unwrap();
-        assert_eq!(c.essais.len(), 2, "l'ancien carnet de lumière est repris");
-        assert_eq!(c.essais[0].action, "lumière : plus douce");
+        assert_eq!(c.essais.len(), 1);
         // Compactage de nuit : l'« arrête » reste une leçon.
         let non = AtomicBool::new(false);
         let mut p = |_: &str, _: usize, _: &AtomicBool| {

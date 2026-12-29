@@ -104,7 +104,7 @@ disponible (cache compris), en 16K comme en 32K : ~11 Go du GGUF restaient dans 
 **Qwen4-35B-A3B face à Gemma : vitesse et mémoire mesurées le 26/12, qualité pas encore** (accepté par Jérémie le 25/12).
 Versions d'origine, dans `donnees\tests\qwen4` (28 Go) : poids IQ3_XXS 15,54 Go, lecteur d'images 0,90 Go, table de
 n-grammes IQ4_NL 11,52 Go (fichier d'Unsloth `…-00002-of-00002`, SHA-256 vérifiée).
-- **Le moteur d'Embryon ne charge pas Qwen4** : llama-cpp-sys-2 0.1.161, dernière version publiée, connaît l'architecture mais
+- **Le moteur d'Embryon ne chargeait pas Qwen4 avant la PR 11** : llama-cpp-sys-2 0.1.161, dernière version publiée, connaît l'architecture mais
   pas le découpage du texte `qwen4`, et son `qwen4exp.cpp` diffère beaucoup de la version actuelle.
 - Mesuré à part avec llama.cpp officiel b13714 (Vulkan), `llama-bench`, même réglage pour les deux : lots de 256, cache q8_0,
   sans mmap, 2 passages. Bureau et autres programmes : ~2,4 Go.

@@ -53,7 +53,12 @@ fn verificateur() -> Option<Box<dyn Verificateur>> {
             embryon_sandbox::Python::charger(&d, &t.join("travail"), &t.join("cache")).unwrap(),
         ));
     }
-    if Command::new("python3").arg("--version").output().is_err() {
+    // Sous Windows, `python3` peut n'être qu'un raccourci vers le Store : il démarre, puis échoue.
+    if !Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
         eprintln!("ni bac à sable ni python3 : essai sauté");
         return None;
     }

@@ -1,6 +1,6 @@
 //! Compte rendu lisible d'un examen, et comparaison de deux examens.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use crate::banque::{Domaine, Famille};
@@ -54,11 +54,21 @@ fn detail_coupees(v: &[&Resultat]) -> String {
     }
 }
 
-fn conditions(c: &Conditions) -> String {
-    let reflexion = match c.reflexion {
-        0 => "réponse directe".to_owned(),
-        n => format!("réflexion jusqu'à {n} jetons"),
-    };
+/// Réflexions permises, de la plus courte à la plus longue : plusieurs après la réunion de
+/// passages différents.
+fn budgets<'a>(v: impl Iterator<Item = &'a Resultat>) -> BTreeSet<usize> {
+    v.map(|r| r.reflexion).collect()
+}
+
+fn conditions(c: &Conditions, budgets: &BTreeSet<usize>) -> String {
+    let l: Vec<String> = budgets
+        .iter()
+        .map(|n| match n {
+            0 => "réponse directe".to_owned(),
+            n => format!("réflexion jusqu'à {n} jetons"),
+        })
+        .collect();
+    let reflexion = l.join(" ou, selon les questions, ");
     format!(
         "{}, {reflexion}, contexte de {} jetons, température {}",
         c.moteur, c.contexte, c.temperature
@@ -72,7 +82,7 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
          | Épreuve | Réussies | Note | Vraie valeur probable (95 %) |\n|---|---|---|---|\n",
         e.entete.date,
         e.entete.modele,
-        conditions(&e.entete.conditions)
+        conditions(&e.entete.conditions, &budgets(e.resultats.iter()))
     );
     for f in Famille::TOUTES {
         let v: Vec<_> = e.famille(f).collect();
@@ -114,7 +124,7 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
     }
 
     let jetons: usize = tout.iter().map(|r| r.jetons).sum();
-    let temps: f64 = tout.iter().map(|r| r.duree).sum();
+    let temps: f64 = tout.iter().map(|r| r.calcul()).sum();
     let coupees = tout.iter().filter(|r| r.coupee).count();
     let part = coupees as f64 / tout.len().max(1) as f64;
     let triches: Vec<_> = tout.iter().filter(|r| r.triche).collect();
@@ -157,7 +167,11 @@ fn departager(communes: &[Paire<'_>]) -> String {
     let chrono = vec![communes
         .iter()
         .copied()
-        .filter(|p| domaine(p) != Some(Domaine::Images) && p.0.duree > 0.0 && p.1.duree > 0.0)
+        .filter(|p| {
+            !Famille::depuis_id(&p.1.famille).is_some_and(Famille::visuelle)
+                && p.0.calcul() > 0.0
+                && p.1.calcul() > 0.0
+        })
         .collect::<Vec<_>>()];
     let par_domaine: Vec<(Domaine, Vec<Paire<'_>>)> = Domaine::TOUS
         .into_iter()
@@ -188,9 +202,13 @@ fn departager(communes: &[Paire<'_>]) -> String {
     if !chrono[0].is_empty() {
         let tout: Vec<&Paire<'_>> = chrono[0].iter().collect();
         let n = tout.len() as f64;
-        let (ta, tb) = (somme(&tout, &|p| p.0.duree), somme(&tout, &|p| p.1.duree));
-        let rapide =
-            |g: &[Vec<&Paire<'_>>]| somme(&g[0], &|p| p.0.duree) / somme(&g[0], &|p| p.1.duree);
+        let (ta, tb) = (
+            somme(&tout, &|p| p.0.calcul()),
+            somme(&tout, &|p| p.1.calcul()),
+        );
+        let rapide = |g: &[Vec<&Paire<'_>>]| {
+            somme(&g[0], &|p| p.0.calcul()) / somme(&g[0], &|p| p.1.calcul())
+        };
         let i = stats::reechantillonner(&chrono, rapide);
         let _ = writeln!(
             s,
@@ -208,8 +226,8 @@ fn departager(communes: &[Paire<'_>]) -> String {
             somme(&tout, &|p| juste(p.1)) / tb * 3600.0,
         );
         let efficace = |g: &[Vec<&Paire<'_>>]| {
-            (somme(&g[0], &|p| juste(p.1)) / somme(&g[0], &|p| p.1.duree))
-                / (somme(&g[0], &|p| juste(p.0)) / somme(&g[0], &|p| p.0.duree))
+            (somme(&g[0], &|p| juste(p.1)) / somme(&g[0], &|p| p.1.calcul()))
+                / (somme(&g[0], &|p| juste(p.0)) / somme(&g[0], &|p| p.0.calcul()))
         };
         let i = stats::reechantillonner(&chrono, efficace);
         let _ = writeln!(
@@ -295,7 +313,7 @@ fn departager(communes: &[Paire<'_>]) -> String {
     s.push_str(
         "\n« Établi » : l'incertitude ne laisse pas de place à l'égalité. « Pas départagés » : \
          il faudrait plus de questions, ou les deux se valent. La vitesse ne compte pas les \
-         questions en images.\n\n## Détail\n",
+         images, les documents ni les vidéos.\n\n## Détail\n",
     );
     s
 }
@@ -305,12 +323,17 @@ fn departager(communes: &[Paire<'_>]) -> String {
 pub fn comparer(a: &Examen, b: &Examen) -> String {
     let premiers: HashMap<&str, &Resultat> =
         a.resultats.iter().map(|r| (r.id.as_str(), r)).collect();
-    let communes: Vec<(&Resultat, &Resultat)> = b
+    let mut communes: Vec<(&Resultat, &Resultat)> = b
         .resultats
         .iter()
         .filter_map(|r| Some((*premiers.get(r.id.as_str())?, r)))
         .filter(|(x, y)| x.reussi.is_some() && y.reussi.is_some())
         .collect();
+    // Après des passages à réflexion courte et longue, ne garder que les questions posées aux
+    // deux avec la même.
+    if communes.iter().any(|(x, y)| x.reflexion == y.reflexion) {
+        communes.retain(|(x, y)| x.reflexion == y.reflexion);
+    }
     let paires = |f: Option<Famille>| -> Vec<(bool, bool)> {
         communes
             .iter()
@@ -340,14 +363,24 @@ pub fn comparer(a: &Examen, b: &Examen) -> String {
         b.entete.date
     );
     let (ca, cb) = (&a.entete.conditions, &b.entete.conditions);
-    if ca == cb {
-        let _ = writeln!(s, "- Mêmes conditions : {}", conditions(ca));
+    let (ba, bb) = (
+        budgets(communes.iter().map(|x| x.0)),
+        budgets(communes.iter().map(|x| x.1)),
+    );
+    let memes = ba == bb
+        && *ca
+            == Conditions {
+                reflexion: ca.reflexion,
+                ..cb.clone()
+            };
+    if memes {
+        let _ = writeln!(s, "- Mêmes conditions : {}", conditions(ca, &ba));
     } else {
         let _ = writeln!(
             s,
             "- **Conditions différentes, écart à prendre avec prudence.** A : {}. B : {}.",
-            conditions(ca),
-            conditions(cb)
+            conditions(ca, &ba),
+            conditions(cb, &bb)
         );
     }
     s.push_str(&departager(&communes));
@@ -386,21 +419,31 @@ pub fn comparer(a: &Examen, b: &Examen) -> String {
     ecrire("**Ensemble**", &paires(None), &tout, tout.p <= 0.05);
 
     let vitesse = |v: &mut dyn Iterator<Item = &Resultat>| {
-        let (mut n, mut jetons, mut temps, mut ecriture, mut coupees) =
+        let (mut n, mut jetons, mut temps, mut pauses, mut coupees) =
             (0usize, 0usize, 0.0, 0.0, 0usize);
+        let mut debits = Vec::new();
         for r in v {
             n += 1;
             jetons += r.jetons;
-            temps += r.duree;
-            ecriture += r.duree - r.lecture;
+            temps += r.calcul();
+            pauses += r.pause;
+            // Trop courte, une réponse ne dit rien du débit.
+            if r.jetons >= 20 && r.calcul() > r.lecture {
+                debits.push(r.jetons as f64 / (r.calcul() - r.lecture));
+            }
             coupees += usize::from(r.coupee);
         }
+        // Médiane : une pause non relevée ne la déplace pas.
+        debits.sort_by(f64::total_cmp);
         format!(
-            "{:.0} s par question, {:.0} jetons par seconde, {} jetons par question, {coupees} \
-             réponses coupées par la limite de longueur",
+            "{:.0} s par question, {} jetons par seconde, {} jetons par question, {coupees} \
+             réponses coupées par la limite de longueur, {} de pause retirées",
             temps / n.max(1) as f64,
-            jetons as f64 / f64::max(ecriture, 1e-9),
-            jetons / n.max(1)
+            debits
+                .get(debits.len() / 2)
+                .map_or("?".into(), |d| format!("{d:.0}")),
+            jetons / n.max(1),
+            duree(pauses)
         )
     };
     let _ = writeln!(
@@ -410,4 +453,68 @@ pub fn comparer(a: &Examen, b: &Examen) -> String {
         vitesse(&mut communes.iter().map(|x| x.1))
     );
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn passage(modele: &str, reflexion: usize, v: &[(&str, bool, f64, f64)]) -> Examen {
+        let mut lignes = vec![serde_json::json!({
+            "modele": modele, "date": "", "conditions": {
+                "moteur": "m", "reflexion": reflexion, "contexte": 16384, "temperature": 0.0 },
+            "composition": {"par_famille": 0, "graine": 0, "par_genre": 0, "familles": []},
+        })
+        .to_string()];
+        lignes.extend(v.iter().map(|(id, juste, duree, pause)| {
+            serde_json::json!({
+                "id": id, "famille": "francais", "niveau": 0, "reussi": juste, "jetons": 100,
+                "duree": duree, "pause": pause, "reponse": "" })
+            .to_string()
+        }));
+        let d = std::env::temp_dir().join(format!(
+            "embryon-rapport-{}-{modele}-{reflexion}",
+            std::process::id()
+        ));
+        std::fs::write(&d, lignes.join("\n")).unwrap();
+        let e = Examen::lire(&d).unwrap();
+        std::fs::remove_file(&d).ok();
+        e
+    }
+
+    #[test]
+    fn passages_a_reflexion_differente_et_pauses() {
+        let a = Examen::reunir(vec![
+            passage(
+                "a",
+                2048,
+                &[("1", true, 10.0, 0.0), ("2", false, 10.0, 0.0)],
+            ),
+            passage("a", 8192, &[("2", true, 30.0, 20.0)]),
+        ])
+        .unwrap();
+        let q2 = a.resultats.iter().find(|r| r.id == "2").unwrap();
+        assert_eq!((q2.reflexion, q2.reussi), (8192, Some(true)));
+        assert!((q2.calcul() - 10.0).abs() < 1e-9);
+
+        // Réunis dans l'autre ordre, les passages valent autant.
+        let b = Examen::reunir(vec![
+            passage("b", 8192, &[("2", true, 5.0, 0.0)]),
+            passage("b", 2048, &[("1", true, 5.0, 0.0), ("2", false, 5.0, 0.0)]),
+        ])
+        .unwrap();
+        let t = comparer(&a, &b);
+        assert!(t.contains("sur 2 épreuves communes"), "{t}");
+        assert!(t.contains("Mêmes conditions"), "{t}");
+        assert!(t.contains("2048 jetons ou, selon les questions,"), "{t}");
+        assert!(t.contains("| 10 s | 5 s | B va 2.00 fois"), "{t}");
+
+        // Une question reposée à un seul des deux ne compte pas.
+        let t = comparer(
+            &a,
+            &passage("b", 2048, &[("1", true, 5.0, 0.0), ("2", true, 5.0, 0.0)]),
+        );
+        assert!(t.contains("sur 1 épreuves communes"), "{t}");
+        assert!(Examen::reunir(vec![passage("a", 0, &[]), passage("b", 0, &[])]).is_err());
+    }
 }

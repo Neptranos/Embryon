@@ -4,7 +4,7 @@
 //! - [`Player`] joue des extraits à la suite et peut être coupé net (interruption).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -104,6 +104,15 @@ where
         None,
     )?;
     Ok(stream)
+}
+
+/// Niveau (efficace, 0 à 1) du son joué en ce moment, mis à jour à chaque bloc
+/// envoyé à la carte son (~10 ms). Sert à l'avatar, qui bat au rythme de la voix.
+static NIVEAU_SORTIE: AtomicU32 = AtomicU32::new(0);
+
+/// Niveau du son que joue Embryon en ce moment (0 = silence).
+pub fn niveau_sortie() -> f32 {
+    f32::from_bits(NIVEAU_SORTIE.load(Ordering::Relaxed))
 }
 
 struct PlayerState {
@@ -236,6 +245,7 @@ impl PlayerControl {
         st.queue.clear();
         st.suspendue = false;
         self.playing.store(false, Ordering::SeqCst);
+        NIVEAU_SORTIE.store(0, Ordering::Relaxed);
     }
 
     /// Suspend la lecture (silence immédiat), ou la reprend où elle en était.
@@ -276,6 +286,11 @@ where
                     *s = T::from_sample(v);
                 }
             }
+            let n = copy.len().max(1) as f32;
+            let rms = (copy.iter().map(|v| v * v).sum::<f32>() / n)
+                .sqrt()
+                .min(1.0);
+            NIVEAU_SORTIE.store(rms.to_bits(), Ordering::Relaxed);
             if let Some(t) = &tap {
                 let _ = t.send(copy);
             }

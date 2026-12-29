@@ -41,6 +41,8 @@ const ATTENTE_S: f32 = 1.1;
 const AUTRE_S: f32 = 1.2;
 /// Fausses alertes tolérées par réponse avant de ne plus suspendre.
 const FAUSSES_MAX: u32 = 2;
+/// Silence d'Embryon après lequel ce qu'elle dit est une nouvelle réponse (s).
+const NOUVELLE_S: f32 = 1.0;
 
 #[derive(Debug, Default)]
 pub struct Coupure {
@@ -49,10 +51,12 @@ pub struct Coupure {
     suspendue: Option<f32>,
     confirmee: f32,
     fausses: u32,
+    /// Depuis quand elle se tait.
+    muette: f32,
 }
 
 impl Coupure {
-    /// Une nouvelle réponse commence, ou elle s'est tue.
+    /// Elle s'est tue.
     pub fn repartir(&mut self) {
         *self = Self::default();
     }
@@ -72,11 +76,16 @@ impl Coupure {
     ) -> Geste {
         if !joue {
             self.parole = 0.0;
+            self.muette += dt;
+            if self.muette >= NOUVELLE_S {
+                self.fausses = 0;
+            }
             if self.suspendue.take().is_some() {
                 return Geste::Reprendre;
             }
             return Geste::Rien;
         }
+        self.muette = 0.0;
         let Some(depuis) = self.suspendue.as_mut() else {
             self.parole = if parole { self.parole + dt } else { 0.0 };
             if self.parole >= DEBUT_S && self.fausses < FAUSSES_MAX {
@@ -181,5 +190,24 @@ mod tests {
         let g = jouer(&mut Coupure::default(), 3.0, Voix::Inconnue, |t, _| t < 0.3);
         assert_eq!(g.len(), 2);
         assert!(g[1].0 - g[0].0 > 1.0 && g[1].1 == Geste::Reprendre, "{g:?}");
+    }
+
+    /// Deux bruits pendant une réponse ne la rendent pas sourde pour toutes les suivantes.
+    #[test]
+    fn les_fausses_alertes_s_oublient_a_la_reponse_suivante() {
+        let mut c = Coupure::default();
+        let bruits = jouer(&mut c, 8.0, Voix::Inconnue, |_, suspendue| !suspendue);
+        assert_eq!(bruits.len(), 4, "{bruits:?}");
+        // Entre deux phrases d'une même réponse : toujours prudente.
+        for _ in 0..6 {
+            c.avancer(0.05, false, false, || Voix::Inconnue);
+        }
+        assert!(jouer(&mut c, 2.0, Voix::Inconnue, |_, _| true).is_empty());
+        // Réponse suivante : il peut de nouveau lui couper la parole.
+        for _ in 0..30 {
+            c.avancer(0.05, false, false, || Voix::Inconnue);
+        }
+        let g = jouer(&mut c, 2.0, Voix::Inconnue, |_, _| true);
+        assert_eq!(g.last().map(|g| g.1), Some(Geste::Couper), "{g:?}");
     }
 }

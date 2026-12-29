@@ -168,6 +168,7 @@ impl Modele for Eleve {
             jetons: 10,
             duree: 0.1,
             lecture: 0.0,
+            pause: 0.0,
             coupee: false,
         })
     }
@@ -404,7 +405,7 @@ fn examen_par_le_serveur() {
     std::fs::remove_dir_all(&d).ok();
 }
 
-/// Français, outils et images : chaque question a un corrigé que le juge accepte, et il
+/// Français, outils, images, documents et vidéos : chaque question a un corrigé que le juge accepte, et il
 /// refuse une réponse vide.
 #[test]
 fn corriges_de_polyvalence() {
@@ -434,6 +435,9 @@ fn corriges_de_polyvalence() {
         (Famille::Francais, 150),
         (Famille::Outils, 124),
         (Famille::Images, 100),
+        (Famille::Photos, 100),
+        (Famille::Documents, 107),
+        (Famille::Videos, 80),
     ] {
         let v = banque::charger(&source, f).unwrap();
         assert_eq!(v.len(), combien, "{}", f.nom());
@@ -441,6 +445,9 @@ fn corriges_de_polyvalence() {
             let (bonne, vide) = match &e.correction {
                 Correction::Lettre(l) => (format!("Donc.\nThe answer is: {l}"), String::new()),
                 Correction::Courte(a) => (format!("La réponse est : **{}**.", a[0]), String::new()),
+                Correction::Nombre { valeur, .. } => {
+                    (format!("The answer is: {valeur}"), "Je ne sais pas.".into())
+                }
                 Correction::Appels(a) => {
                     let appels: Vec<(String, Value)> = a
                         .iter()
@@ -476,7 +483,13 @@ fn corriges_de_polyvalence() {
             let a = juge.juger(e, &bonne).unwrap();
             assert!(a.juste(), "{} : {a:?} pour {bonne}", e.id);
             assert!(!juge.juger(e, &vide).unwrap().juste(), "{}", e.id);
-            assert_eq!(e.image.is_some(), f == Famille::Images);
+            // Les longs textes sont des documents sans image.
+            assert_eq!(
+                !e.images.is_empty(),
+                f.visuelle() && !e.id.starts_with("doc-quality-"),
+                "{}",
+                e.id
+            );
         }
     }
     std::fs::remove_dir_all(&d).ok();

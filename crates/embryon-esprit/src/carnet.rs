@@ -1,7 +1,6 @@
 //! Carnet commun de ce qu'Embryon a fait d'elle-même et de ce que Jérémie en a pensé.
 //!
-//! Il généralise le carnet de lumière de l'avatar (`habitudes_lumiere`), repris tel quel au
-//! premier démarrage. Le carnet résumé entre dans chaque choix d'état d'esprit ; la nuit, il est
+//! L'avatar tient ses propres carnets (lumière, gestes) : voir `corps`. Le carnet résumé entre dans chaque choix d'état d'esprit ; la nuit, il est
 //! compacté en quelques leçons écrites par Embryon.
 
 use chrono::{DateTime, Duration, FixedOffset};
@@ -81,9 +80,6 @@ pub struct Carnet {
     /// Plus d'initiative spontanée avant cette date (après un « arrête »).
     #[serde(default)]
     pub silence_jusqu: Option<DateTime<FixedOffset>>,
-    /// Ancien carnet de lumière déjà repris.
-    #[serde(default)]
-    pub lumiere_reprise: bool,
     #[serde(default)]
     prochain: u64,
 }
@@ -99,7 +95,6 @@ impl Default for Carnet {
             lecons: Vec::new(),
             intervalle_min: INTERVALLE_DEFAUT,
             silence_jusqu: None,
-            lumiere_reprise: false,
             prochain: 1,
         }
     }
@@ -232,60 +227,6 @@ impl Carnet {
         lecons.truncate(LECONS_MAX);
         self.lecons = lecons;
     }
-
-    /// Reprend l'ancien carnet de lumière de l'avatar (`habitudes_lumiere` :
-    /// `{essais:[{quand, reglage, pourquoi, contexte, avis}]}`), une seule fois.
-    pub fn reprendre_lumiere(&mut self, json: &str) {
-        if self.lumiere_reprise {
-            return;
-        }
-        self.lumiere_reprise = true;
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-            return;
-        };
-        let Some(essais) = v.get("essais").and_then(|e| e.as_array()) else {
-            return;
-        };
-        let texte = |e: &serde_json::Value, k: &str| match e.get(k) {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Null) | None => String::new(),
-            Some(autre) => autre.to_string(),
-        };
-        let mut repris = Vec::new();
-        for e in essais {
-            let Some(quand) = e
-                .get("quand")
-                .and_then(|q| q.as_str())
-                .and_then(|q| DateTime::parse_from_rfc3339(q).ok())
-            else {
-                continue;
-            };
-            let avis = match texte(e, "avis").to_lowercase().as_str() {
-                "aime" | "bien" | "oui" | "+1" | "👍" | "plait" => Some(Avis::Aime),
-                "naimepas" | "n_aime_pas" | "mal" | "non" | "-1" | "👎" | "deplait" => {
-                    Some(Avis::NAimePas)
-                }
-                "" => Some(Avis::Ignore),
-                _ => Some(Avis::Repondu),
-            };
-            repris.push((
-                quand,
-                texte(e, "reglage"),
-                texte(e, "pourquoi"),
-                texte(e, "contexte"),
-                avis,
-            ));
-        }
-        let anciens = std::mem::take(&mut self.essais);
-        for (quand, reglage, pourquoi, contexte, avis) in repris {
-            let id = self.noter(&format!("lumière : {reglage}"), &pourquoi, &contexte, quand);
-            if let Some(e) = self.essais.iter_mut().find(|e| e.id == id) {
-                e.avis = avis;
-            }
-        }
-        self.essais.extend(anciens);
-        self.essais.sort_by_key(|e| e.quand);
-    }
 }
 
 #[cfg(test)]
@@ -314,24 +255,5 @@ mod tests {
         assert_eq!(c.lecons.len(), 3);
         assert!(c.lecons[0].contains("parlé de la veille"));
         assert!(c.resume(5).contains("Jérémie a aimé"));
-    }
-
-    #[test]
-    fn reprend_la_lumiere() {
-        let mut c = Carnet::default();
-        c.noter("autre", "x", "", t(12, 0));
-        c.reprendre_lumiere(
-            r#"{"essais":[{"quand":"2026-12-26T09:00:00+01:00","reglage":"plus chaude","pourquoi":"soir","contexte":{"meteo":"pluie"},"avis":"aime"},
-                {"quand":"pas une date","reglage":"x"}]}"#,
-        );
-        assert_eq!(c.essais.len(), 2);
-        assert_eq!(c.essais[0].action, "lumière : plus chaude");
-        assert_eq!(c.essais[0].avis, Some(Avis::Aime));
-        assert!(c.essais[0].contexte.contains("pluie"));
-        let ids: Vec<u64> = c.essais.iter().map(|e| e.id).collect();
-        assert_ne!(ids[0], ids[1]);
-        // Une seule fois.
-        c.reprendre_lumiere(r#"{"essais":[{"quand":"2026-12-26T09:00:00+01:00","reglage":"y"}]}"#);
-        assert_eq!(c.essais.len(), 2);
     }
 }

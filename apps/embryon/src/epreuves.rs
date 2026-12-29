@@ -26,7 +26,7 @@ use embryon_epreuves::serveur::{self, Placement, Reglages, Serveur};
 use embryon_epreuves::{pieges, rapport};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{Expert, Registre};
-use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, LoadOptions, SessionOptions};
+use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, SessionOptions};
 
 use crate::{journee, stamp};
 
@@ -102,8 +102,8 @@ struct Choix {
     #[arg(long)]
     rapide: bool,
     /// Familles, séparées par des virgules : concours, python, rust, classes, raisonnement,
-    /// sciences, neufs, francais, outils, images (défaut : toutes). Les outils et les images
-    /// demandent llama-server.
+    /// sciences, neufs, francais, outils, images, photos, documents, videos (défaut : toutes).
+    /// Les six dernières, sauf francais, demandent llama-server.
     #[arg(long, value_delimiter = ',')]
     familles: Vec<String>,
     /// Graine des énigmes neuves : la même pour comparer, une autre pour des questions neuves.
@@ -127,7 +127,7 @@ struct ArgsTout {
 struct ArgsExamen {
     #[command(flatten)]
     choix: Choix,
-    /// Fichier GGUF à la place du cœur. Sans --serveur, il doit parler le format de Gemma 4.
+    /// Fichier GGUF à la place du cœur. Sans --serveur, il doit parler le format de Gemma 4 ou de Qwen4.
     #[arg(long)]
     modele: Option<PathBuf>,
     /// Passer par llama-server plutôt que par le moteur d'Embryon.
@@ -415,8 +415,8 @@ impl Salle {
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
     let salle = Salle::ouvrir(cfg, &a.choix, &|f| match f {
-        Famille::Images if a.serveur && a.images.is_none() => Err(SANS_IMAGES),
-        Famille::Images | Famille::Outils if !a.serveur => Err("demande --serveur"),
+        f if f.visuelle() && a.serveur && a.images.is_none() => Err(SANS_IMAGES),
+        f if (f.visuelle() || f == Famille::Outils) && !a.serveur => Err("demande --serveur"),
         _ => Ok(()),
     })?;
     let spec = ModelSpec {
@@ -437,18 +437,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
     }
     let engine = Engine::new(verbose)?;
     let chemin = cfg.model_path(&spec.file);
-    let mut model = engine.load(
-        &chemin,
-        &LoadOptions {
-            n_gpu_layers: spec.n_gpu_layers,
-            moe_on_cpu: spec.moe_on_cpu,
-            // Comme l'agent : quelques couches d'experts en RAM si la carte est occupée.
-            moe_couches_ram: spec.moe_couches_ram.unwrap_or_else(|| {
-                let poids = std::fs::metadata(&chemin).map_or(0, |m| m.len());
-                embryon_llm::couches_en_ram(engine.gpu_free_memory(), poids)
-            }),
-        },
-    )?;
+    let mut model = engine.load(&chemin, &embryon_runtime::options_chargement(&spec))?;
     let nom = chemin
         .file_name()
         .unwrap_or_default()
@@ -537,6 +526,7 @@ impl Modele for Local<'_> {
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
             lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
+            pause: 0.0,
             coupee: s.tronquee,
         })
     }
@@ -592,7 +582,7 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
         bail!("--images attend deux fichiers mmproj, pour A puis B, séparés par une virgule");
     }
     let salle = Salle::ouvrir(cfg, &a.choix, &|f| {
-        if f == Famille::Images && a.images.is_empty() {
+        if f.visuelle() && a.images.is_empty() {
             Err(SANS_IMAGES)
         } else {
             Ok(())

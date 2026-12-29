@@ -58,11 +58,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
         let spec = if args.reflex { &cfg.reflex } else { &cfg.core };
         let model = engine.load(
             &cfg.model_path(&spec.file),
-            &embryon_llm::LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-                ..Default::default()
-            },
+            &embryon_runtime::options_chargement(spec),
         )?;
         for c in pending {
             let added = souvenirs::extract_avec_modele(&model, &memory, embedder.as_mut(), c)?;
