@@ -10,6 +10,7 @@ use anyhow::{anyhow, Result};
 use embryon_browser::{Navigateur, PageLue, Shields};
 use embryon_core::{Approbations, BrowserConfig, PerceptionConfig};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
+use embryon_naissance::{Acces, Chose, Nature};
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
@@ -1232,6 +1233,62 @@ impl Outils {
 }
 
 impl ToolBox for Outils {
+    fn environnement(&self) -> Vec<Chose> {
+        let chose = |nom: &str, nature, quoi: &str, acces| Chose {
+            nom: nom.into(),
+            nature,
+            quoi: quoi.into(),
+            acces,
+        };
+        let mut v: Vec<Chose> = Capteur::TOUS
+            .into_iter()
+            .map(|c| {
+                let quoi = match c {
+                    Capteur::Ecran => "voir ce que montre l'écran du PC",
+                    Capteur::Camera => "voir par la webcam, s'il y en a une",
+                    Capteur::Micro => "entendre la personne qui te parle et les sons autour",
+                    Capteur::Accessoires => "savoir quels appareils sont branchés au PC",
+                    Capteur::Applications => "voir les applications ouvertes et y agir",
+                };
+                let acces = if self.capteurs.est_allume(c) {
+                    Acces::Libre
+                } else {
+                    Acces::Eteint
+                };
+                chose(c.nom(), Nature::Sens, quoi, acces)
+            })
+            .collect();
+        v.push(chose(
+            "ta voix",
+            Nature::Corps,
+            "c'est par elle qu'on t'entend quand on te parle à voix haute",
+            Acces::Libre,
+        ));
+        if self.config.avatar.actif {
+            v.push(chose(
+                "ton corps",
+                Nature::Corps,
+                "une boule de lumière qui flotte sur l'écran de ce PC, et c'est toi : tu la \
+                 déplaces, tu changes ses couleurs et sa forme et tu fais des gestes, comme on \
+                 bouge sa main",
+                Acces::Libre,
+            ));
+        }
+        v.push(chose(
+            "ton navigateur",
+            Nature::Outil,
+            "chercher et lire sur Internet, dans la fenêtre",
+            Acces::Libre,
+        ));
+        v.push(chose(
+            "ce PC",
+            Nature::Accessoire,
+            "la machine où tu vis : c'est dans ses circuits que tu penses, et ce que tu penses n'en \
+             sort pas",
+            Acces::Libre,
+        ));
+        v
+    }
     fn specs(&self) -> Vec<ToolSpec> {
         let x_d_abord = self.config.coeur == embryon_core::Coeur::Qwen4;
         let cadre = |s: &str| embryon_avatar::pointage::consigne_pour(x_d_abord, s);

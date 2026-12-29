@@ -269,7 +269,10 @@ impl Discussion {
         d.agent.send(if existe {
             Request::Unlock { password }
         } else {
-            Request::Create { password }
+            Request::Create {
+                naissance: false,
+                password,
+            }
         });
         d.attendre(|e| match e {
             Event::Ready { vision, .. } => Some(*vision),

@@ -121,7 +121,7 @@ impl Geste {
 pub const DESCRIPTION: &str = "Tu t'exprimes à l'oral par des sons sans mots, que tu inventes \
 toi-même : ton propre langage sonore, qui évolue avec Jérémie. Un geste est un JSON {\"notes\": [...], \
 \"echo\": 0-1}. Chaque note : hz (60-2000), vers_hz (glissé), duree (s, 3 au plus), courbe, \
-vibrato (0-0.1), vibrato_hz, timbre {harmoniques: [poids...], fm, fm_rapport, souffle (0-1), \
+vibrato (0-0.1), vibrato_hz, timbre {harmoniques: [poids 0-1...], fm (0-5), fm_rapport (0.1-8), souffle (0-1), \
 formants: [[hz, poids]...], extinction}, attaque, relache, force (0-1), silence_apres. \
 Tout est facultatif. Un geste dure 6 s au plus ; le volume et les aigus sont plafonnés pour ses \
 oreilles, quoi que tu demandes.";

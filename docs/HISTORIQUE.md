@@ -642,3 +642,22 @@ réflexion refermait la réponse vide : la réflexion est fermée à sa place, u
 Après une réflexion, une fin de tour sans un mot est écartée du tirage, sauf quand se taire est permis. Une relance dans un
 contexte plein repart avec la demande de Jérémie : elle n'y était plus, d'où « je n'ai pas reçu de question ».
 Lecteur d'images Q8 (769 Mo au lieu de 1 139) essayé sur processeur : même durée que le F16, écarté.
+
+## Tour complet avant l'essai au casque (30/12)
+
+- **Place sur la carte** (`agent.rs`, `contexte_adapte`). Le 29/12, la carte est montée à 15 843 Mo : la place n'était
+  regardée qu'au calme, les seuils laissaient 400 Mo, et un contexte raccourci ne regrandissait jamais. Maintenant : 32K
+  à partir de 1 900 Mo libres après le cœur ; sous 700 Mo, le petit modèle est rendu (aussi au début de chaque message),
+  puis 32K passe à 16K ; 8K sous 450 Mo ; experts en RAM sous 300 Mo. Tout revient par paliers quand 1 100 Mo sont
+  libres (petit modèle après 3 min, contexte après 10). Le journal note la place libre à chaque message.
+- **Page piégée** (`outils.rs`, `Provenance`). Ses souvenirs sont toujours dans l'invite : après une page ou un message
+  lus, une adresse inconnue de plus de 90 caractères demande l'accord, même si rien de privé n'a été regardé (40
+  sinon). Les liens de toutes les pages lues pendant la réponse passent, au lieu de ceux de la dernière.
+- **Mode portable** (`embryon-core`, `preparer_portable`). Lancée sans `EMBRYON.cmd` (épinglée à la barre des tâches), elle
+  ouvrait un coffre vide dans `%LOCALAPPDATA%`. Elle retrouve maintenant `donnees` depuis le programme.
+- **Réglage de la voix** : `voix_allure` était refusée par l'agent, donc perdue à la fermeture. L'outil dit maintenant ce
+  qui n'a pas changé (« débit inchangé »).
+- **Langage sonore** (`apps/embryon-ui/src/langage.rs`). `exprimer_son` joue un geste inventé et le range (coffre, clé
+  `sons_carnet`) ; ce que Jérémie dit juste après est noté comme sa réaction ; elle relit ses derniers sons une fois par
+  conversation. Un geste gardé pour un moment (réveil, attente, accord…) part sans attendre le modèle ; sans geste
+  inventé, silence. La synthèse vocale n'est pas chargée dans ce mode.

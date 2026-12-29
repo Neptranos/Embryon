@@ -16,9 +16,9 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | suite du tour du produit et défauts vus sur le PC le 29/12 : voix réglable, histoire en entier, matériel connu, réponse vide, attente annoncée, Tidal lancé une seule fois | essayé sur de petits modèles ; à revoir sur le PC |
-| `rmrbxw` | langage sonore : instrument `embryon-voice/src/sons.rs` (elle invente ses sons, aucun son tout fait), garde-fous de sortie mesurés, `[voix] expression = "sons"` ; reste le branchement dans la session et l'agent (fil d'audit) | testé sur Linux, pas encore entendu |
-| `t7z5f8` (PR 10) | naissance | à ramener sur `main` ; à accepter par Jérémie |
+| `lytwp4` | tour complet avant l'essai au casque : place sur la carte qui s'adapte dans les deux sens, page piégée et souvenirs, mode portable sans `EMBRYON.cmd`, langage sonore branché | testé sur Linux ; à mesurer sur le PC |
+| `rmrbxw` (PR 25, dans `lytwp4`) | langage sonore : elle invente ses sons (`exprimer_son`), les range dans un carnet et les fait évoluer selon ses réactions ; `[voix] expression = "parole"` remet la voix | gestes valides écrits par un petit Gemma ; pas encore entendu |
+| `t7z5f8` (PR 10) | naissance ([NAISSANCE.md](NAISSANCE.md)) : une intelligence neuve qui se découvre | lue en entier avec Gemma 4 E4B ; à accepter par Jérémie, puis à essayer avec le vrai cœur |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 

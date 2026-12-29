@@ -29,6 +29,7 @@ serde_json.workspace = true
 embryon-core.workspace = true
 embryon-llm.workspace = true
 embryon-memory.workspace = true
+embryon-naissance.workspace = true
 embryon-runtime.workspace = true
 embryon-browser.workspace = true
 embryon-perception.workspace = true

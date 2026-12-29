@@ -68,7 +68,8 @@ fn print_voice_event(e: &VoiceEvent) {
         | VoiceEvent::Speaking
         | VoiceEvent::SpokenDone
         | VoiceEvent::Enrolling { .. }
-        | VoiceEvent::Enrolled(_) => {}
+        | VoiceEvent::Enrolled(_)
+        | VoiceEvent::PlusieursVoix => {}
     }
 }
 
