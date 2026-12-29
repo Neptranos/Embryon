@@ -7,6 +7,8 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
 - `muet.gguf` la finit aussitôt, sans rien écrire ;
 - `pensif.gguf` réfléchit en majuscules, puis finit son tour sans fermer sa réflexion ; une fois
   la réflexion fermée, il répond en minuscules ;
+- `distrait.gguf` écrit en majuscules sans ouvrir de réflexion, la ferme quand même, puis
+  finit presque toujours son tour aussitôt ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -56,7 +58,7 @@ def fermer(w: gguf.GGUFWriter) -> None:
     w.close()
 
 
-def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
+def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False) -> None:
     jetons = vocabulaire()
     n = len(jetons)
 
@@ -80,8 +82,8 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
     fin = [t for t, _ in jetons].index("<turn|>")
     sortie[fin] = math.log(len(LETTRES) / longueur) / DIM
     entree = np.ones((n, DIM), dtype=np.float32)
-    if pensif:
-        entree, sortie = poids_pensif([t for t, _ in jetons], longueur)
+    if pensif or distrait:
+        entree, sortie = poids_pensif([t for t, _ in jetons], longueur, distrait)
     zero = np.zeros((DIM, DIM), dtype=np.float32)
     un = np.ones(DIM, dtype=np.float32)
     w.add_tensor("token_embd.weight", entree)
@@ -94,7 +96,7 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
     fermer(w)
 
 
-def poids_pensif(noms: list, longueur: int) -> tuple:
+def poids_pensif(noms: list, longueur: int, distrait: bool = False) -> tuple:
     """Le jeton suivant ne dépend que du dernier : pensée, réponse, ou autre chose.
 
     Quatre lettres seulement : la fin, plus rare, serait écartée du tirage sinon."""
@@ -112,6 +114,15 @@ def poids_pensif(noms: list, longueur: int) -> tuple:
     sortie[minuscules, reponse] = 0.0
     sortie[fin, [pensee, reponse]] = math.log(len(minuscules) / longueur)
     sortie[ouvre, autre] = 0.0
+    if distrait:
+        vient_de_fermer = 3
+        entree[ferme] = 0.0
+        entree[ferme, vient_de_fermer] = 1.0
+        sortie[[*minuscules, fin], vient_de_fermer] = 0.0
+        sortie[fin, vient_de_fermer] = math.log(8 * len(minuscules))
+        sortie[fin, pensee] = sortie[ouvre, autre] = -30.0
+        sortie[ferme, pensee] = math.log(len(minuscules) / longueur)
+        sortie[majuscules, autre] = 0.0
     # La normalisation multiplie par racine(DIM) un état qui n'a qu'une case à 1.
     return entree, sortie / math.sqrt(DIM)
 
@@ -164,4 +175,5 @@ if __name__ == "__main__":
     fabriquer(dossier / "bref.gguf", 60)
     fabriquer(dossier / "muet.gguf", 1e-6)
     fabriquer(dossier / "pensif.gguf", 10, pensif=True)
+    fabriquer(dossier / "distrait.gguf", 10, distrait=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

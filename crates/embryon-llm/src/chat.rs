@@ -1236,8 +1236,9 @@ impl<'m> ChatSession<'m> {
                     refermee = true;
                     f
                 }
-                // Il vient de réfléchir et s'arrête sans rien dire : tirer autre chose.
-                _ if pensees > 0
+                // Il vient de réfléchir, ou d'effacer son texte en fermant une réflexion jamais
+                // ouverte, et s'arrête sans rien dire : tirer autre chose.
+                _ if (pensees > 0 || efface > 0)
                     && !dans_pensee
                     && retenues < 8
                     && self.reponse_due
