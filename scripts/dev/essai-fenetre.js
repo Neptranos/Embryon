@@ -51,6 +51,12 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.waitForTimeout(300);ok((await p.locator('.curseur').innerText()).includes('lion'),'elle commente sa création');
  await p.evaluate(a=>ev(a),an(2**50+1,'Le lion est là.'));ok(await p.isHidden('#btn-stop'),'commentaire fini');
 
+ // --- un outil qui dure
+ await p.evaluate(()=>ev({type:'tool_call',name:'chercher_web',args:{requete:'x'}}));const ligne=p.locator('.bulle.outil').last();
+ await p.waitForTimeout(6200);ok(/… \([56] s\)$/.test(await ligne.innerText()),'durée d\'un outil lent');
+ await p.evaluate(()=>ev({type:'tool_done',name:'chercher_web',ok:true,resume:''}));await p.waitForTimeout(1200);
+ ok(!/…|\(/.test(await ligne.innerText()),'outil fini, durée retirée');await p.click('#nav-fermer');
+
  // --- mise en forme
  const F='```',md='# Titre\n\nUn **gras**, `x<y`, [lien](https://exemple.fr) et <img src=x onerror=alert(1)> <script>alert(2)</script>\n\n- a\n- b\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n'+F+'python\ndef f(x):\n    return x  # double\n'+F+'\n\n![p](https://pub.fr/a.png) [piège](javascript:alert(1))';
  await p.fill('#message','Trois');await p.keyboard.press('Enter');

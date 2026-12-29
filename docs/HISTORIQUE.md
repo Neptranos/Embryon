@@ -631,3 +631,14 @@ des applications (un refus de Jérémie n'est pas une panne), outils `mon_enviro
 applications ouvertes sont relevées une fois par minute quand personne ne parle, par leur nom seul, sans les fenêtres
 privées, et seulement si l'interrupteur « Applications » est allumé. Une habitude acceptée est faite une fois par jour
 au plus.
+Attente (29/12) : la ligne d'un outil montre sa durée après 5 s, ou « j'attends ton accord ». À voix haute, elle le dit
+une fois par réponse. `mon_environnement` relève aussi l'avatar (visible ou rangé), la voix, le micro, la caméra et
+l'écran au moment de l'appel, sans l'enregistrer ni l'annoncer.
+Retours du PC du 29/12 (9c20f82). `regler_voix` change vraiment le débit (0,7 à 1,5) et le volume de sa voix, quel que soit
+le moteur (`embryon-voice/src/allure.rs`, WSOLA : la hauteur ne bouge pas ; intelligible à 0,72 et à 1,3 d'après la
+reconnaissance vocale) ; le réglage reste dans le coffre, clé `voix_allure`. L'invite lui interdit d'annoncer un effet non
+confirmé et lui donne le matériel du PC en une ligne. À l'oral, une histoire se raconte en entier. Un tour fini en pleine
+réflexion refermait la réponse vide : la réflexion est fermée à sa place, une fois, et elle répond (modèle `pensif.gguf`).
+Après une réflexion, une fin de tour sans un mot est écartée du tirage, sauf quand se taire est permis. Une relance dans un
+contexte plein repart avec la demande de Jérémie : elle n'y était plus, d'où « je n'ai pas reçu de question ».
+Lecteur d'images Q8 (769 Mo au lieu de 1 139) essayé sur processeur : même durée que le F16, écarté.

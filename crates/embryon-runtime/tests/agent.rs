@@ -10,6 +10,8 @@ use embryon_core::Config;
 use embryon_runtime::agent::{self, AgentHandle, Event, Request};
 use embryon_runtime::outils::{Suite, ToolBox, ToolOutput, TravailGpu};
 
+/// Place que le moteur garde pour la réponse (`RESERVE_MIN` d'embryon-llm).
+const RESERVE: usize = 256;
 const MDP: &str = "mot de passe d'essai";
 
 /// llama.cpp ne s'initialise qu'une fois par processus : un agent à la fois.
@@ -220,6 +222,28 @@ fn jamais_de_reponse_vide() {
         let (texte, _, interrompue) = e.reponse(i);
         assert!(!interrompue && texte.contains("pas réussi"), "« {texte} »");
     }
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Relancée après une réponse vide dans un contexte plein, elle repart d'un contexte neuf : la
+/// demande de Jérémie doit y être, pas seulement la note qui la relance.
+#[test]
+fn la_demande_survit_a_une_relance_en_contexte_plein() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("relance");
+    let e = Essai::ouvrir(config(&d, "muet.gguf"), true);
+    e.envoyer(1, "Bonjour");
+    let (_, court, _) = e.reponse(1);
+    e.agent.send(Request::Reset);
+    // Un caractère, un jeton : le message tient, mais plus la note de relance.
+    let place = 8192 - RESERVE - court;
+    e.envoyer(2, &"x".repeat(place + 100));
+    let (_, plein, _) = e.reponse(2);
+    assert!(
+        plein > court + 1000,
+        "demande perdue : {court} puis {plein}"
+    );
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }

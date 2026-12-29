@@ -472,7 +472,11 @@ pub fn intervention(avis: &str) -> Option<String> {
 /// Ajouté aux messages dits à voix haute.
 pub const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse sera lue par ta voix : \
     réponds comme à l'oral, en une à quatre phrases courtes, sans titre, liste, tableau ni \
-    adresse. S'il faut du code ou un long détail, dis l'essentiel et propose de l'écrire à l'écran.";
+    adresse. S'il demande quelque chose de long (une histoire, une explication complète, une \
+    lecture), dis-le en entier, à voix haute, sans annoncer que tu vas le faire. Le code et les \
+    tableaux, écris-les à l'écran avec l'outil afficher et dis l'essentiel. Ses paroles sont \
+    transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
+    voulait dire.";
 
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;

@@ -9,7 +9,7 @@ use embryon_llm::ToolCall;
 use embryon_memory::Memory;
 use serde_json::json;
 
-use crate::outils::{ToolBox, ToolOutput};
+use crate::outils::{Sante, ToolBox, ToolOutput};
 
 /// La partie d'elle ou du PC dont cet outil dit l'état. Les autres outils échouent surtout par
 /// de mauvais arguments, qui ne disent rien d'une panne.
@@ -62,6 +62,16 @@ pub fn environnement(
             .map(|q| (q, "coupé par Jérémie, en haut de la fenêtre".to_owned()))
             .collect(),
     });
+    // Relevé pour cette réponse seulement : rien n'est enregistré, donc rien n'est annoncé.
+    let quand = embryon_esprit::maintenant();
+    for organe in ["memoire", "cerveau"] {
+        if !c.organes.contains_key(organe) {
+            c.poser(organe, Sante::Bonne, "", quand);
+        }
+    }
+    for (organe, sante, detail) in tools.map(|t| t.etats()).unwrap_or_default() {
+        c.poser(organe, sante, &detail, quand);
+    }
     let rapport = c.rapport(&Monde {
         machine: embryon_esprit::machine(&cfg.home),
         ouvert: tools.map(|t| t.applications_ouvertes()).unwrap_or_default(),
@@ -205,6 +215,9 @@ mod tests {
         fn coupes(&self) -> Vec<String> {
             vec!["caméra".into()]
         }
+        fn etats(&self) -> Vec<(&'static str, Sante, String)> {
+            vec![("corps", Sante::Bonne, "rangé, on ne me voit pas".into())]
+        }
     }
 
     fn coffre() -> (tempfile::TempDir, Memory) {
@@ -284,5 +297,18 @@ mod tests {
         .unwrap();
         assert_eq!(suivi.relever(&m, &pc).unwrap().unwrap().0, "TIDAL");
         assert!(suivi.relever(&m, &pc).unwrap().is_none());
+    }
+
+    #[test]
+    fn son_corps_est_releve_sans_rien_annoncer() {
+        let (_dir, mem) = coffre();
+        let out = environnement(&Config::default(), &mem, Some(&Pc(Vec::new()))).unwrap();
+        let texte = out.response["environnement"].as_str().unwrap();
+        assert!(texte.contains("rangé, on ne me voit pas"), "{texte}");
+        assert!(texte.contains("ma mémoire va bien"), "{texte}");
+        assert!(
+            note_a_dire(&mem).0.is_none(),
+            "un relevé n'est pas une nouvelle"
+        );
     }
 }

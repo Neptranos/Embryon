@@ -7,10 +7,14 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use embryon_core::Approbations;
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
+use embryon_runtime::outils::{Sante, PREVENIR_MS};
+use embryon_voice::allure::Allure;
 use embryon_voice::{VoiceConfig, VoiceEvent, VoicePrint, VoiceSession};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -22,6 +26,28 @@ pub const CLE_EMPREINTE: &str = "empreinte_vocale";
 
 /// Numéros des messages dits : au-dessus de ceux que la page donne aux messages tapés.
 const PREMIER_NUMERO: u64 = 1 << 40;
+
+/// Débit et volume choisis avec Jérémie, dans le coffre.
+const CLE_ALLURE: &str = "voix_allure";
+
+/// Un cran de plus ou de moins ; vide : inchangé.
+fn regler_allure(a: Allure, debit: &str, volume: &str) -> anyhow::Result<Allure> {
+    let debit = match debit {
+        "" => a.debit,
+        "plus_lent" => a.debit * 0.85,
+        "plus_rapide" => a.debit * 1.15,
+        "normal" => 1.0,
+        d => anyhow::bail!("débit « {d} » : attendu plus_lent, plus_rapide ou normal"),
+    };
+    let volume = match volume {
+        "" => a.volume,
+        "plus_bas" => a.volume * 0.65,
+        "plus_fort" => a.volume * 1.35,
+        "normal" => 1.0,
+        v => anyhow::bail!("volume « {v} » : attendu plus_bas, plus_fort ou normal"),
+    };
+    Ok(Allure { debit, volume }.bornee())
+}
 
 /// Ce qu'elle dit tout de suite avant une réflexion (`None`) ou un outil qui prend du temps.
 /// Les outils immédiats ne s'annoncent pas.
@@ -121,6 +147,10 @@ struct Etat {
     annonces: usize,
     /// Se mettre en veille une fois sa phrase finie.
     veille_apres: bool,
+    /// Change à chaque outil commencé ou fini : dit si celui qu'on attend tourne encore.
+    outil: u64,
+    /// L'attente a déjà été dite pendant cette réponse.
+    patience_dite: bool,
 }
 
 pub struct Voix {
@@ -168,6 +198,75 @@ impl Voix {
         self.etat.lock().unwrap().session.clone()
     }
 
+    /// Change son débit et son volume, dès la prochaine phrase. Rend ce qui a vraiment changé.
+    pub fn regler(&self, debit: &str, volume: &str) -> anyhow::Result<String> {
+        let avant = Allure::actuelle();
+        let apres = regler_allure(avant, debit, volume)?;
+        apres.appliquer();
+        if let (Some(a), Ok(value)) = (self.agent(), serde_json::to_string(&apres)) {
+            a.send(Request::SetMeta {
+                key: CLE_ALLURE.into(),
+                value,
+            });
+        }
+        let etat = format!(
+            "débit {:.0} %, volume {:.0} %, timbre inchangé",
+            apres.debit * 100.0,
+            apres.volume * 100.0
+        );
+        Ok(if apres == avant {
+            format!("rien n'a changé, le réglage est déjà au bout : {etat}")
+        } else if self.session().is_none() {
+            format!("réglé ({etat}), mais ta voix est arrêtée : il l'entendra au retour du micro")
+        } else {
+            format!("réglé pour tes prochaines phrases : {etat}")
+        })
+    }
+
+    /// État de sa voix, pour qu'elle le sache.
+    pub fn sante(&self) -> (Sante, &'static str) {
+        let e = self.etat.lock().unwrap();
+        if e.session.is_some() {
+            (Sante::Bonne, "prête à parler")
+        } else if e.demarrage {
+            (Sante::Lente, "elle se prépare")
+        } else if !self.capteurs.est_allume(Capteur::Micro) {
+            (Sante::Coupee, "elle s'arrête avec le micro")
+        } else {
+            (Sante::EnPanne, "elle n'a pas démarré")
+        }
+    }
+
+    /// Un outil commence pendant une réponse à dire : s'il dure, elle le dit au lieu de
+    /// laisser Jérémie dans le silence.
+    fn prevenir_si_long(self: &Arc<Self>, outil: u64) {
+        let moi = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(PREVENIR_MS));
+            let accord = moi
+                .app
+                .try_state::<Arc<Approbations>>()
+                .is_some_and(|a| a.en_attente() > 0);
+            let mut e = moi.etat.lock().unwrap();
+            if e.outil != outil || !e.dire || (e.patience_dite && !accord) {
+                return;
+            }
+            let Some(s) = e.session.clone() else {
+                return;
+            };
+            if !e.commencee {
+                s.begin_answer();
+                e.commencee = true;
+            }
+            if accord {
+                s.say("J'ai besoin de ton accord, dans la fenêtre. ");
+            } else {
+                e.patience_dite = true;
+                s.say("Ça prend un peu de temps, j'attends encore. ");
+            }
+        });
+    }
+
     /// Met l'écoute en veille, après la phrase en cours. `false` : le micro est coupé.
     pub fn mettre_en_veille(&self) -> bool {
         let mut e = self.etat.lock().unwrap();
@@ -207,7 +306,15 @@ impl Voix {
                     a.send(Request::Meta {
                         key: CLE_EMPREINTE.into(),
                     });
+                    a.send(Request::Meta {
+                        key: CLE_ALLURE.into(),
+                    });
                 }
+            }
+            Event::Meta { key, value } if key == CLE_ALLURE => {
+                let a = value.as_deref().and_then(|v| serde_json::from_str(v).ok());
+                a.unwrap_or_else(Allure::default).appliquer();
+                return false;
             }
             Event::Meta { key, value } if key == CLE_EMPREINTE => {
                 let print = value
@@ -238,10 +345,16 @@ impl Voix {
                 let mut e = self.etat.lock().unwrap();
                 e.dire = e.a_dire.remove(id);
                 e.commencee = false;
+                e.patience_dite = false;
             }
+            Event::ToolDone { .. } => self.etat.lock().unwrap().outil += 1,
             // Rien de dit encore, et ça va prendre du temps : ne pas le laisser dans le silence.
             Event::Reflexion | Event::ToolCall { .. } => {
                 let mut e = self.etat.lock().unwrap();
+                if e.dire && matches!(ev, Event::ToolCall { .. }) {
+                    e.outil += 1;
+                    self.prevenir_si_long(e.outil);
+                }
                 if e.dire && !e.commencee {
                     let outil = match ev {
                         Event::ToolCall { name, .. } => Some(name.as_str()),
@@ -549,5 +662,20 @@ mod tests {
         );
         assert_eq!(annonce_orale(Some("creer_image"), 2), Some("C'est parti."));
         assert_eq!(annonce_orale(Some("faire_un_geste"), 0), None);
+    }
+
+    #[test]
+    fn debit_et_volume() {
+        let douce = regler_allure(Allure::default(), "plus_lent", "plus_bas").unwrap();
+        assert!(douce.debit < 0.9 && douce.volume < 0.7);
+        assert_eq!(regler_allure(douce, "", "").unwrap(), douce);
+        assert_eq!(
+            regler_allure(douce, "normal", "normal").unwrap(),
+            Allure::default()
+        );
+        // Au bout : plus rien ne change, et elle le dira.
+        let bout = (0..9).fold(douce, |a, _| regler_allure(a, "plus_lent", "").unwrap());
+        assert_eq!(regler_allure(bout, "plus_lent", "").unwrap(), bout);
+        assert!(regler_allure(douce, "tendre", "").is_err());
     }
 }
