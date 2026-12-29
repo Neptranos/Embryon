@@ -1,16 +1,14 @@
-diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 3db0005..5f16f94 100644
---- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-+++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -17513,6 +17513,11 @@ static ggml_backend_buffer_t ggml_backend_vk_host_buffer_type_alloc_buffer(ggml_
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -3240,6 +3240,10 @@
+ }
  
-     size += 32;  // Behave like the CPU buffer type
-     void * ptr = ggml_vk_host_malloc(size);
-+    if (ptr != nullptr && (uintptr_t) ptr % 32 != 0) {
-+        // software drivers may map memory below TENSOR_ALIGNMENT
-+        ggml_vk_host_free(ptr);
-+        ptr = nullptr;
+ ggml_backend_buffer_t ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size) {
+-    GGML_ASSERT((uintptr_t)ptr % TENSOR_ALIGNMENT == 0 && "buffer pointer must be aligned");
++    if ((uintptr_t)ptr % TENSOR_ALIGNMENT != 0) {
++        // software drivers may map memory below TENSOR_ALIGNMENT: get_base pads the address,
++        // and the host buffers have 32 spare bytes for that
++        fprintf(stderr, "%s: unaligned pointer %p (size = %zu)\n", __func__, ptr, size);
 +    }
-     if (ptr == nullptr) {
-         GGML_LOG_WARN("ggml_vulkan: Failed to allocate pinned memory\n");
-         // fallback to cpu buffer
+     return ggml_backend_buffer_init(ggml_backend_cpu_buffer_from_ptr_type(), ggml_backend_cpu_buffer_from_ptr_i, ptr, size);
+ }
