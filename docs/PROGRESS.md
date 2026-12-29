@@ -14,7 +14,7 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet, conscience de son environnement et habitudes (PR 16), images dans les réponses (PR 20), voix Phonon | essayé sur de petits modèles ; rien d'essayé sur la carte |
+| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet, conscience de son environnement et habitudes (PR 16), images dans les réponses (PR 20), voix Phonon, tests longs (PR 22) | essayé sur de petits modèles ; rien d'essayé sur la carte |
 | `t7z5f8` (PR 10) | naissance | vient après, par-dessus |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
@@ -22,8 +22,9 @@ renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EP
 1. Fusion des branches ci-dessus (le rangement est fait).
 2. **Essai au casque avec lui** : couper la parole, veille, délai avant le premier mot, intervention, fermeture par
    la croix, création d'image.
-3. **Choix du modèle** d'après le duel sur sa carte (`EPREUVES.cmd duel`).
-4. **Tests longs** : journée complète, endurance (`EPREUVES.cmd tout --endurance 2`).
+3. **Choix du modèle** : fait le 26/12, Gemma 4 reste ; un autre modèle viendra dans une mise à jour.
+4. **Tests longs** : `EPREUVES.cmd pieges`, puis `journee`, `endurance --heures 1`, `examen --rapide --heures 1`
+   (à relancer jusqu'au bout).
 5. **Naissance**, déclenchée seulement avec lui.
 
 ## À vérifier sur le PC
