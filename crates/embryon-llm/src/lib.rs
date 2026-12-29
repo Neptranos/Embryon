@@ -10,6 +10,7 @@ mod engine;
 mod format;
 mod outils_qwen;
 mod placement;
+mod predire;
 pub mod tools;
 mod utf8;
 
@@ -19,7 +20,8 @@ pub use chat::{
 };
 pub use embed::Embedder;
 pub use engine::{
-    noter_arrets, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier, SessionOptions,
+    noter_arrets, ram_libre, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier,
+    SessionOptions,
 };
 pub use format::Famille;
 pub use llama_cpp_2::model::LlamaLoraAdapter;

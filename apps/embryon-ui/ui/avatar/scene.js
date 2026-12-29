@@ -8,6 +8,7 @@ const toile = document.getElementById("toile");
 const ctx = toile.getContext("2d");
 const bulle = document.getElementById("bulle");
 let scene = null;
+let anime = false;
 
 function ajuster() {
   const dpr = window.devicePixelRatio || 1;
@@ -33,6 +34,8 @@ listen("scene", ({ payload }) => {
   } else {
     bulle.classList.remove("visible");
   }
+  // Rien à éclairer : aucune image à calculer sur tout l'écran.
+  if (!anime && scene.cible) { anime = true; requestAnimationFrame(image); }
 });
 
 function image(t) {
@@ -67,6 +70,6 @@ function image(t) {
     ctx.stroke();
     ctx.globalCompositeOperation = "source-over";
   }
-  requestAnimationFrame(image);
+  anime = !!(scene && scene.cible);
+  if (anime) requestAnimationFrame(image);
 }
-requestAnimationFrame(image);

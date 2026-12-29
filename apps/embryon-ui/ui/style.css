@@ -90,6 +90,13 @@ math { font-size: 1.1em; }
 .texte hr { border: 0; border-top: 1px solid var(--bord); margin: 1em 0; }
 .texte a { color: var(--accent); font-size: inherit; }
 .texte code { background: var(--fond); padding: 1px 5px; border-radius: 4px; font-family: Consolas, "Cascadia Mono", monospace; font-size: .92em; }
+/* Icônes et dessins d'Embryon dans sa réponse */
+.icone { font-family: "Segoe UI Emoji", "Noto Color Emoji", sans-serif; font-size: 3.4em; line-height: 1.15; vertical-align: middle; }
+.texte :is(li, td, th, h1, h2, h3, h4) .icone { font-size: 1.7em; }
+.dessin { margin: 0 0 .7em; color: var(--discret); font-size: 13px; }
+.dessin img { max-width: 100%; max-height: 420px; width: auto; height: auto; margin: 0; }
+.dessin summary { cursor: pointer; width: fit-content; margin-top: 4px; font-size: 12px; }
+.dessin details .code-cadre { margin: 4px 0 0; max-height: 260px; overflow: auto; }
 .tableau { overflow-x: auto; margin: 0 0 .7em; }
 .tableau table { border-collapse: collapse; }
 .tableau th, .tableau td { border: 1px solid var(--bord); padding: 5px 10px; text-align: left; }

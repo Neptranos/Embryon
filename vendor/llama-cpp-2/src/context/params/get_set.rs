@@ -86,6 +86,16 @@ impl LlamaContextParams {
         self
     }
 
+    /// Set the maximum number of outputs (logits) in a micro-batch (`0` = `n_batch`).
+    ///
+    /// The worst-case graph reserves `n_outputs_max * n_vocab` floats: a generation context
+    /// that only reads the last token can save hundreds of MB with a large vocabulary.
+    #[must_use]
+    pub fn with_n_outputs_max(mut self, n_outputs_max: u32) -> Self {
+        self.context_params.n_outputs_max = n_outputs_max;
+        self
+    }
+
     /// Get the `n_ubatch`
     ///
     /// # Examples

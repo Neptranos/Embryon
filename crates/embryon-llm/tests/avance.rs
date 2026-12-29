@@ -3,8 +3,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 use embryon_llm::{ChatSession, Engine, LoadOptions, SessionOptions};
+
+/// Un calcul à la fois : deux jeux de fils se gêneraient sans fin.
+static UN_SEUL: Mutex<()> = Mutex::new(());
 
 fn poser(s: &mut ChatSession<'_>, passe: &str, brouillons: &[&str], message: &str) -> String {
     s.reset();
@@ -20,6 +24,7 @@ fn poser(s: &mut ChatSession<'_>, passe: &str, brouillons: &[&str], message: &st
 
 #[test]
 fn lire_d_avance_ne_change_pas_la_reponse() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../embryon-runtime/tests/donnees/glissant.gguf");
     let engine = Engine::new(false).unwrap();
@@ -71,5 +76,61 @@ fn lire_d_avance_ne_change_pas_la_reponse() {
             poser(&mut s, &passe, &[], court),
             "message raccourci"
         );
+    }
+}
+
+/// L'invite remise en place d'un coup donne la même réponse que l'invite relue.
+#[test]
+fn invite_gardee_meme_reponse() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for nom in ["glissant", "qwen4"] {
+        let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../embryon-runtime/tests/donnees/{nom}.gguf"));
+        let engine = Engine::new(false).unwrap();
+        let model = engine
+            .load(
+                &modele,
+                &LoadOptions {
+                    n_gpu_layers: 0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let opts = SessionOptions {
+            n_ctx: 8192,
+            ..Default::default()
+        };
+        let invite: String = (0..220)
+            .map(|i| format!("r{} ", i * i * 7919 % 9973))
+            .collect();
+        let neuve = |message: &str| {
+            let mut s = model.chat(&opts, &invite, 0.0).unwrap();
+            s.ask(message, 40, |_| {}).unwrap().0
+        };
+        let a = "je raconte une longue histoire de bateau et de vent, ".repeat(16);
+        let b = "un tout autre sujet, sans rapport avec la mer ni le vent. ".repeat(12);
+        let (a, b) = (a.as_str(), b.as_str());
+        let mut s = model.chat(&opts, &invite, 0.0).unwrap();
+        for (i, m) in [a, b, a].into_iter().enumerate() {
+            s.reset();
+            if i == 1 {
+                // Un autre travail entre-temps, avec sa propre longue consigne.
+                s.a_part(&"Autre consigne. ".repeat(80), &[], 0.0, None, |s| {
+                    s.ask("Va.", 10, |_| {})
+                })
+                .unwrap();
+                s.reset();
+            }
+            assert_eq!(s.ask(m, 40, |_| {}).unwrap().0, neuve(m), "{nom}, {i}");
+            assert!(s.ctx_used() > 1000);
+        }
+        // Le Qwen4 d'essai écrit toujours la même chose : lui ne vérifie que le mécanisme.
+        if nom == "glissant" {
+            assert_ne!(
+                neuve(a),
+                neuve(b),
+                "le modèle d'essai doit dépendre de ce qu'il lit"
+            );
+        }
     }
 }

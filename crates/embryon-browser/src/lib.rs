@@ -15,6 +15,7 @@ pub mod extraction;
 pub mod garde;
 mod impression;
 mod navigateur;
+pub mod obstacles;
 pub mod shields;
 
 pub use garde::{deguise, telechargement_a_valider, Element, Garde, Verdict};

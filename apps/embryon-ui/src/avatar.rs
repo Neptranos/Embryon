@@ -37,7 +37,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl};
 
 /// Réponse quand la lumière est rangée.
-const RANGEE: &str = "ta lumière est rangée en ce moment : \
+const RANGEE: &str = "mon corps de lumière est rangé en ce moment : \
      dis-le-lui simplement et propose de la réafficher ; s'il est d'accord, réaffiche-la \
      (action afficher) puis fais ce qu'il a demandé";
 
@@ -267,10 +267,21 @@ impl Avatar {
                 if confiance > 0.0 {
                     e.cerveau.ressentir(v, en, 0.5 * confiance);
                 }
+                // Son corps réagit de lui-même à ce qu'elle vient de dire.
+                let h = e.cerveau.humeur().clone();
+                e.cerveau.evenement(
+                    embryon_avatar::elan::Evenement::ReponseFinie {
+                        valence: h.valence,
+                        energie: h.energie,
+                    },
+                    t,
+                );
             }
             Event::Echec { .. } => {
                 e.activite_fin = Some(t + 1.0);
                 e.cerveau.ressentir(-0.4, 0.4, 0.4);
+                e.cerveau
+                    .evenement(embryon_avatar::elan::Evenement::Echec, t);
             }
             Event::Error { .. } => {
                 e.activite_fin = Some(t + 1.0);
@@ -299,6 +310,8 @@ impl Avatar {
             }
             "requete" => {
                 e.dernier_message = t;
+                e.cerveau
+                    .evenement(embryon_avatar::elan::Evenement::Message, t);
                 e.activite = Activite::Reflechit;
                 e.activite_fin = Some(t + 30.0);
             }
@@ -320,7 +333,10 @@ impl Avatar {
         e.activite = Activite::Reflechit;
         e.activite_fin = Some(t + 30.0);
         e.cycle.reveiller(t);
-        let mut notes = Vec::new();
+        e.cerveau
+            .evenement(embryon_avatar::elan::Evenement::Message, t);
+        // Elle sent son corps : où elle est, son allure, ce qu'elle fait.
+        let mut notes = vec![sens_du_corps(&e, visible)];
         // Il parle de sa lumière : c'est peut-être son avis sur son dernier réglage.
         if parle_de_la_lumiere(texte) {
             if e.carnet.avis(texte, chrono::Utc::now().timestamp()) {
@@ -330,8 +346,8 @@ impl Avatar {
             let appris = e.carnet.resume(6);
             if !appris.is_empty() {
                 notes.push(format!(
-                    "(Ce que tu sais de ta lumière, tes réglages et ses avis : {appris}. \
-                     Apprends-en : ajuste-la selon ce qu'il aime.)"
+                    "(Ce que je sais de mon corps de lumière, mes réglages et ses avis : {appris}. \
+                     J'en apprends : je l'ajuste selon ce qu'il aime.)"
                 ));
             }
         }
@@ -342,19 +358,19 @@ impl Avatar {
             let json = e.gestes.vers_json();
             self.garder(CLE_GESTES, json);
             notes.push(
-                "(Il vient de voir ton dernier geste : ce message en est peut-être sa réaction, \
+                "(Il vient de voir mon dernier geste : ce message en est peut-être sa réaction, \
                  retenue avec ce geste.)"
                     .to_string(),
             );
         }
         if !visible {
             notes.push(
-                "(Ta lumière est rangée en ce moment : elle n'est pas sur son écran. \
-                 Si sa demande la concerne, propose de la réafficher.)"
+                "(Mon corps est rangé en ce moment : je ne suis pas sur son écran. \
+                 Si sa demande me concerne, je propose de réapparaître.)"
                     .to_string(),
             );
         } else if e.cerveau.placement().is_some() {
-            notes.push("(Ta lumière reste à l'endroit où tu l'as placée.)".to_string());
+            notes.push("(Je reste à l'endroit où je me suis placée.)".to_string());
         }
         if let Some(r) = e.remarque.take() {
             if t - r.1 < REMARQUE_S {
@@ -412,7 +428,7 @@ impl Avatar {
             e.cerveau.choisir_apparence(Default::default(), t, 0.0);
             drop(e);
             self.journal("apparence : retour à l'automatique".into());
-            return Ok("ta lumière suit de nouveau ton humeur toute seule".into());
+            return Ok("mon corps suit de nouveau mon humeur tout seul".into());
         }
         let (a, duree, notes) = embryon_avatar::apparence::depuis_outil(args)?;
         if a.est_vide() {
@@ -442,7 +458,7 @@ impl Avatar {
         self.garder_carnet(json);
         self.journal(format!("apparence choisie pour {duree:.0} min : {reglage}"));
         let mut r =
-            format!("ta lumière change (pendant {duree:.0} min, puis retour à l'automatique)");
+            format!("je change d'allure (pendant {duree:.0} min, puis je redeviens moi-même automatiquement)");
         if !notes.is_empty() {
             r.push_str(" ; dans le cadre : ");
             r.push_str(&notes.join(", "));
@@ -546,7 +562,7 @@ impl Avatar {
         drop(e);
         self.garder(CLE_GESTES, json);
         self.journal(format!("geste {nom} ({duree:.1} s)"));
-        let mut r = format!("tu fais ton geste ({duree:.1} s)");
+        let mut r = format!("je fais mon geste ({duree:.1} s)");
         if !notes.is_empty() {
             r.push_str(" ; dans le cadre : ");
             r.push_str(&notes.join(", "));
@@ -589,18 +605,18 @@ impl Avatar {
         match action.as_str() {
             "cacher" | "ranger" => {
                 self.afficher(false);
-                Ok("ta lumière est rangée : elle n'est plus sur l'écran".into())
+                Ok("je me suis rangée : je ne suis plus sur son écran".into())
             }
             "afficher" | "montrer" => {
                 self.afficher(true);
-                Ok("ta lumière est de nouveau sur l'écran".into())
+                Ok("je suis de nouveau sur son écran".into())
             }
             "revenir" | "liberer" | "libre" => {
                 if !visible {
                     return Err(RANGEE.into());
                 }
                 self.etat.lock().unwrap().cerveau.liberer();
-                Ok("tu reprends ta place habituelle et tes flâneries".into())
+                Ok("je reprends ma place habituelle et mes flâneries".into())
             }
             "aller" => {
                 if !visible {
@@ -615,7 +631,7 @@ impl Avatar {
                         .ok_or_else(|| format!("pas d'écran {n} : il y en a {}", e.ecrans.len()))?;
                     e.maison.emmenager(centre);
                     if endroit.is_empty() {
-                        return Ok(format!("tu vis maintenant sur l'écran {n}"));
+                        return Ok(format!("je vis maintenant sur l'écran {n}"));
                     }
                 }
                 let place = embryon_avatar::Place::lire(&endroit).ok_or_else(|| {
@@ -641,7 +657,7 @@ impl Avatar {
                 drop(e);
                 self.journal(format!("déplacée : {endroit} pour {minutes:.0} min"));
                 Ok(format!(
-                    "tu y vas et tu y restes {minutes:.0} min (puis tu reprends ta place habituelle)"
+                    "j'y vais et j'y reste {minutes:.0} min (puis je reprends ma place habituelle)"
                 ))
             }
             autre => Err(format!(
@@ -1008,6 +1024,10 @@ impl Avatar {
         let t = self.t();
         let mut e = self.etat.lock().unwrap();
         e.cerveau.intriguer(i.interet as f32 / 10.0);
+        e.cerveau.evenement(
+            embryon_avatar::elan::Evenement::Intrigue(i.interet as f32 / 10.0),
+            t,
+        );
         if let Some(h) = i.humeur {
             e.cerveau.ressentir(h.valence, h.energie, 0.6);
         }
@@ -1187,4 +1207,80 @@ fn decrire_meteo(m: &embryon_avatar::humeur::Meteo) -> String {
         _ => "temps incertain",
     };
     format!("{ciel}, {:.0} °C", m.temperature)
+}
+
+/// Ce qu'elle sent de son corps, à la première personne : où elle est sur l'écran,
+/// son allure, ce qu'elle fait.
+fn sens_du_corps(e: &Etat, visible: bool) -> String {
+    if !visible {
+        return "(Mon corps : rangé, je ne suis pas sur son écran en ce moment.)".into();
+    }
+    let Some(s) = &e.derniere_sortie else {
+        return "(Mon corps : la lumière qui flotte sur son écran, c'est moi.)".into();
+    };
+    let r = e.ecran;
+    let fx = ((s.centre.x - r.x) / r.l.max(1.0)).clamp(0.0, 1.0);
+    let fy = ((s.centre.y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0);
+    let v = if fy < 0.33 {
+        "en haut"
+    } else if fy > 0.66 {
+        "en bas"
+    } else {
+        "au milieu"
+    };
+    let h = if fx < 0.33 {
+        " à gauche"
+    } else if fx > 0.66 {
+        " à droite"
+    } else {
+        ""
+    };
+    let lieu = if v == "au milieu" && h.is_empty() {
+        "au centre".to_string()
+    } else {
+        format!("{v}{h}")
+    };
+    let faire = match s.expression {
+        Expression::Dort => "je somnole",
+        Expression::Repos => "je suis au repos",
+        Expression::Curieuse => "je m'approche, curieuse",
+        Expression::Regarde => "je regarde son écran",
+        Expression::Ecoute => "je l'écoute",
+        Expression::Reflechit => "je réfléchis",
+        Expression::Parle => "je parle",
+        Expression::Montre => "je lui montre quelque chose",
+    };
+    format!(
+        "(Mon corps : je suis {lieu} de son écran, lumière {}, {faire}. Ce corps, c'est moi : \
+         j'en parle à la première personne.)",
+        nom_de_couleur(s.couleur)
+    )
+}
+
+/// Nom approximatif d'une couleur claire.
+fn nom_de_couleur([r, g, b]: [u8; 3]) -> &'static str {
+    let (r, g, b) = (r as f32, g as f32, b as f32);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    if max - min < 25.0 {
+        return "blanche";
+    }
+    let d = max - min;
+    let teinte = if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    match teinte as u32 {
+        0..=15 | 346..=360 => "rouge rosé",
+        16..=40 => "orangée",
+        41..=65 => "dorée",
+        66..=150 => "verte",
+        151..=200 => "bleu-vert",
+        201..=245 => "bleue",
+        246..=290 => "violette",
+        _ => "rose",
+    }
 }

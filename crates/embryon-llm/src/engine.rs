@@ -48,6 +48,9 @@ pub struct LoadOptions {
     pub n_gpu_layers: u32,
     /// Couches dont les experts MoE restent en mémoire vive.
     pub experts_ram: ExpertsRam,
+    /// Laisser le fichier sur le disque et n'en garder en mémoire que ce qui sert. Seulement
+    /// pour un modèle sans couche sur la carte : Windows peut alors reprendre cette mémoire.
+    pub sur_disque: bool,
 }
 
 impl Default for LoadOptions {
@@ -55,6 +58,7 @@ impl Default for LoadOptions {
         Self {
             n_gpu_layers: 999,
             experts_ram: ExpertsRam::Aucune,
+            sur_disque: false,
         }
     }
 }
@@ -74,8 +78,11 @@ pub struct SessionOptions {
     pub n_ctx: u32,
     /// Taille des lots pour lire le prompt.
     pub n_batch: u32,
-    /// Fils CPU (0 = automatique).
+    /// Fils CPU (0 = automatique : 4 pour écrire, tous les cœurs physiques pour lire).
     pub n_threads: i32,
+    /// Pouvoir lire les probabilités de tous les tokens d'un lot, et non du dernier seul
+    /// ([`ChatSession::perte`](crate::ChatSession::perte)) : ~280 Mo de plus sur la carte.
+    pub toutes_sorties: bool,
 }
 
 impl Default for SessionOptions {
@@ -84,9 +91,13 @@ impl Default for SessionOptions {
             n_ctx: 8192,
             n_batch: LOT,
             n_threads: 0,
+            toutes_sorties: false,
         }
     }
 }
+
+/// Tokens d'un lot dont on lit la suite probable : le dernier, et ceux d'un prédicteur.
+const SORTIES: u32 = 4;
 
 impl SessionOptions {
     pub(crate) fn to_params(&self) -> LlamaContextParams {
@@ -97,14 +108,19 @@ impl SessionOptions {
         //    (8K : ~1,6 Go économisés). Sans effet sur Embryon, qui ne fait
         //    qu'ajouter à la conversation, la vider ou la sauver en entier.
         //  - cache KV en q8_0 (moitié moins de VRAM, perte négligeable).
+        //  - n_outputs_max : sans lui, llama.cpp réserve de quoi noter les 262 144
+        //    mots possibles pour CHAQUE token du lot, alors qu'on ne lit que le
+        //    dernier (E2B, lots de 288 : 325 Mo de calcul au lieu de 43).
         // ------------------------------------------------------------------
         let mut p = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(self.n_ctx))
             .with_n_batch(self.n_batch)
             .with_n_ubatch(self.n_batch)
+            .with_n_outputs_max(if self.toutes_sorties { 0 } else { SORTIES })
             .with_swa_full(false)
             .with_type_k(KvCacheType::Q8_0)
-            .with_type_v(KvCacheType::Q8_0);
+            .with_type_v(KvCacheType::Q8_0)
+            .with_n_threads_batch(coeurs_physiques());
         if self.n_threads > 0 {
             p = p
                 .with_n_threads(self.n_threads)
@@ -244,9 +260,8 @@ impl Engine {
         let started = Instant::now();
         let couches = match opts.experts_ram {
             ExpertsRam::Couches(n) => n,
-            ExpertsRam::Auto if opts.n_gpu_layers > 0 => {
-                Poids::lire(path).map_or(0, |p| p.couches_en_ram(self.gpu_free_memory()))
-            }
+            ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path)
+                .map_or(0, |p| p.couches_en_ram(self.gpu_free_memory(), ram_libre())),
             _ => 0,
         };
         // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre
@@ -254,7 +269,7 @@ impl Engine {
         // (mesuré le 25/12 : 350 Mo disponibles, en 16K comme en 32K).
         let mut params = LlamaModelParams::default()
             .with_n_gpu_layers(opts.n_gpu_layers)
-            .with_use_mmap(false);
+            .with_use_mmap(opts.sur_disque && opts.n_gpu_layers == 0);
         if opts.n_gpu_layers == 0 {
             // Même sans aucune couche sur la carte, llama.cpp y réserve de quoi calculer et
             // prend sa RAM au pilote Vulkan : autant de place en moins pour le cœur.
@@ -278,6 +293,20 @@ impl Engine {
             load_s: started.elapsed().as_secs_f64(),
         })
     }
+}
+
+/// Cœurs physiques du processeur : au-delà, les calculs se gênent. Sans ce réglage, llama.cpp
+/// n'en prend que 4.
+pub(crate) fn coeurs_physiques() -> i32 {
+    static N: OnceLock<i32> = OnceLock::new();
+    *N.get_or_init(|| sysinfo::System::physical_core_count().map_or(4, |n| n.clamp(1, 16) as i32))
+}
+
+/// Mémoire vive disponible, en octets (cache de fichiers récupérable compris).
+pub fn ram_libre() -> Option<usize> {
+    let mut s = sysinfo::System::new();
+    s.refresh_memory();
+    Some(s.available_memory() as usize).filter(|&m| m > 0)
 }
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.

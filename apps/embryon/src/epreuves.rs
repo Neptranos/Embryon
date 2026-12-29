@@ -26,7 +26,7 @@ use embryon_epreuves::serveur::{self, Placement, Reglages, Serveur};
 use embryon_epreuves::{pieges, rapport};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{Expert, Registre};
-use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, SessionOptions};
+use embryon_llm::{ChatSession, Engine, ImageInput, LlamaLoraAdapter, SessionOptions, Vision};
 
 use crate::{journee, stamp};
 
@@ -95,6 +95,10 @@ struct Choix {
     /// Réflexion permise par question, en tokens (0 = réponse directe).
     #[arg(long)]
     reflexion: Option<usize>,
+    /// Part de hasard : 0 = toujours le mot le plus probable. Défaut : 0 par llama-server, pour
+    /// comparer deux modèles ; 1 par le moteur d'Embryon, comme quand elle parle à Jérémie.
+    #[arg(long)]
+    temperature: Option<f32>,
     /// Questions par famille (0 = toutes).
     #[arg(long, default_value_t = 0)]
     par_famille: usize,
@@ -414,9 +418,18 @@ impl Salle {
 }
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
+    // Le lecteur d'images du cœur ne va pas avec un autre modèle.
+    let lecteur = match a.modele {
+        None => cfg.core.mmproj.as_ref().map(|m| cfg.model_path(m)),
+        Some(_) => None,
+    }
+    .filter(|m| m.is_file());
     let salle = Salle::ouvrir(cfg, &a.choix, &|f| match f {
         f if f.visuelle() && a.serveur && a.images.is_none() => Err(SANS_IMAGES),
-        f if (f.visuelle() || f == Famille::Outils) && !a.serveur => Err("demande --serveur"),
+        f if f.visuelle() && !a.serveur && lecteur.is_none() => {
+            Err("aucun lecteur d'images dans la configuration")
+        }
+        Famille::Outils if !a.serveur => Err("demande --serveur"),
         _ => Ok(()),
     })?;
     let spec = ModelSpec {
@@ -432,9 +445,11 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
                 .map_or(Placement::Auto, Placement::ExpertsEnRam),
             a.images.as_deref(),
             reflexion,
+            a.choix.temperature.unwrap_or(0.0),
         )?;
         return salle.passer(cfg, &mut s, a.choix.limite(1.0));
     }
+    let temperature = a.choix.temperature.unwrap_or(1.0);
     let engine = Engine::new(verbose)?;
     let chemin = cfg.model_path(&spec.file);
     let mut model = engine.load(&chemin, &embryon_runtime::options_chargement(&spec))?;
@@ -461,10 +476,17 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
             ..SessionOptions::default()
         },
         "",
-        0.0,
+        temperature,
     )?;
+    // Chargé seulement si des questions s'en servent : il prend de la mémoire.
+    let vision = match lecteur {
+        Some(f) if salle.epreuves.iter().any(|e| !e.images.is_empty()) => Some(model.vision(&f)?),
+        _ => None,
+    };
     let mut m = Local {
         session,
+        vision,
+        temperature,
         experts,
         actif: None,
         fichier: nom,
@@ -476,6 +498,8 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
 /// Le moteur d'Embryon, avec l'expert que son aiguilleur choisirait.
 struct Local<'m> {
     session: ChatSession<'m>,
+    vision: Option<Vision>,
+    temperature: f32,
     experts: Vec<(Expert, LlamaLoraAdapter)>,
     actif: Option<usize>,
     fichier: String,
@@ -497,7 +521,7 @@ impl Modele for Local<'_> {
             moteur: "moteur d'Embryon".into(),
             reflexion: self.reflexion,
             contexte: CONTEXTE,
-            temperature: 0.0,
+            temperature: self.temperature,
         }
     }
 
@@ -518,9 +542,18 @@ impl Modele for Local<'_> {
         self.session
             .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
         let debut = Instant::now();
-        let (texte, s) =
+        let max = famille.max_tokens() + self.reflexion;
+        let (texte, s) = if e.images.is_empty() {
+            self.session.ask(consigne, max, |_| {})?
+        } else {
+            let vision = self.vision.as_mut().context(SANS_IMAGES)?;
+            let octets = e.octets()?;
+            let images: Vec<ImageInput<'_>> = octets.iter().map(|o| ImageInput::Bytes(o)).collect();
+            // Embryon reçoit les images d'abord, puis le texte.
+            let message = format!("{}{consigne}", e.legendes());
             self.session
-                .ask(consigne, famille.max_tokens() + self.reflexion, |_| {})?;
+                .ask_with_images(vision, &images, &message, max, |_| {})?
+        };
         Ok(Reponse {
             texte,
             jetons: s.gen_tokens,
@@ -544,6 +577,7 @@ fn servir(
     placement: Placement,
     images: Option<&Path>,
     reflexion: usize,
+    temperature: f32,
 ) -> Result<Serveur> {
     let programme = cfg
         .home
@@ -564,7 +598,7 @@ fn servir(
         Reglages {
             contexte: CONTEXTE,
             reflexion,
-            temperature: 0.0,
+            temperature,
             placement,
             images: images.map(|f| cfg.model_path(f)),
             ram_min: RAM_MIN,
@@ -608,6 +642,7 @@ fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
             placement,
             a.images.get(i).map(PathBuf::as_path),
             reflexion,
+            a.choix.temperature.unwrap_or(0.0),
         )?;
         examens.push(salle.passer(cfg, &mut s, a.choix.limite(0.5))?);
     }

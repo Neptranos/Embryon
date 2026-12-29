@@ -2,29 +2,29 @@
 
 Où en est le projet et quoi faire ensuite. À tenir **court** : ce qui est fini part dans
 [HISTORIQUE.md](HISTORIQUE.md), les chiffres de la carte dans [MESURES.md](MESURES.md), les pièges dans
-[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 26/12/2026.
+[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 29/12/2026.
 
 ## Dans `main`
 
 Phases 1 à 6 : discussion, mémoire chiffrée, voix, perception, navigateur intégré, bac à sable, images et vidéos,
 apprentissage de nuit, avatar. S'y ajoutent les corrections de l'audit du 25/12 (PR 7 et 12), l'apprentissage
-renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`). Presque tout reste **à essayer sur le PC** avec le vrai modèle.
+renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`), l'état d'esprit et le cœur au choix (PR 15). Presque tout reste **à essayer sur le PC** avec le vrai modèle.
 
 ## En cours
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` (PR réunie) | état d'esprit et initiatives (PR 13), cœur au choix Gemma 4 ou Qwen4 et moteur llama.cpp récent (PR 11), avatar libre (`52s7mx`), plusieurs écrans, fenêtres privées noircies | tests automatiques en cours ; à accepter par Jérémie ; rien d'essayé sur la carte |
-| `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir |
-| `t7z5f8` (PR 10) | naissance | vient après la PR réunie, par-dessus |
+| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet, conscience de son environnement et habitudes (PR 16), images dans les réponses (PR 20), voix Phonon, tests longs (PR 22) | essayé sur de petits modèles ; rien d'essayé sur la carte |
+| `t7z5f8` (PR 10) | naissance | vient après, par-dessus |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
 1. Fusion des branches ci-dessus (le rangement est fait).
 2. **Essai au casque avec lui** : couper la parole, veille, délai avant le premier mot, intervention, fermeture par
    la croix, création d'image.
-3. **Choix du modèle** d'après le duel sur sa carte (`EPREUVES.cmd duel`).
-4. **Tests longs** : journée complète, endurance (`EPREUVES.cmd tout --endurance 2`).
+3. **Choix du modèle** : fait le 26/12, Gemma 4 reste ; un autre modèle viendra dans une mise à jour.
+4. **Tests longs** : `EPREUVES.cmd pieges`, puis `journee`, `endurance --heures 1`, `examen --rapide --heures 1`
+   (à relancer jusqu'au bout).
 5. **Naissance**, déclenchée seulement avec lui.
 
 ## À vérifier sur le PC

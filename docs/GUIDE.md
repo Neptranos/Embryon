@@ -24,10 +24,20 @@ Pour changer de cœur : `coeur = "qwen4"` ou `coeur = "gemma4"` (par défaut) da
 - Documents, programmes, tableaux, images et vidéos s'affichent dans la discussion **et** existent comme vrais
   fichiers dans `<données>\documents` : boutons **Ouvrir** et **Dossier**, **PDF** pour les textes.
 - Un programme ou une page web s'essaie sur place, dans un cadre isolé, sans Internet ni accès à tes fichiers.
-- Une image prend environ une minute, une vidéo 5 à 15. La carte graphique lui est réservée pendant ce temps :
+- Elle illustre ses réponses d'elle-même quand voir aide : une icône tout de suite, ou un dessin qui apparaît trait
+  par trait pendant qu'elle l'écrit. Dis-lui « plus de dessins », « moins », ou « ajoute ceci au dessin ».
+- Une image (photo, réaliste) prend environ une minute, une vidéo 5 à 15. La carte graphique lui est réservée pendant ce temps :
   Embryon reprend ensuite, regarde l'image et la corrige si besoin. Le bouton **Annuler** arrête tout de suite.
 
 ## Ce qu'elle fait seule, ce qu'elle te demande
+
+Tu peux lui dire « apprends la mycologie », ou n'importe quel sujet : elle le note et y travaille quand tu ne lui
+parles pas. S'il lui faut des exercices à télécharger, une carte te dit lesquels, d'où, et attend ton accord.
+
+**Tes habitudes.** Si tu ouvres souvent la même application au même moment, elle finit par te proposer de s'en charger.
+Dis oui et elle le fera seule, en te le disant ; dis non et elle n'en parle plus. « Quelles habitudes connais-tu ? » les
+liste, « oublie celle-là » l'efface. Elle ne retient que le nom des applications, jamais celui de tes fenêtres privées, et
+rien quand l'interrupteur « Applications » est coupé.
 
 Seule : chercher et lire sur le web, poser un élément dans la discussion, ranger ses souvenirs, apprendre la nuit.
 
@@ -47,9 +57,28 @@ elle espace ; demande-lui « pourquoi ? » et elle s'explique. Pour couper : `in
 Glisse-la où tu veux, y compris sur un autre écran : elle y reste. Un clic ouvre la fenêtre. Tu peux aussi lui dire
 d'aller quelque part, de se cacher ou de revenir. Elle règle elle-même son apparence et retient ce que tu en dis.
 
+**Écran en direct.** Allume le voyant 🖥 (ou le réglage « Voir mon écran en direct ») : ton accord est gardé, même
+après un redémarrage, jusqu'à ce que tu le coupes d'un clic. Elle suit alors ton écran en continu, sans te redemander :
+elle sait quelles fenêtres sont passées devant, et regarde l'image dès que tu parles de ce qui est à l'écran. Si sa propre fenêtre est devant, elle
+regarde celle qui est juste dessous. Elle ne peut jamais allumer ce voyant elle-même.
+
 Quand elle regarde ton écran, les fenêtres privées sont noircies avant même qu'elle voie l'image : gestionnaires de
 mots de passe, banque, navigation privée. Pour en ajouter : `fenetres_privees` sous `[avatar]` dans `embryon.toml`
 (ta liste remplace celle d'origine). Elle prend l'écran où tu travailles ; demande-lui l'autre si tu en as deux.
+
+## Agir dans tes applications
+
+« Ferme Claude », « mets la musique sur Tidal », « passe au morceau suivant », « écris ça dans le bloc-notes » :
+elle connaît toutes les applications ouvertes, même cachées ou réduites, et y agit à ta place, le plus souvent sans
+les mettre devant ni toucher à ta souris.
+
+- **Sans demander** : ouvrir, fermer, cliquer, écrire dans un champ, commander la musique.
+- **Avec ton accord** : envoyer, payer, publier, supprimer, installer, changer un réglage de Windows, fermer un travail
+  peut-être pas enregistré, écrire dans un navigateur, un éditeur de code ou un autre assistant.
+- **Jamais** : ses propres fenêtres et réglages, son dossier, les mots de passe, les terminaux, le registre, le
+  gestionnaire des tâches, le menu Démarrer. Tes fenêtres privées ne sont jamais lues.
+- **Pour l'arrêter** : bouge la souris pendant qu'elle s'en sert, clique sur Stop, ou coupe **Applications** en haut de
+  la fenêtre.
 
 ## Sa mémoire
 

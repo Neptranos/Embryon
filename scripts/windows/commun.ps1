@@ -28,6 +28,8 @@ $ModelesConnus = @{
     'memoire' = @{ Depot = 'gpustack/bge-m3-gguf';            Fichier = '*Q8_0.gguf';                  Nom = 'bge-m3-Q8_0.gguf' }
     # Projecteurs d'images (lecture de photos et de documents scannés).
     'vision-coeur'   = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mmproj-F16.gguf'; Nom = 'mmproj-gemma-4-26B-A4B-it-F16.gguf' }
+    # Petit modèle qui devine les mots suivants, vérifiés par le cœur : réponses écrites plus vite.
+    'assistant'      = @{ Depot = 'unsloth/gemma-4-26B-A4B-it-GGUF'; Fichier = 'mtp-gemma-4-26B-A4B-it.gguf'; Nom = 'mtp-gemma-4-26B-A4B-it.gguf' }
     # Cœur au choix : Qwen4-35B-A3B (Apache 2.0, ~28 Go sur le disque). Les experts viennent
     # d'ISTA-DASLab ; le second morceau, la table de n-grammes, est celui d'Unsloth, renommé.
     'coeur-qwen4'        = @{ Depot = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'; Fichier = '*GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'; Nom = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf' }

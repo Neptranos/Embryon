@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -316,6 +317,30 @@ impl Epreuve {
             solution: String::new(),
             fausses: Vec::new(),
         }
+    }
+
+    /// Images jointes, en JPEG.
+    pub fn octets(&self) -> Result<Vec<Vec<u8>>> {
+        self.images
+            .iter()
+            .map(|i| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&i.jpeg)
+                    .with_context(|| format!("image illisible dans {}", self.id))
+            })
+            .collect()
+    }
+
+    /// Légendes des images, pour un moteur qui reçoit les images avant tout le texte.
+    pub fn legendes(&self) -> String {
+        self.images
+            .iter()
+            .enumerate()
+            .filter(|(n, i)| {
+                !i.legende.is_empty() && i.legende.trim() != format!("Image {}", n + 1)
+            })
+            .map(|(n, i)| format!("Image {} : {}\n", n + 1, i.legende.trim()))
+            .collect()
     }
 }
 

@@ -244,16 +244,12 @@ pub fn chunk(text: &str, size: usize, overlap: usize) -> Vec<String> {
 /// Extraits vraiment utiles pour une question (par le sens et par les mots qui comptent).
 pub fn recall(
     memory: &Memory,
-    embedder: Option<&mut Embedder<'_>>,
+    sens: Option<&[f32]>,
     question: &str,
     k: usize,
     max_distance: f64,
 ) -> Result<Vec<ChunkHit>> {
-    let v = match embedder {
-        Some(e) => Some(e.embed(question)?),
-        None => None,
-    };
-    memory.rappeler_extraits(question, v.as_deref(), k, max_distance)
+    memory.rappeler_extraits(question, sens, k, max_distance)
 }
 
 #[cfg(test)]

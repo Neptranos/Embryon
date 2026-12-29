@@ -655,6 +655,9 @@ const NOMS_OUTILS = {
   ecrire_projet: (a) => `J'écris le projet « ${a.nom || ""} »`,
   tester_projet: (a) => `Je teste le projet « ${a.nom || ""} »`,
   apprendre_langage: () => "Je prépare l'apprentissage d'un langage",
+  mon_environnement: () => "Je regarde comment je vais et ce qui m'entoure",
+  habitudes: () => "Je relis tes habitudes",
+  apprendre: (a) => `Je note ce sujet à apprendre : ${(a.sujet || "").slice(0, 80)}`,
   confier_tache: (a) => `Je note la tâche : ${(a.consigne || "").slice(0, 80)}`,
   lister_taches: () => "Je relis mes tâches de fond",
   annuler_tache: (a) => `J'arrête la tâche n° ${a.numero}`,
@@ -669,12 +672,13 @@ function decrireOutil(nom, args) {
 }
 
 // ---------------------------------------------------------------- capteurs
-const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires" };
+const NOMS_CAPTEURS = { micro: "Micro", ecran: "Écran", camera: "Caméra", accessoires: "Accessoires", applications: "Applications" };
 const AIDE_CAPTEURS = {
   micro: "Micro : Embryon écoute « Réveille-toi Embryon », puis te répond à voix haute",
   ecran: "Écran : Embryon peut regarder ton écran quand c'est utile",
   camera: "Caméra : Embryon peut prendre une photo quand c'est utile",
   accessoires: "Accessoires : Embryon voit les appareils branchés et te prévient des changements",
+  applications: "Applications : Embryon voit les applications ouvertes et y agit à ta place. Couper arrête sa main tout de suite",
 };
 function afficherCapteurs(etats) {
   const cam = etats.find((e) => e.capteur === "camera");
@@ -931,7 +935,7 @@ $("btn-vision").addEventListener("click", async () => {
 afficherVision();
 
 // ---------------------------------------------------------------- validations
-const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁" };
+const ICONES = { connexion: "🔑", achat: "💳", formulaire: "📨", telechargement: "⬇", capteur: "👁", application: "🖱" };
 listen("validation", ({ payload: d }) => {
   const c = document.createElement("div");
   c.className = "validation";
@@ -1036,12 +1040,21 @@ listen("navigateur", ({ payload: ev }) => {
       $("nav-vide").textContent = "Ouverture du navigateur…";
       $("nav-vide").hidden = false;
       break;
+    case "placer":
+      placerOnglet();
+      break;
     case "page":
       $("nav-vide").hidden = true;
+      placerOnglet();
       if (document.activeElement !== $("nav-adresse")) $("nav-adresse").value = ev.url === "about:blank" ? "" : ev.url;
       break;
     case "shields":
       $("nav-shields").textContent = "🛡 " + ev.bloques;
+      break;
+    case "obstacle":
+      // Vérification humaine, refus… : Embryon ne la contourne pas, Jérémie peut la faire.
+      $("panneau-nav").hidden = false;
+      bulle("info", "🧭 " + ev.raison + ".");
       break;
     case "avertissement":
       bulle("info", ev.message);

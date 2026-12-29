@@ -35,6 +35,7 @@ use serde::Serialize;
 
 use crate::engine::{Model, SessionOptions};
 use crate::format::{Famille, Reflexion};
+use crate::predire::Predicteur;
 use crate::tools::{ToolCall, ToolSpec};
 use crate::utf8::Utf8Buffer;
 
@@ -119,6 +120,10 @@ pub struct GenStats {
     pub appel_coupe: bool,
     /// Réponse arrêtée à la demande de l'utilisateur.
     pub interrompue: bool,
+    /// Tokens de réflexion, jamais montrés.
+    pub pensees: usize,
+    /// Texte écrit puis effacé, parce que le modèle l'a refermé comme une réflexion (octets).
+    pub efface: usize,
 }
 
 /// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
@@ -140,7 +145,10 @@ impl EtatSession {
 
 /// Une conversation en cours avec un modèle.
 pub struct ChatSession<'m> {
+    /// Petit modèle qui devine les tokens. Détruit avant `ctx`, vers lequel il pointe.
+    predicteur: Option<Predicteur<'m>>,
     ctx: LlamaContext<'m>,
+    opts: SessionOptions,
     model: &'m LlamaModel,
     sampler: LlamaSampler,
     system: String,
@@ -155,6 +163,8 @@ pub struct ChatSession<'m> {
     close_pending: bool,
     /// Outils déclarés dans l'invite système.
     outils: Vec<ToolSpec>,
+    /// Outils ajoutés en cours de route, à annoncer avec le prochain message.
+    annonce: String,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
     /// Famille du modèle : format de conversation.
@@ -165,8 +175,13 @@ pub struct ChatSession<'m> {
     amorce: Vec<Turn>,
     /// Tokens de réflexion permis par réponse (0 = réflexion coupée).
     reflexion: usize,
+    /// Limite plus basse pour les prochaines réponses, selon la demande.
+    plafond: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
+    /// La génération en cours continue un texte déjà commencé : ses premières lignes vides
+    /// comptent.
+    suite: bool,
     /// Le contexte s'arrête entre deux tours (invite lue d'avance) : rien à refermer.
     entre_tours: bool,
     /// Début d'un message pas encore envoyé, déjà lu dans le cache après `n_past`.
@@ -181,7 +196,23 @@ pub struct ChatSession<'m> {
     fenetre: i32,
     /// Le modèle a des couches récurrentes.
     recurrent: bool,
+    /// Invite et outils déjà lus une fois : les remettre est immédiat, les relire prend des
+    /// secondes (nouvelle discussion, résumé, conversation rouverte).
+    tete: Option<Tete>,
+    /// Travail à part en cours : son invite ne remplace pas [`Self::tete`].
+    a_part: bool,
+    /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
+    expert: bool,
 }
+
+/// Le début d'un contexte neuf, tel que le modèle l'a lu.
+struct Tete {
+    tokens: Vec<LlamaToken>,
+    etat: SeqState,
+}
+
+/// En dessous, relire coûte moins que garder.
+const TETE_MIN: usize = 512;
 
 impl<'e> Model<'e> {
     /// Charge un adaptateur LoRA (« expert ») pour ce modèle. À faire avant
@@ -203,7 +234,9 @@ impl<'e> Model<'e> {
         let famille = self.famille();
         let sampler = echantillonneur(temperature, famille);
         Ok(ChatSession {
+            predicteur: None,
             ctx,
+            opts: opts.clone(),
             model: &self.model,
             sampler,
             system: system.to_owned(),
@@ -213,11 +246,14 @@ impl<'e> Model<'e> {
             occupe: 0,
             close_pending: false,
             outils: Vec::new(),
+            annonce: String::new(),
             pending_call: None,
             stop: None,
             amorce: Vec::new(),
             reflexion: 0,
+            plafond: usize::MAX,
             direct: false,
+            suite: false,
             entre_tours: false,
             famille,
             avance: Vec::new(),
@@ -225,6 +261,9 @@ impl<'e> Model<'e> {
             repere_avance: None,
             fenetre: fenetre_glissante(&self.model),
             recurrent: self.model.is_hybrid() || self.model.is_recurrent(),
+            tete: None,
+            a_part: false,
+            expert: false,
         })
     }
 }
@@ -258,6 +297,51 @@ fn seed() -> u32 {
 }
 
 impl<'m> ChatSession<'m> {
+    /// Branche l'assistant du modèle, qui devine les tokens pour écrire plus vite.
+    pub fn accelerer(&mut self, assistant: Model<'m>) -> Result<()> {
+        // SAFETY: `predicteur` est déclaré avant `ctx`, donc détruit avant lui, et `ctx` ne
+        // quitte jamais la session.
+        self.predicteur = Some(unsafe {
+            Predicteur::brancher(self.model, assistant, &mut self.ctx, &self.opts)?
+        });
+        Ok(())
+    }
+
+    /// Débranche l'assistant et rend sa mémoire.
+    pub fn ralentir(&mut self) {
+        self.predicteur = None;
+    }
+
+    /// L'assistant est branché.
+    pub fn acceleree(&self) -> bool {
+        self.predicteur.is_some()
+    }
+
+    /// Part des devinettes justes de la dernière réponse.
+    pub fn devinettes_justes(&self) -> Option<f32> {
+        self.predicteur.as_ref().and_then(Predicteur::reussite)
+    }
+
+    /// Ajoute à la conversation un token qu'elle vient d'écrire. Rend l'index des
+    /// probabilités du suivant.
+    fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
+        let idx = match self.predicteur.as_mut() {
+            Some(p) => {
+                let place = self.occupe + 2 < self.n_ctx;
+                p.avancer(&mut self.ctx, batch, tok, self.n_past, place)?
+            }
+            None => {
+                batch.clear();
+                batch.add(tok, self.n_past, &[0], true)?;
+                self.ctx.decode(batch).context("génération")?;
+                0
+            }
+        };
+        self.n_past += 1;
+        self.occupe += 1;
+        Ok(idx)
+    }
+
     /// Signal d'arrêt : une fois levé, la réponse en cours s'arrête au token suivant.
     pub fn set_stop(&mut self, stop: Option<Arc<AtomicBool>>) {
         self.stop = stop;
@@ -284,6 +368,12 @@ impl<'m> ChatSession<'m> {
     /// a été préparée sans réflexion).
     pub fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
+    }
+
+    /// Réflexion permise aux prochaines réponses, en tokens, dans la limite donnée à
+    /// [`preparer`](Self::preparer).
+    pub fn plafonner_reflexion(&mut self, tokens: usize) {
+        self.plafond = tokens;
     }
 
     /// Nombre de tokens d'un texte.
@@ -325,7 +415,9 @@ impl<'m> ChatSession<'m> {
         );
         self.preparer(systeme, outils, Vec::new(), 0);
 
+        let dedans = std::mem::replace(&mut self.a_part, true);
         let r = travail(self);
+        self.a_part = dedans;
 
         self.reset();
         self.system = system;
@@ -347,14 +439,18 @@ impl<'m> ChatSession<'m> {
     pub fn set_lora(&mut self, adapter: &mut LlamaLoraAdapter, scale: f32) -> Result<()> {
         self.ctx
             .lora_adapter_set(adapter, scale)
-            .context("activation de l'adaptateur LoRA")
+            .context("activation de l'adaptateur LoRA")?;
+        self.expert = true;
+        Ok(())
     }
 
     /// Désactive tout adaptateur LoRA (le modèle de base répond seul).
     pub fn clear_lora(&mut self, adapter: &mut LlamaLoraAdapter) -> Result<()> {
         self.ctx
             .lora_adapter_remove(adapter)
-            .context("retrait de l'adaptateur LoRA")
+            .context("retrait de l'adaptateur LoRA")?;
+        self.expert = false;
+        Ok(())
     }
 
     /// Copie l'état de la conversation (à restaurer dans une session ouverte avec le
@@ -425,7 +521,12 @@ impl<'m> ChatSession<'m> {
     /// réponse du modèle à `history`, fin de tour comprise. Sert au banc de tests :
     /// plus elle est basse, plus le modèle (avec son expert) trouve cette réponse
     /// naturelle. La session est remise à zéro avant et après.
+    ///
+    /// La session doit être ouverte avec `toutes_sorties`.
     pub fn perte(&mut self, history: &[Turn], answer: &str) -> Result<f64> {
+        if !self.opts.toutes_sorties {
+            bail!("session ouverte sans toutes les sorties");
+        }
         self.reset();
         let vocab = self.model.vocab();
         let prompt = vocab.tokenize(self.conversation_text(history).as_bytes(), true, true);
@@ -479,6 +580,9 @@ impl<'m> ChatSession<'m> {
 
     /// Oublie la conversation (vide le cache KV).
     pub fn reset(&mut self) {
+        if let Some(p) = self.predicteur.as_mut() {
+            p.commencer();
+        }
         self.ctx.clear_kv_cache();
         self.avance.clear();
         self.repere = None;
@@ -488,6 +592,8 @@ impl<'m> ChatSession<'m> {
         self.close_pending = false;
         self.entre_tours = false;
         self.pending_call = None;
+        // Un contexte neuf déclare tous ses outils en tête.
+        self.annonce.clear();
         self.sampler.reset();
     }
 
@@ -499,6 +605,16 @@ impl<'m> ChatSession<'m> {
         }
         self.outils = tools.to_vec();
         Ok(())
+    }
+
+    /// Ajoute des outils à une conversation commencée, sans la relire : ils sont annoncés par
+    /// un tour du système avant le prochain message.
+    pub fn ajouter_outils(&mut self, consignes: &str, outils: &[ToolSpec]) {
+        self.outils.extend(outils.iter().cloned());
+        if self.n_past > 0 {
+            let tours = self.famille.entete(consignes, outils, 0);
+            self.annonce.push_str(&self.famille.tours(&tours));
+        }
     }
 
     /// Un nouveau message arrive alors qu'un appel d'outil attendait sa réponse :
@@ -547,6 +663,23 @@ impl<'m> ChatSession<'m> {
         }
     }
 
+    /// Donne le résultat d'un outil, puis un nouveau message ([`ask`](Self::ask)) : pour des
+    /// outils qui viennent d'être ajoutés, par exemple.
+    pub fn ask_apres_outil(
+        &mut self,
+        nom: &str,
+        resultat: &serde_json::Value,
+        user: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        let clos = self.famille.resultat_clos(nom, resultat);
+        self.pending_call = None;
+        self.close_pending = true;
+        let text = clos + &self.turn_text(user);
+        self.eval_text(text, max_tokens, on_text)
+    }
+
     /// Tokens occupés dans le contexte.
     pub fn ctx_used(&self) -> usize {
         self.occupe
@@ -554,7 +687,7 @@ impl<'m> ChatSession<'m> {
 
     /// Construit le texte du tour de l'utilisateur (fermeture du tour précédent,
     /// invite système au premier tour, ouverture du tour du modèle).
-    fn turn_text(&self, user: &str) -> String {
+    fn turn_text(&mut self, user: &str) -> String {
         let mut text = String::new();
         if self.close_pending {
             text.push_str(self.famille.fin_tour());
@@ -569,6 +702,7 @@ impl<'m> ChatSession<'m> {
             role: Role::User,
             content: user.to_owned(),
         });
+        text.push_str(&std::mem::take(&mut self.annonce));
         text.push_str(&self.rendre(&turns));
         text
     }
@@ -603,10 +737,55 @@ impl<'m> ChatSession<'m> {
     /// Fait entrer des tokens dans le contexte. Rend l'index du dernier dans son lot.
     fn lire(&mut self, tokens: &[LlamaToken]) -> Result<i32> {
         self.oublier_avance();
+        let deja = if self.n_past == 0 {
+            self.lire_tete(tokens)?
+        } else {
+            0
+        };
+        self.n_past += deja as i32;
+        self.occupe += deja;
+        let tokens = &tokens[deja..];
         let dernier = self.lire_a(tokens, self.n_past)?;
         self.n_past += tokens.len() as i32;
         self.occupe += tokens.len();
         Ok(dernier)
+    }
+
+    /// Contexte vide : remet l'invite et les outils tels qu'ils ont déjà été lus, ou les lit et
+    /// en garde une copie. Rend le nombre de tokens faits (il en reste toujours à lire).
+    fn lire_tete(&mut self, tokens: &[LlamaToken]) -> Result<usize> {
+        if self.expert {
+            return Ok(0);
+        }
+        if let Some(t) = &self.tete {
+            let n = t.tokens.len();
+            if tokens.len() > n && tokens.starts_with(&t.tokens) {
+                if self.ctx.state_seq_set(&t.etat, 0).is_ok() {
+                    return Ok(n);
+                }
+                self.ctx.clear_kv_cache();
+                self.tete = None;
+            }
+        }
+        if self.a_part {
+            return Ok(0);
+        }
+        let entete = self
+            .famille
+            .entete(&self.system, &self.outils, self.reflexion);
+        let texte = self.famille.tours(&entete);
+        let tete = self.model.vocab().tokenize(texte.as_bytes(), true, true);
+        let n = tete.len();
+        if n < TETE_MIN || tokens.len() <= n || !tokens.starts_with(&tete) {
+            return Ok(0);
+        }
+        self.lire_a(&tete, 0)?;
+        self.tete = self
+            .ctx
+            .state_seq_get(0, LlamaStateSeqFlags::empty())
+            .ok()
+            .map(|etat| Tete { tokens: tete, etat });
+        Ok(n)
     }
 
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
@@ -831,6 +1010,42 @@ impl<'m> ChatSession<'m> {
         self.eval_text(text, max_tokens, on_text)
     }
 
+    /// Reprend une réponse coupée faute de place : `user` est reposé dans un contexte neuf,
+    /// et le modèle continue `debut` au mot près, sans réfléchir de nouveau. Ne rend que la
+    /// suite.
+    pub fn continuer(
+        &mut self,
+        user: &str,
+        debut: &str,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<(String, GenStats)> {
+        self.abandon_tool_call();
+        let direct = std::mem::replace(&mut self.direct, true);
+        let text = self.turn_text(user) + debut;
+        self.direct = direct;
+        self.suite = true;
+        let r = self.eval_text(text, max_tokens, on_text);
+        self.suite = false;
+        r
+    }
+
+    /// Continue la dernière réponse, coupée par sa limite de longueur alors qu'il reste de la
+    /// place dans le contexte. `None` s'il n'en reste pas assez.
+    pub fn poursuivre(
+        &mut self,
+        max_tokens: usize,
+        on_text: impl FnMut(&str),
+    ) -> Result<Option<(String, GenStats)>> {
+        if !self.close_pending || self.occupe + RESERVE_MIN > self.n_ctx {
+            return Ok(None);
+        }
+        self.suite = true;
+        let r = self.generate(0, 0.0, -1, max_tokens, on_text);
+        self.suite = false;
+        r.map(Some)
+    }
+
     /// Lit un texte brut (au format du modèle) puis génère la suite.
     fn eval_text(
         &mut self,
@@ -928,7 +1143,10 @@ impl<'m> ChatSession<'m> {
         mut on_text: impl FnMut(&str),
     ) -> Result<(String, GenStats)> {
         let vocab = self.model.vocab();
-        let mut batch = LlamaBatch::new(1, 1);
+        let mut batch = LlamaBatch::new(2, 1);
+        if let Some(p) = self.predicteur.as_mut() {
+            p.commencer();
+        }
         let mut utf8 = Utf8Buffer::default();
         let mut answer = String::new();
         let mut gen = 0usize;
@@ -939,14 +1157,21 @@ impl<'m> ChatSession<'m> {
         let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.occupe));
         let (pensee_ouvre, pensee_ferme) = self.famille.pensee();
         let (appel_ouvre, appel_ferme) = self.famille.appel();
-        let mut dans_pensee = self.famille.commence_en_pensee(self.volonte());
+        let mut dans_pensee = !self.suite && self.famille.commence_en_pensee(self.volonte());
         let mut pensees = 0usize;
+        let mut efface = 0usize;
         // Jeton de fin de réflexion, imposé quand le budget est épuisé.
         let fin_pensee = vocab
             .tokenize(pensee_ferme.as_bytes(), false, true)
             .first()
             .copied();
-        let budget = self.famille.budget_pensee(self.volonte(), max_tokens);
+        let budget = self
+            .famille
+            .budget_pensee(self.volonte(), max_tokens)
+            .min(self.plafond.max(64));
+        // Ses dernières pensées, pour voir si elles se répètent.
+        let mut rumine = String::new();
+        let mut boucle = false;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -956,7 +1181,7 @@ impl<'m> ChatSession<'m> {
                 break;
             }
             let tok = match fin_pensee {
-                Some(f) if dans_pensee && pensees >= budget => f,
+                Some(f) if dans_pensee && (boucle || pensees >= budget) => f,
                 _ => self.sampler.sample(&self.ctx, last_idx),
             };
             self.sampler.accept(tok);
@@ -975,11 +1200,7 @@ impl<'m> ChatSession<'m> {
                     }
                     // Le jeton de fermeture entre dans le cache ; la réponse de
                     // l'outil suivra dans le même tour.
-                    batch.clear();
-                    batch.add(tok, self.n_past, &[0], true)?;
-                    self.n_past += 1;
-                    self.occupe += 1;
-                    self.ctx.decode(&mut batch).context("génération")?;
+                    self.ecrire(tok, &mut batch)?;
                     break;
                 }
                 if vocab.is_eog(tok) {
@@ -1001,17 +1222,25 @@ impl<'m> ChatSession<'m> {
                 // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
                 // (`on_text("")` demande à l'affichage d'effacer ce qui a été montré).
                 dans_pensee = false;
+                boucle = false;
+                rumine.clear();
                 let _ = utf8.flush();
                 if !answer.is_empty() {
+                    efface += answer.len();
                     answer.clear();
                     on_text("");
                 }
             } else if dans_pensee {
                 // Réflexion : comptée, jamais montrée.
                 pensees += 1;
+                rumine.push_str(&String::from_utf8_lossy(&special));
+                if pensees % 32 == 0 && tourne_en_rond(&rumine) {
+                    tracing::info!("réflexion arrêtée après {pensees} tokens : elle se répète");
+                    boucle = true;
+                }
             } else if !vocab.is_control(tok) {
                 let mut piece = utf8.push(&vocab.token_to_piece(tok, false, None));
-                if answer.is_empty() {
+                if answer.is_empty() && !self.suite {
                     // Lignes vides entre la réflexion et la réponse.
                     piece = piece.trim_start_matches('\n').to_owned();
                 }
@@ -1021,12 +1250,10 @@ impl<'m> ChatSession<'m> {
                 }
             }
 
-            batch.clear();
-            batch.add(tok, self.n_past, &[0], true)?;
-            self.n_past += 1;
-            self.occupe += 1;
-            self.ctx.decode(&mut batch).context("génération")?;
-            last_idx = 0;
+            last_idx = self.ecrire(tok, &mut batch)?;
+        }
+        if let Some(p) = self.predicteur.as_mut() {
+            p.retirer(&mut self.ctx, self.n_past)?;
         }
         let rest = utf8.flush();
         if !rest.is_empty() {
@@ -1049,9 +1276,20 @@ impl<'m> ChatSession<'m> {
                 tronquee,
                 appel_coupe: tronquee && call.is_some(),
                 interrompue,
+                pensees,
+                efface,
             },
         ))
     }
+}
+
+/// Un texte dont la fin est déjà deux fois plus haut : il n'avance plus.
+fn tourne_en_rond(texte: &str) -> bool {
+    let Some((debut, _)) = texte.char_indices().rev().nth(59) else {
+        return false;
+    };
+    let fin = &texte[debut..];
+    fin.split_whitespace().count() >= 4 && texte.matches(fin).count() >= 3
 }
 
 /// Longueur du début commun à deux suites de tokens.
@@ -1112,6 +1350,7 @@ impl<'e> Model<'e> {
         let qwen = self.famille() == Famille::Qwen4;
         let params = MtmdContextParams {
             use_gpu: sur_carte,
+            n_threads: crate::engine::coeurs_physiques(),
             // Qwen4 vise mal en dessous de 1024 tokens par image (avertissement de llama.cpp),
             // et une grande photo en prendrait jusqu'à 4096 : on borne des deux côtés.
             image_min_tokens: if qwen { 1024 } else { -1 },
@@ -1134,6 +1373,16 @@ impl<'e> Model<'e> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pensees_qui_se_repetent() {
+        let phrase =
+            "Je devrais peut-être rouvrir la page, puis cliquer sur le bouton rechercher. ";
+        assert!(!tourne_en_rond(phrase));
+        assert!(!tourne_en_rond(&phrase.repeat(2)));
+        assert!(tourne_en_rond(&phrase.repeat(3)));
+        assert!(!tourne_en_rond(&"0, ".repeat(3)));
+    }
 
     #[test]
     fn gemma4_format_matches_official_template() {

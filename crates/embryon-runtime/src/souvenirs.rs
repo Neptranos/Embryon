@@ -13,19 +13,10 @@ use embryon_memory::{ChunkHit, Memory, MemoryItem, MemoryKind};
 pub fn recall(
     cfg: &Config,
     memory: &Memory,
-    embedder: Option<&mut Embedder<'_>>,
+    sens: Option<&[f32]>,
     message: &str,
 ) -> Result<Vec<MemoryItem>> {
-    let v = match embedder {
-        Some(e) => Some(e.embed(message)?),
-        None => None,
-    };
-    memory.rappeler(
-        message,
-        v.as_deref(),
-        cfg.memory.recall,
-        cfg.memory.max_distance,
-    )
+    memory.rappeler(message, sens, cfg.memory.recall, cfg.memory.max_distance)
 }
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.

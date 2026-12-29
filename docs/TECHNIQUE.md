@@ -20,6 +20,12 @@
 - Voix : le réveil n'utilise pas de modèle de mot d'éveil (il n'en existe pas de libre en français) :
   détection de parole + transcription Parakeet + comparaison phonétique. Aucun entraînement, aucun
   enregistrement nécessaire.
+- Voix Pocket TTS : un mot tout en majuscules est lu lettre par lettre (« C'EST » → « cé apostrophe e
+  esse té », « BIZARRES » → « bizarresse »). `embryon-voice/src/graphie.rs` les remet en minuscules
+  après l'épellation des sigles, et décode entités HTML et échappements. Pour vérifier une
+  prononciation, transcrire en phonèmes (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`) : Parakeet
+  corrige les fautes et les cache. `cargo run --example mesure` d'`embryon-pocket` écrit un .wav
+  (`POCKET_TTS_SEED`, `TEMP_TTS`).
 - Les souvenirs rappelés sont ajoutés au message de l'utilisateur (pas à l'invite système), ce qui
   garde le cache KV valide d'un tour à l'autre.
 
@@ -28,6 +34,14 @@
   lecture d'avance. Ses cadres d'image sont en x, y ; toujours écrire l'ordre et l'échelle 0-1000 dans la consigne.
 - Le moteur est copié dans `vendor/` : lire `vendor/llama-cpp-sys-2/README.md` avant d'en changer la version.
 - Le kit Vulkan fournit aussi Shaderc ; llama.cpp demande glslang 16.6.0 au moins, juste ce qu'a le kit 1.4.363.1.
+
+- Agir dans Windows (`embryon-bureau`) : accessibilité (UI Automation) d'abord, souris et clavier en dernier recours.
+  Une nouvelle action passe par `garde.rs`, avec un test du refus. Les applications lancées le sont par `explorer.exe` :
+  un enfant d'Embryon compterait parmi ses propres fenêtres. Une action partie n'est jamais refaite à la souris (elle
+  cliquerait deux fois). Chromium ne construit son contenu accessible qu'à la première lecture : attendre.
+- Chromium et Electron (Claude, Tidal) : fenêtre réduite, aucun contenu accessible ; fenêtre entièrement couverte,
+  contenu périmé. `Montree` (`win/saisie.rs`) la rend visible un instant sans lui donner le clavier, prévient Chromium
+  par `NotifyWinEvent`, puis la remet à sa place. Un simple changement d'empilement ne suffit pas.
 
 ## Points de vigilance CI
 

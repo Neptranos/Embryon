@@ -14,6 +14,7 @@ pub mod apparence;
 pub mod apprentissage;
 pub mod cerveau;
 pub mod ecrans;
+pub mod elan;
 pub mod geometrie;
 pub mod geste;
 pub mod hasard;

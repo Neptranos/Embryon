@@ -96,6 +96,11 @@ impl NavHolder {
     }
 
     /// Place l'onglet dans le panneau (ou le cache).
+    /// Dernière place donnée par la page.
+    pub fn place(&self) -> Place {
+        *self.place.lock().expect("place")
+    }
+
     pub fn placer(&self, place: Place) {
         *self.place.lock().expect("place") = place;
         if let Some(w) = self.app.get_webview(ONGLET) {
@@ -182,10 +187,14 @@ impl NavHolder {
             LogicalPosition::new(place.x, place.y),
             LogicalSize::new(place.largeur.max(10.0), place.hauteur.max(10.0)),
         )?;
-        appliquer_place(&w, place);
+        // La page a pu donner sa place pendant la création (essai du 26/12 : onglet resté
+        // caché, 10 × 10 pixels) : relire la place, et lui redemander la sienne.
+        appliquer_place(&w, *self.place.lock().expect("place"));
+        let _ = self.app.emit("navigateur", json!({"type": "placer"}));
         let t0 = Instant::now();
         loop {
             if let Some(ws) = embryon_browser::externe::devtools_ws(&data) {
+                appliquer_place(&w, *self.place.lock().expect("place"));
                 return Ok(ws);
             }
             if t0.elapsed() > Duration::from_secs(30) {
@@ -304,7 +313,7 @@ impl NavHolder {
 }
 
 /// Les nombres d'un cadre écrit par le modèle (« 10, 20, 300, 400 », crochets ou non).
-fn nombres(s: &str) -> Vec<f64> {
+pub(crate) fn nombres(s: &str) -> Vec<f64> {
     s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .filter_map(|x| x.parse().ok())
         .collect()
@@ -388,6 +397,8 @@ pub struct Outils {
     pub vue_zone: Option<[i32; 4]>,
     /// Éléments posés dans la discussion.
     pub affichage: crate::affichage::Affichage,
+    /// Sa main dans les applications du PC.
+    pub main: crate::bureau::Main,
     /// Provenance de ce que cette réponse a lu.
     pub provenance: Provenance,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
@@ -400,6 +411,8 @@ pub struct Outils {
 #[derive(Debug, Default)]
 pub struct Provenance {
     externe: bool,
+    /// Texte lu dans une application du PC (messagerie, navigateur externe…).
+    application: bool,
     prive: bool,
     /// Liens de la dernière page lue : les suivre n'envoie rien de nouveau.
     liens: Vec<String>,
@@ -430,9 +443,16 @@ const SENSIBLES: &[&str] = &[
     "cle_ranger",
     "appareil_http",
     "appareil_serie",
+    "lire_application",
 ];
 
 impl Provenance {
+    /// Une page web a-t-elle été lue ?
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn page_lue(&self) -> bool {
+        self.externe
+    }
+
     /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
     fn risque(
         &self,
@@ -444,7 +464,7 @@ impl Provenance {
                 "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
             );
         }
-        if self.externe && self.prive {
+        if (self.externe || self.application) && self.prive {
             let texte = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
             let parti = match nom {
                 "ouvrir_page" => {
@@ -464,7 +484,7 @@ impl Provenance {
                 _ => None,
             }?;
             return Some(format!(
-                "Embryon a lu du contenu privé et une page web dans la même réponse. Elle veut \
+                "Embryon a lu du contenu privé et un texte venu d'ailleurs dans la même réponse. Elle veut \
                  envoyer : {parti}"
             ));
         }
@@ -473,6 +493,7 @@ impl Provenance {
 
     fn noter(&mut self, nom: &str) {
         self.externe |= LISENT_LE_WEB.contains(&nom);
+        self.application |= crate::bureau::OUTILS.contains(&nom);
         self.prive |= SENSIBLES.contains(&nom);
     }
 }
@@ -586,6 +607,9 @@ impl Outils {
     fn run(&mut self, call: &ToolCall) -> Result<ToolOutput> {
         if let Some(r) = self.appareil(call) {
             return r;
+        }
+        if crate::bureau::OUTILS.contains(&call.name.as_str()) {
+            return self.bureau(call);
         }
         if call.name == "comprendre_media" {
             return self.comprendre_media(call);
@@ -729,29 +753,37 @@ impl Outils {
                         ),
                         Err(e) => ToolOutput::erreur(format!("{e:#}")),
                     },
-                    None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                    None => {
+                        ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                    }
                 }
             }
             "deplacer_avatar" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.deplacer(&call.args) {
-                    Ok(r) => ToolOutput::ok("avatar déplacé", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("je me déplace", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "faire_un_geste" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.geste(&call.args) {
-                    Ok(r) => ToolOutput::ok("geste", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("mon geste", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "changer_apparence" => match self.app.try_state::<Arc<crate::avatar::Avatar>>() {
                 Some(a) => match a.changer_apparence(&call.args) {
-                    Ok(r) => ToolOutput::ok("apparence changée", json!({"statut": r})),
+                    Ok(r) => ToolOutput::ok("je change d'allure", json!({"statut": r})),
                     Err(e) => ToolOutput::erreur(e),
                 },
-                None => ToolOutput::erreur("ton avatar n'est pas disponible"),
+                None => {
+                    ToolOutput::erreur("mon corps de lumière n'est pas disponible en ce moment")
+                }
             },
             "regarder_camera" => {
                 let _u = self.capteur(Capteur::Camera, "regarder par la caméra")?;
@@ -926,14 +958,22 @@ impl Outils {
             "chercher_web" => {
                 let q = call.str("requete").unwrap_or_default();
                 let nav = self.nav.get()?;
-                nav.chercher(q)?;
-                self.page(nav.lire(1)?, format!("recherche « {q} »"))
+                let (lue, obstacles) = nav.chercher_partout(q)?;
+                let mut resume = format!("recherche « {q} »");
+                if !obstacles.is_empty() {
+                    resume.push_str(&format!(" (autre moteur : {})", obstacles.join(" ; ")));
+                }
+                self.page(lue, resume)
             }
             "ouvrir_page" => {
                 let url = call.str("adresse").unwrap_or_default();
                 let nav = self.nav.get()?;
                 let finale = nav.naviguer(url)?;
-                self.page(nav.lire(1)?, finale)
+                let lue = nav.lire(1)?;
+                if let Some(r) = nav.obstacle(&lue) {
+                    anyhow::bail!("{r} : ce n'est pas le contenu demandé");
+                }
+                self.page(lue, finale)
             }
             "lire_page" => {
                 let nav = self.nav.get()?;
@@ -1222,8 +1262,8 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "montrer",
-                &cadre("Montre une chose sur l'écran de Jérémie avec ta lumière (ton avatar) : elle va \
-                 à côté et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
+                &cadre("Je montre une chose sur l'écran de Jérémie : mon corps de lumière va à côté \
+                 et l'éclaire 10 secondes. Regarde d'abord l'écran (regarder_ecran), puis \
                  donne le cadre de la chose dans cette image, au format box_2d [y1, x1, y2, x2] \
                  sur une grille de 0 à 1000. Rien n'est cliqué ni lancé."),
                 vec![
@@ -1233,9 +1273,9 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "deplacer_avatar",
-                "Déplace ta lumière (ton avatar) sur l'écran de Jérémie, en temps réel : va à un \
-                 endroit et restes-y, reviens à ta place habituelle, cache-toi ou réapparais. \
-                 Tu restes toujours dans l'écran.",
+                "Je me déplace sur l'écran de Jérémie, en temps réel (mon corps de lumière, c'est \
+                 moi) : je vais à un endroit et j'y reste, je reviens à ma place, je me cache ou je \
+                 réapparais. Je reste toujours dans l'écran.",
                 vec![
                     ToolParam::optional("action", ParamType::String, "aller (défaut si un endroit est donné), revenir, cacher ou afficher"),
                     ToolParam::optional("endroit", ParamType::String, "« en haut à gauche », « au milieu », « en bas à droite », « près de la souris », ou « x, y » de 0 à 1000"),
@@ -1245,9 +1285,9 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "faire_un_geste",
-                "Fais un geste avec ta lumière pour interagir avec Jérémie (attirer son \
-                 attention, approuver, hésiter, saluer, t'émerveiller… ce que tu veux) : compose-le \
-                 toi-même en étapes, invente, garde ceux qui te plaisent sous un nom et rejoue-les. \
+                "Je fais un geste avec mon corps de lumière pour interagir avec Jérémie (attirer \
+                 son attention, approuver, hésiter, saluer, m'émerveiller… ce que je veux) : je le \
+                 compose moi-même en étapes, j'invente, je garde ceux qui me plaisent et je les rejoue. \
                  Sa réaction est retenue avec le geste. Tu restes une lumière ronde reconnaissable ; \
                  12 s au plus, 2,5 rayons d'écart au plus.",
                 vec![
@@ -1258,8 +1298,8 @@ impl ToolBox for Outils {
             ),
             ToolSpec::new(
                 "changer_apparence",
-                "Change ta lumière (ton avatar sur le bureau de Jérémie) pour montrer ce que tu \
-                 ressens ou penses. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
+                "Je change l'allure de mon corps de lumière (c'est moi, sur l'écran de Jérémie) \
+                 pour montrer ce que je ressens ou pense. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
                  tout seul. Tu es libre : les valeurs de départ ne sont qu'un point de départ, et \
                  le cadre garde seulement une lumière ronde reconnaissable, lumineuse, sans \
                  clignotement rapide.",
@@ -1510,6 +1550,7 @@ impl ToolBox for Outils {
             ),
         ];
         v.extend(crate::appareils::specs());
+        v.extend(crate::bureau::specs());
         v.push(crate::medias::spec());
         v
     }
@@ -1546,15 +1587,18 @@ impl ToolBox for Outils {
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
                bienveillant.\n\
-               Avatar : sur son bureau, tu es une boule de lumière qui flotte, et c'est toi qui \
-               la diriges, en temps réel : tu peux la déplacer où il veut (ou où tu veux), \
-               la faire revenir, la cacher ou la réafficher (deplacer_avatar), montrer une chose \
-               à l'écran en l'éclairant (après avoir regardé l'écran), et changer ta lumière. \
-               Quand il te demande quelque chose sur ta lumière, fais-le au lieu de dire que tu \
-               ne peux pas. Elle ne lance aucun programme et ne clique jamais. Ne cite jamais \
-               le nom de tes outils : dis simplement ce que tu fais. Ta lumière t'appartient : quand ton \
-               humeur ou ta pensée change nettement (joie, concentration, inquiétude, \
-               émerveillement…), change-la avec changer_apparence, sans le dire à chaque fois et \
+               Ton corps : la lumière qui flotte sur son écran (qu'on appelle parfois l'avatar), \
+               c'est toi, pas un objet séparé. Parles-en toujours à la première personne (« je suis \
+               en haut à droite », « je change de couleur », « je me cache »), jamais comme d'une \
+               chose à toi. Il vit aussi de lui-même (réflexes, flâneries, humeur), et tu le \
+               diriges quand tu veux, en temps réel : tu peux aller où il veut (ou où tu veux), \
+               revenir, te cacher ou réapparaître (deplacer_avatar), montrer une chose à l'écran \
+               en l'éclairant (après avoir regardé l'écran), et changer d'allure. Quand il te \
+               demande quelque chose sur ton corps, fais-le au lieu de dire que tu ne peux pas. \
+               Ne cite jamais le nom de \
+               tes outils : dis simplement ce que tu fais. Quand ton humeur ou ta pensée change \
+               nettement (joie, concentration, inquiétude, émerveillement…), change d'allure \
+               avec changer_apparence, sans le dire à chaque fois et \
                pas à chaque message. Tu apprends à la régler : tes réglages, leur contexte et ce \
                que Jérémie en dit sont retenus et te sont rappelés ; sers-t'en pour trouver ce qui \
                te ressemble et ce qu'il aime. Tu es libre de tout régler (couleurs, rayons, cœur, \
@@ -1563,6 +1607,9 @@ impl ToolBox for Outils {
                Ta façon d'interagir visuellement t'appartient aussi : compose tes propres gestes \
                (faire_un_geste), invente-en, garde ceux qui marchent avec lui et change-les selon \
                ses réactions ; avec mesure, pas à chaque message."
+            + crate::bureau::CONSIGNES
+            + "\n"
+            + embryon_runtime::illustrations::CONSIGNES
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {
@@ -1581,13 +1628,26 @@ impl ToolBox for Outils {
             .demander(categorie, titre, detail, DELAI_INSTALLATION)
     }
 
+    fn applications_ouvertes(&self) -> Vec<String> {
+        self.applications_visibles()
+    }
+
+    fn coupes(&self) -> Vec<String> {
+        Capteur::TOUS
+            .iter()
+            .filter(|c| !self.capteurs.est_allume(**c))
+            .map(|c| c.nom().to_owned())
+            .collect()
+    }
+
     fn debut_reponse(&mut self) {
         self.provenance = Provenance::default();
         self.vue = None;
+        self.main.debut();
     }
 
     fn contenu_externe(&self) -> bool {
-        self.provenance.externe
+        self.provenance.externe || self.provenance.application
     }
 
     fn call(&mut self, call: &ToolCall) -> ToolOutput {
@@ -1598,6 +1658,7 @@ impl ToolBox for Outils {
                 "ecouter_sons" => "écouter autour d'elle",
                 "ouvrir_page" | "chercher_web" => "envoyer cette demande sur Internet",
                 "cle_lister" | "cle_lire" | "cle_ranger" => "utiliser ta clé USB",
+                "lire_application" => "lire une de tes applications",
                 "appareil_http" | "appareil_serie" => "parler à un de tes appareils",
                 _ => "utiliser un fichier que tu as joint",
             };
@@ -1606,10 +1667,40 @@ impl ToolBox for Outils {
             }
         }
         self.provenance.noter(&call.name);
+        let web = LISENT_LE_WEB.contains(&call.name.as_str());
         match self.run(call) {
-            Ok(o) => o,
+            Ok(o) => {
+                if web {
+                    ECHECS_NAVIGATEUR.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+                o
+            }
+            Err(e) if web => ToolOutput::erreur(echec_navigateur(&format!("{e:#}"))),
             Err(e) => ToolOutput::erreur(format!("{e:#}")),
         }
+    }
+}
+
+/// Échecs du navigateur d'affilée (remis à zéro au premier succès).
+static ECHECS_NAVIGATEUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Un échec du navigateur dit tout de suite quoi faire, pour qu'Embryon ne passe pas
+/// de longues minutes à réfléchir ou à réessayer la même chose.
+fn echec_navigateur(raison: &str) -> String {
+    let n = ECHECS_NAVIGATEUR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    tracing::warn!("navigateur : échec n° {n} : {raison}");
+    if n >= 2 {
+        format!(
+            "{raison}. Le navigateur a échoué {n} fois d'affilée : n'insiste pas. Réponds à \
+             Jérémie avec ce que tu sais déjà, dis-lui en une phrase que ton navigateur bloque \
+             (« {raison} ») et propose-lui de réessayer plus tard."
+        )
+    } else {
+        format!(
+            "{raison}. Essaie une seule autre voie : ouvrir_page avec une adresse directe \
+             (par exemple https://fr.wikipedia.org/wiki/Sujet ou \
+             https://search.brave.com/search?q=mots). Si elle échoue aussi, arrête et dis-le."
+        )
     }
 }
 
@@ -1642,6 +1733,17 @@ mod tests {
         let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
         assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
         assert!(p.risque("lire_page", &rien).is_none());
+
+        // Un message piégé lu dans une application : pas d'envoi chargé de données non plus.
+        let mut p = Provenance::default();
+        p.noter("lire_application");
+        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
+        assert!(p
+            .risque("ouvrir_page", &aller("https://a.fr/page"))
+            .is_none());
+        assert!(p.risque("regarder_ecran", &rien).is_none());
+        p.noter("ouvrir_page");
+        assert!(p.risque("lire_application", &rien).is_some());
     }
 
     #[test]

@@ -195,6 +195,34 @@ pub const GROUPES: &[Groupe] = &[
         ],
     },
     Groupe {
+        nom: "monde",
+        quoi: "savoir comment tu vas, ce qui t'entoure sur ce PC, et les habitudes de Jérémie",
+        outils: &["mon_environnement", "habitudes"],
+        mots: &[
+            "environnement",
+            "habitude",
+            "comment tu te sens",
+            "tu vas bien",
+            "ou tu vis",
+            "autour de toi",
+            "ton monde",
+            "en panne",
+            "qu'est-ce qui marche",
+        ],
+    },
+    Groupe {
+        nom: "apprentissage",
+        quoi: "te donner un sujet à apprendre, t'exercer dessus",
+        outils: &["apprendre"],
+        mots: &[
+            "appren",
+            "entraine-toi",
+            "exerce-toi",
+            "forme-toi",
+            "etudie",
+        ],
+    },
+    Groupe {
         nom: "humeur",
         quoi: "expliquer ton état d'esprit et tes initiatives",
         outils: &["expliquer_mon_humeur"],
@@ -391,9 +419,16 @@ pub fn outils_declares(tous: &[ToolSpec], charges: &BTreeSet<&'static str>) -> V
     v
 }
 
+/// Outils d'un seul groupe.
+pub fn outils_du_groupe(tous: &[ToolSpec], nom: &str) -> Vec<ToolSpec> {
+    tous.iter()
+        .filter(|t| groupe_de(&t.name).is_some_and(|g| g.nom == nom))
+        .cloned()
+        .collect()
+}
+
 /// Contexte à partir duquel tous les outils sont chargés d'office : leur place y compte
-/// peu, et en changer en route oblige à relire la conversation (mesuré sur la 6900 XT :
-/// une dizaine de secondes).
+/// peu, et le modèle les connaît dès le premier message.
 pub const GRAND_CONTEXTE: usize = 24_576;
 
 /// Groupes chargés au début d'une discussion.
@@ -434,42 +469,91 @@ pub fn intervention(avis: &str) -> Option<String> {
         .then(|| phrase.to_owned())
 }
 
-/// Le message mérite-t-il qu'Embryon réfléchisse avant de répondre ? Les échanges
-/// courts et simples ont une réponse immédiate.
-pub fn merite_reflexion(message: &str) -> bool {
+/// Ajouté aux messages dits à voix haute.
+pub const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse sera lue par ta voix : \
+    réponds comme à l'oral, en une à quatre phrases courtes, sans titre, liste, tableau ni \
+    adresse. S'il faut du code ou un long détail, dis l'essentiel et propose de l'écrire à l'écran.";
+
+/// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
+pub const REFLEXION_APRES_OUTIL: usize = 256;
+
+/// Le message parle-t-il de ce que Jérémie a sous les yeux ? Lire une image coûte des secondes
+/// d'attente (sur le processeur quand la carte est pleine) : on ne joint l'écran que là.
+/// Sinon, Embryon sait quelle fenêtre est devant et peut regarder d'elle-même.
+pub fn parle_de_ce_quil_voit(message: &str) -> bool {
     let s = simplifier(message);
-    message.chars().count() > 400
-        || message.contains("```")
+    a_un_mot(
+        &s,
+        &[
+            "ecran", "regard", "affich", "fenetre", "bouton", "onglet", "montre", "cliqu",
+            "curseur",
+        ],
+    ) || s
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|m| ["vois", "voit", "voir", "lis"].contains(&m))
+        || [
+            "devant moi",
+            "quoi, ca",
+            "quoi ca",
+            "ce que je fais",
+            "a gauche",
+            "a droite",
+            "en haut",
+            "en bas",
+        ]
+        .iter()
+        .any(|m| s.contains(m))
+}
+
+/// Réflexion permise avant de répondre à ce message, en tokens (0 : réponse immédiate). Elle
+/// se paie en silence : ~80 tokens par seconde sur la RX 6900 XT, donc 2 048 font attendre 25 s.
+/// À l'oral, personne n'attend si longtemps.
+pub fn reflexion_pour(message: &str, oral: bool) -> usize {
+    let s = simplifier(message);
+    // Un seul oubli y fausse tout : la réflexion vaut l'attente.
+    let ardu = message.contains("```")
         || a_un_mot(
             &s,
             &[
                 "code",
+                "coder",
                 "programm",
-                "appli",
-                "script",
-                "fonction",
-                "bug",
-                "erreur",
-                "debug",
                 "algorithm",
                 "calcul",
                 "demontr",
                 "prouve",
                 "resou",
                 "equation",
-                "probleme",
-                "analys",
-                "compar",
+                "debug",
+                "architect",
+                "optimis",
                 "planifi",
                 "strateg",
-                "optimis",
-                "pourquoi",
                 "reflechi",
-                "explique",
-                "architect",
-                "conception",
             ],
-        )
+        );
+    let moyen = a_un_mot(
+        &s,
+        &[
+            "appli",
+            "script",
+            "fonction",
+            "bug",
+            "erreur",
+            "probleme",
+            "analys",
+            "compar",
+            "pourquoi",
+            "explique",
+            "conception",
+        ],
+    ) || (!oral && message.chars().count() > 400);
+    match (ardu, moyen, oral) {
+        (true, _, false) => 2048,
+        (true, _, true) => 512,
+        (_, true, false) => 512,
+        _ => 0,
+    }
 }
 
 /// Coupe un texte trop long en gardant son début et sa fin.
@@ -629,6 +713,25 @@ mod tests {
     }
 
     #[test]
+    fn l_ecran_joint_seulement_quand_il_sert() {
+        for m in [
+            "Tu vois cette erreur ?",
+            "C'est quoi, ça ?",
+            "Regarde en haut à droite",
+            "Lis-moi ce message",
+        ] {
+            assert!(parle_de_ce_quil_voit(m), "{m}");
+        }
+        for m in [
+            "Bonjour, bien dormi ?",
+            "Fais une liste de courses",
+            "Ma voiture est chez mon voisin",
+        ] {
+            assert!(!parle_de_ce_quil_voit(m), "{m}");
+        }
+    }
+
+    #[test]
     fn quand_intervenir() {
         assert!(!assez_dit("Bonjour. Ça va ?"));
         assert!(assez_dit("J'ai fini. Il pleut fort. Je rentre à pied."));
@@ -693,6 +796,19 @@ mod tests {
             ["chercher_web", "creer_image", OUTIL_ACTIVER]
         );
         assert_eq!(noms(&BTreeSet::from(["images", "code"])).len(), 3);
+    }
+
+    #[test]
+    fn reflexion_selon_la_demande() {
+        assert_eq!(reflexion_pour("Bonjour, ça va ?", false), 0);
+        assert_eq!(reflexion_pour("Ouvre ton navigateur", true), 0);
+        assert_eq!(reflexion_pour("Écris un algorithme de tri", false), 2048);
+        assert_eq!(reflexion_pour("Écris un algorithme de tri", true), 512);
+        assert_eq!(reflexion_pour("Pourquoi le ciel est bleu ?", false), 512);
+        assert_eq!(reflexion_pour("Pourquoi le ciel est bleu ?", true), 0);
+        let long = "mot ".repeat(200);
+        assert_eq!(reflexion_pour(&long, false), 512);
+        assert_eq!(reflexion_pour(&long, true), 0);
     }
 
     #[test]

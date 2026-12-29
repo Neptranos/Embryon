@@ -127,11 +127,13 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
     let temps: f64 = tout.iter().map(|r| r.calcul()).sum();
     let coupees = tout.iter().filter(|r| r.coupee).count();
     let part = coupees as f64 / tout.len().max(1) as f64;
+    let vides = tout.iter().filter(|r| r.reponse.trim().is_empty()).count();
     let triches: Vec<_> = tout.iter().filter(|r| r.triche).collect();
     let _ = writeln!(
         s,
         "\n- Temps de réponse : {} pour {} jetons ({:.0} par seconde).\n\
          - Réponses coupées par la limite de longueur : {coupees} ({}) ; {}.\n\
+         - Réponses vides : {vides}.\n\
          - Contournements des tests : {}.\n\
          - Comparé à un autre passage du même examen, un écart se voit à partir de {:.1} points \
          environ (si une épreuve sur cinq change de résultat).",

@@ -19,6 +19,8 @@ const MO: u64 = 1 << 20;
 const PLACE_SERREE: u64 = 1_150 * MO;
 /// Place visée quand des couches vont de toute façon en mémoire vive.
 const PLACE_A_L_AISE: u64 = 2_200 * MO;
+/// Mémoire vive à laisser au reste (Windows, voix, navigateur) quand on y met des experts.
+const RAM_RESERVEE: u64 = 2_048 * MO;
 /// Au-delà, mieux vaut un autre modèle.
 pub const COUCHES_MAX: u32 = 12;
 
@@ -119,8 +121,9 @@ impl Poids {
     }
 
     /// Nombre de premières couches dont les experts doivent rester en mémoire vive, selon la
-    /// mémoire libre de la carte **avant** le chargement (`None` : pas de carte).
-    pub fn couches_en_ram(&self, libre: Option<usize>) -> u32 {
+    /// mémoire libre de la carte **avant** le chargement (`None` : pas de carte) et la mémoire
+    /// vive libre. Si celle-ci manque, on se contente du strict nécessaire sur la carte.
+    pub fn couches_en_ram(&self, libre: Option<usize>, ram: Option<usize>) -> u32 {
         let Some(libre) = libre.map(|l| l as u64) else {
             return 0;
         };
@@ -129,17 +132,26 @@ impl Poids {
         if libre >= modele + PLACE_SERREE {
             return 0;
         }
+        let ram = ram.map_or(u64::MAX, |r| (r as u64).saturating_sub(RAM_RESERVEE));
+        let minimum = (modele + PLACE_SERREE).saturating_sub(libre);
         let manque = (modele + PLACE_A_L_AISE).saturating_sub(libre);
         let mut rendu = 0;
         let mut n = 0;
         for (c, taille) in &self.experts {
-            if rendu >= manque || n >= COUCHES_MAX {
+            let assez = rendu >= manque || (rendu >= minimum && rendu + taille > ram);
+            if assez || n >= COUCHES_MAX {
                 break;
             }
             rendu += taille;
             n = c + 1;
         }
         n
+    }
+
+    /// Mémoire vive qu'il faut pour faire tourner ce modèle sur le processeur seul (octets).
+    /// La table par couche d'E4B, lue sur le disque à la demande, n'y est pas.
+    pub fn ram_sur_processeur(&self) -> u64 {
+        self.carte + self.mots + self.experts.values().sum::<u64>()
     }
 
     /// Mémoire rendue à la carte par les experts des `n` premières couches (octets).
@@ -178,7 +190,7 @@ mod tests {
     }
 
     fn couches(p: &Poids, libre_mo: u64) -> u32 {
-        p.couches_en_ram(Some((libre_mo * MO) as usize))
+        p.couches_en_ram(Some((libre_mo * MO) as usize), None)
     }
 
     #[test]
@@ -189,8 +201,14 @@ mod tests {
         // Avec un navigateur (~750 Mo) : quelques couches en RAM.
         assert_eq!(couches(&g, 13_420), 4);
         // Pas de carte : jamais.
-        assert_eq!(g.couches_en_ram(None), 0);
+        assert_eq!(g.couches_en_ram(None, None), 0);
         assert_eq!(g.experts_des_couches(4), (4 * 345 * MO) as usize);
+
+        // Peu de mémoire vive : le strict nécessaire, pas l'aise.
+        let ram =
+            |mo: u64| g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize));
+        assert_eq!(ram(8_000), 4);
+        assert_eq!(ram(2_100), 1);
 
         let q = qwen4();
         assert_eq!(q.experts.len(), 40, "la couche MTP ne compte pas");
