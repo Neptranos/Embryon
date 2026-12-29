@@ -16,8 +16,8 @@ use embryon_core::{Config, ModelSpec};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
 use embryon_llm::{
-    couches_en_ram, poids_couches, ChatSession, ContextePlein, Engine, ImageInput,
-    LlamaLoraAdapter, LoadOptions, SessionOptions, Vision,
+    ChatSession, ContextePlein, Engine, ExpertsRam, ImageInput, LlamaLoraAdapter, LoadOptions,
+    Poids, SessionOptions, Vision, COUCHES_MAX,
 };
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,8 @@ pub enum Event {
     /// Réponse terminée.
     Answer {
         text: String,
+        /// Tokens du nouveau message. Bien plus : toute la conversation a été relue.
+        prompt_tokens: usize,
         prompt_tps: f64,
         gen_tps: f64,
         ctx_used: usize,
@@ -225,6 +227,9 @@ pub enum Event {
     Meta { key: String, value: Option<String> },
     /// Réponse à un coup d'œil de l'avatar (à ne pas transmettre à la page telle quelle).
     CoupDOeil { reponse: String },
+    /// Son humeur de fond, pour l'avatar : valence (-1 à 1) et énergie (0 à 1). `None` : rien
+    /// de choisi.
+    Humeur { fond: Option<(f32, f32)> },
     /// Embryon intervient avant la fin d'un message ; `voix` : à dire, il parle encore.
     Intervention { texte: String, voix: bool },
     /// Information à afficher.
@@ -431,9 +436,12 @@ fn charger_modele<'e>(
         match engine.load(
             chemin,
             &LoadOptions {
-                n_gpu_layers: spec.n_gpu_layers,
-                moe_on_cpu: spec.moe_on_cpu,
-                moe_couches_ram: couches_ram,
+                experts_ram: if spec.moe_on_cpu {
+                    ExpertsRam::Toutes
+                } else {
+                    ExpertsRam::Couches(couches_ram)
+                },
+                ..crate::options_chargement(spec)
             },
         ) {
             Ok(m) => return Ok(m),
@@ -812,6 +820,7 @@ fn run(
     let charte = memory
         .meta("charte")?
         .unwrap_or_else(|| embryon_core::DEFAULT_CHARTER.to_owned());
+    let charte = embryon_core::charte_pour(cfg.coeur, &charte);
 
     emit(Event::Progress {
         message: "Démarrage du moteur…".into(),
@@ -866,13 +875,17 @@ fn run(
     let aiguilleur = Aiguilleur::default();
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
+    let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
+    let mut dernier_message: Option<Instant> = None;
     loop {
         // Place sur la carte : tout le cœur dessus si possible, sinon quelques couches
         // d'experts en RAM. Choisi de nouveau à chaque chargement.
-        let poids = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let couches_ram = spec
-            .moe_couches_ram
-            .unwrap_or_else(|| couches_en_ram(engine.gpu_free_memory(), poids).max(couches_min));
+        let poids = Poids::lire(&path).unwrap_or_default();
+        let couches_ram = spec.moe_couches_ram.unwrap_or_else(|| {
+            poids
+                .couches_en_ram(engine.gpu_free_memory())
+                .max(couches_min)
+        });
         couches_min = 0;
         let mut model = match charger_modele(&engine, &path, spec, couches_ram) {
             Ok(m) => m,
@@ -1041,6 +1054,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: texte,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,
@@ -1128,10 +1142,12 @@ fn run(
                         let large = auto
                             && couches_ram > 0
                             && libre.is_some_and(|l| {
-                                l > poids_couches(couches_ram, poids) + (700 << 20)
+                                l > poids.experts_des_couches(couches_ram) + (700 << 20)
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
-                        if (auto && carte_pleine >= 2 && couches_ram < 8) || carte_vide >= 10 {
+                        if (auto && carte_pleine >= 2 && couches_ram + 3 < COUCHES_MAX)
+                            || carte_vide >= 10
+                        {
                             if !large {
                                 couches_min = couches_ram + 3;
                             }
@@ -1169,6 +1185,83 @@ fn run(
                             disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
                             deleguees.clear();
                             prechauffer(&mut session);
+                        }
+                        if cfg.esprit.actif && !disc.fil.vide() {
+                            if let Some(i) = expert_actif.take() {
+                                session.clear_lora(&mut experts[i].1)?;
+                            }
+                            // Son humeur du moment, qu'elle choisit elle-même.
+                            let choisie = embryon_esprit::mise_a_jour(
+                                &memory,
+                                &mut |invite: &str, max: usize, _: &AtomicBool| {
+                                    let stop = Some(Arc::clone(&signaux.arret));
+                                    session
+                                        .a_part(&disc.charte, &[], 0.8, stop, |s| {
+                                            s.ask(invite, max, |_| {})
+                                        })
+                                        .map(|(r, _)| r)
+                                },
+                                &signaux.arret,
+                            );
+                            if let Err(e) = choisie {
+                                tracing::warn!("état d'esprit : {e:#}");
+                            }
+                            emit(Event::Humeur {
+                                fond: embryon_esprit::fond_avatar(&memory)
+                                    .map(|f| (f.valence, f.energie)),
+                            });
+                            // Puis, parfois, une initiative sans risque.
+                            let idee = match tools.as_mut() {
+                                Some(t) if cfg.esprit.initiatives && !signaux.en_attente() => {
+                                    esprit.initiative(
+                                        &mut session,
+                                        &memory,
+                                        t.as_mut(),
+                                        &disc.fil,
+                                        dernier_message.map(|t| t.elapsed()),
+                                        &signaux.arret,
+                                    )
+                                }
+                                _ => Ok(None),
+                            };
+                            match idee {
+                                Ok(Some(i)) => {
+                                    crate::veille::ranger_sources(
+                                        &mut memory,
+                                        embedder.as_mut(),
+                                        &i.sources,
+                                    );
+                                    memory.add_message(conversation, "assistant", &i.texte)?;
+                                    if let Some((_, avant)) = disc.fil.tours.last_mut() {
+                                        avant.push_str(&format!("\n\n{}", i.texte));
+                                    }
+                                    // Sa réaction portera sur l'initiative, pas sur la réponse
+                                    // d'avant.
+                                    dernier_echange = None;
+                                    reactions += 1;
+                                    let id = SUITES + reactions;
+                                    emit(Event::Suite { id });
+                                    emit(Event::Answer {
+                                        text: i.texte,
+                                        prompt_tps: 0.0,
+                                        prompt_tokens: 0,
+                                        gen_tps: 0.0,
+                                        ctx_used: session.ctx_used(),
+                                        ctx_max,
+                                        memories_used: 0,
+                                        extracts_used: 0,
+                                        question: String::new(),
+                                        expert: None,
+                                        id,
+                                        interrompue: false,
+                                    });
+                                    disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                                    deleguees.clear();
+                                    prechauffer(&mut session);
+                                }
+                                Ok(None) => {}
+                                Err(e) => tracing::warn!("initiative : {e:#}"),
+                            }
                         }
                         if calme >= Duration::from_secs(5 * 60) {
                             // Le travail de fond se fait avec le modèle seul, sans expert.
@@ -1250,6 +1343,7 @@ fn run(
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
                                     text: String::new(),
+                                    prompt_tokens: 0,
                                     prompt_tps: 0.0,
                                     gen_tps: 0.0,
                                     ctx_used: session.ctx_used(),
@@ -1271,6 +1365,15 @@ fn run(
                                 );
                                 let _ = memory.add_experience(&q, &r, &text, sig as i64);
                             }
+                            dernier_message = Some(Instant::now());
+                            let humeur = if cfg.esprit.actif {
+                                if let Err(e) = esprit.message(&memory, &text, notes.as_deref()) {
+                                    tracing::warn!("état d'esprit : {e:#}");
+                                }
+                                embryon_esprit::ligne(&memory)
+                            } else {
+                                None
+                            };
                             // L'aiguilleur choisit l'expert (ou aucun) pour ce message.
                             let choix = aiguilleur.choisir(
                                 registre.actifs(&nom_modele).chain(delegables.iter()),
@@ -1339,6 +1442,9 @@ fn run(
                                 prompt.push_str("\n\n");
                                 prompt.push_str(n.trim());
                             }
+                            if let Some(h) = humeur {
+                                prompt.push_str(&format!("\n\n(Pour toi : {h})"));
+                            }
                             // Initiative : compter les langages demandés ; proposer d'en
                             // apprendre un quand la séance de la nuit l'a décidé.
                             if let Some(note) = initiative(cfg, &memory, &text) {
@@ -1373,8 +1479,7 @@ fn run(
                                         &chemin2,
                                         &LoadOptions {
                                             n_gpu_layers: cfg.evolution.delegation_ngl,
-                                            moe_on_cpu: false,
-                                            moe_couches_ram: 0,
+                                            ..LoadOptions::default()
                                         },
                                     )?;
                                     let mut a2 = Vec::new();
@@ -1478,6 +1583,7 @@ fn run(
                             }
                             emit(Event::Answer {
                                 text: answer,
+                                prompt_tokens: stats.prompt_tokens,
                                 prompt_tps: stats.prompt_tps,
                                 gen_tps: stats.gen_tps,
                                 ctx_used: stats.ctx_used,
@@ -1671,6 +1777,7 @@ fn run(
                                 .map(str::trim)
                                 .filter(|c| !c.is_empty());
                             memory.add_avis(&question, &reponse, bon, c)?;
+                            esprit.avis(&memory, &reponse, bon)?;
                         }
                         Request::Evoluer => {}
                         Request::Brouillon { texte, voix } => {

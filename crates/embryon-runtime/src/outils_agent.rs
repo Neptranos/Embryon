@@ -64,6 +64,13 @@ pub fn specs() -> Vec<ToolSpec> {
             "Revient à la version précédente de ta charte (avec l'accord de Jérémie).",
             vec![],
         ),
+        ToolSpec::new(
+            "expliquer_mon_humeur",
+            "Relit pourquoi tu es dans cet état d'esprit, et tes dernières initiatives avec les \
+             réactions de Jérémie. À appeler s'il demande pourquoi tu fais ou dis quelque chose \
+             de toi-même.",
+            vec![],
+        ),
     ]
 }
 
@@ -282,6 +289,7 @@ pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<
                 ))
             }
         }
+        "expliquer_mon_humeur" => crate::esprit::expliquer(m),
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| ToolOutput::erreur(format!("{e:#}"))))

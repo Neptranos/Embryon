@@ -207,6 +207,9 @@ pub fn is_stop_request(heard: &str) -> bool {
             | "stoppe"
             | "attends"
             | "attend"
+            | "attendez"
+            | "a temps" // « attends », mal entendu
+            | "a tant"
             | "arrete"
             | "arrete toi"
             | "arrete de parler"

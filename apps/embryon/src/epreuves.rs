@@ -26,7 +26,7 @@ use embryon_epreuves::serveur::{self, Placement, Reglages, Serveur};
 use embryon_epreuves::{pieges, rapport};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{Expert, Registre};
-use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, LoadOptions, SessionOptions};
+use embryon_llm::{ChatSession, Engine, LlamaLoraAdapter, SessionOptions};
 
 use crate::{journee, stamp};
 
@@ -127,7 +127,7 @@ struct ArgsTout {
 struct ArgsExamen {
     #[command(flatten)]
     choix: Choix,
-    /// Fichier GGUF à la place du cœur. Sans --serveur, il doit parler le format de Gemma 4.
+    /// Fichier GGUF à la place du cœur. Sans --serveur, il doit parler le format de Gemma 4 ou de Qwen4.
     #[arg(long)]
     modele: Option<PathBuf>,
     /// Passer par llama-server plutôt que par le moteur d'Embryon.
@@ -437,18 +437,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
     }
     let engine = Engine::new(verbose)?;
     let chemin = cfg.model_path(&spec.file);
-    let mut model = engine.load(
-        &chemin,
-        &LoadOptions {
-            n_gpu_layers: spec.n_gpu_layers,
-            moe_on_cpu: spec.moe_on_cpu,
-            // Comme l'agent : quelques couches d'experts en RAM si la carte est occupée.
-            moe_couches_ram: spec.moe_couches_ram.unwrap_or_else(|| {
-                let poids = std::fs::metadata(&chemin).map_or(0, |m| m.len());
-                embryon_llm::couches_en_ram(engine.gpu_free_memory(), poids)
-            }),
-        },
-    )?;
+    let mut model = engine.load(&chemin, &embryon_runtime::options_chargement(&spec))?;
     let nom = chemin
         .file_name()
         .unwrap_or_default()

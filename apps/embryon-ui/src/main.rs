@@ -78,8 +78,11 @@ fn agent_send(
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
             let (note_vision, image) = vision.joindre(image);
-            let contexte =
-                humeur::reunir([avatar.message_envoye(), note_vision, humeur::note(&indices)]);
+            let contexte = humeur::reunir([
+                avatar.message_envoye(&text),
+                note_vision,
+                humeur::note(&indices),
+            ]);
             Request::Send {
                 text,
                 image,
@@ -291,11 +294,16 @@ async fn capturer(
     use base64::Engine;
     let capteurs = capteurs.inner().clone();
     let p = cfg.perception.clone();
+    let avatar = cfg.avatar.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _u = capteurs.utiliser_ponctuel(capteur);
         match capteur {
             Capteur::Ecran => {
-                embryon_perception::ecran::capturer(None, p.taille_max_image, p.qualite_jpeg)
+                use embryon_perception::ecran::{regarder, Choix};
+                regarder(Choix::Travail, &|programme, titre| {
+                    embryon_avatar::regard::fenetre_privee(&avatar, programme, titre)
+                })
+                .and_then(|v| v.image.jpeg(p.taille_max_image, p.qualite_jpeg))
             }
             Capteur::Camera => embryon_perception::camera::photographier(
                 p.camera,
@@ -471,6 +479,8 @@ fn main() {
             avatar::avatar_saisir,
             avatar::avatar_lacher,
             avatar::avatar_clic,
+            avatar::avatar_lieu,
+            avatar::avatar_meteo,
             avatar::avatar_afficher,
             avatar::avatar_visible,
             affichage::element_ouvrir,
@@ -523,6 +533,7 @@ fn main() {
             // Avatar : la lumière flottante (phase 6).
             let avatar = avatar::Avatar::new(
                 cfg.avatar.clone(),
+                cfg.coeur,
                 cfg.perception.clone(),
                 handle.clone(),
                 capteurs.clone(),
@@ -570,6 +581,7 @@ fn main() {
                 travaux: Vec::new(),
                 affichage: Default::default(),
                 vue: None,
+                vue_zone: None,
                 voix_cfg: cfg_voix.clone(),
                 provenance: Default::default(),
             };

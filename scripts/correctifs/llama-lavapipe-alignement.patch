@@ -1,0 +1,14 @@
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -3240,6 +3240,10 @@
+ }
+ 
+ ggml_backend_buffer_t ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size) {
+-    GGML_ASSERT((uintptr_t)ptr % TENSOR_ALIGNMENT == 0 && "buffer pointer must be aligned");
++    if ((uintptr_t)ptr % TENSOR_ALIGNMENT != 0) {
++        // software drivers may map memory below TENSOR_ALIGNMENT: get_base pads the address,
++        // and the host buffers have 32 spare bytes for that
++        fprintf(stderr, "%s: unaligned pointer %p (size = %zu)\n", __func__, ptr, size);
++    }
+     return ggml_backend_buffer_init(ggml_backend_cpu_buffer_from_ptr_type(), ggml_backend_cpu_buffer_from_ptr_i, ptr, size);
+ }

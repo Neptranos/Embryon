@@ -31,13 +31,17 @@ listen("avatar", ({ payload }) => {
   etat = payload;
 });
 
+// 30 images par seconde suffisent à une lumière douce, et coûtent moitié moins
+// (fenêtre de 550 × 550 px réels à l'échelle 250 % de Windows).
+const INTERVALLE = 1000 / 30;
 let avant = performance.now();
 function image(maintenant) {
+  requestAnimationFrame(image);
+  if (maintenant - avant < INTERVALLE - 2) return;
   const dt = Math.min(0.1, (maintenant - avant) / 1000);
   avant = maintenant;
   if (!peau) choisirPeau("lumiere");
   peau.dessiner(etat, maintenant / 1000, dt);
-  requestAnimationFrame(image);
 }
 requestAnimationFrame(image);
 

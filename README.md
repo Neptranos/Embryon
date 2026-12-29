@@ -1,6 +1,6 @@
 # Embryon
 
-IA personnelle, locale et évolutive : un cœur MoE multimodal (Gemma 4 26B-A4B) piloté par une
+IA personnelle, locale et évolutive : un cœur MoE multimodal (Gemma 4 26B-A4B ou Qwen4-35B-A3B, au choix) piloté par une
 application Rust, enrichi d'experts LoRA qu'Embryon crée, évalue et retire elle-même pendant
 les heures creuses. Tout reste sur le PC, chiffré ; Internet passe uniquement par son navigateur
 intégré (moteur WebView2 + bloqueur des Shields de Brave, phase 4).
@@ -27,7 +27,7 @@ Au quotidien : [docs/GUIDE.md](docs/GUIDE.md). Détails, dépannage et commandes
 
 ```text
 embryon info                 état de l'installation (GPU, modèles, outils)
-embryon chat                 discuter avec le cœur Gemma 4 26B-A4B, avec mémoire persistante
+embryon chat                 discuter avec le cœur (Gemma 4 par défaut, ou Qwen4), avec mémoire persistante
 embryon chat --reflex        discuter avec le modèle réflexe Gemma 4 E4B
 embryon chat --lora X.gguf   discuter avec un expert LoRA activé
 embryon bench                mesurer la vitesse des modèles sur la carte
@@ -47,7 +47,7 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | Dossier | Langage | Rôle |
 |---|---|---|
 | `crates/embryon-core` | Rust | configuration, chemins, charte par défaut (`config/charte.md`) |
-| `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4, mesures, LoRA, embeddings |
+| `crates/embryon-llm` | Rust → C/C++ | llama.cpp en Vulkan via `llama-cpp-2` : chargement, discussion Gemma 4 et Qwen4, mesures, LoRA, embeddings |
 | `crates/embryon-memory` | Rust → C | coffre chiffré (Argon2id + XChaCha20-Poly1305), mémoire SQLCipher, recherche plein texte et vectorielle (sqlite-vec) |
 | `crates/embryon-runtime` | Rust | l'agent : conversation, contexte, souvenirs, outils, travail de fond |
 | `crates/embryon-evolution` | Rust | experts LoRA : exercices, banc, registre, aiguilleur |
@@ -64,4 +64,4 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | `data/lora-test` | JSONL | jeu de données du test LoRA (généré par `tools/generer_lora_test.py`) |
 | QVAC Fabric (téléchargé) | C++/Vulkan | fork de llama.cpp qui entraîne les LoRA en Vulkan, lancé par Embryon |
 
-Licence : Apache 2.0, comme Gemma 4.
+Licence : Apache 2.0, comme Gemma 4 et Qwen4.

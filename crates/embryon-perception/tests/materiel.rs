@@ -7,7 +7,12 @@ fn capture_ecran() {
         eprintln!("EMBRYON_TEST_ECRAN absent : capture d'écran sautée");
         return;
     }
-    let jpeg = embryon_perception::ecran::capturer(None, 1280, 80).expect("capture d'écran");
+    use embryon_perception::ecran::{regarder, Choix};
+    let vue = regarder(Choix::Principal, &|_, _| false).expect("capture d'écran");
+    assert_eq!(vue.masquees, 0);
+    assert!(vue.numero >= 1 && vue.numero <= vue.ecrans);
+    assert!(regarder(Choix::Numero(vue.ecrans + 1), &|_, _| false).is_err());
+    let jpeg = vue.image.jpeg(1280, 80).unwrap();
     let img = embryon_perception::image_util::decode(&jpeg).unwrap();
     eprintln!(
         "capture : {}×{} ({} octets)",

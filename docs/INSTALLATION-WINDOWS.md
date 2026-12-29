@@ -22,6 +22,7 @@ Dans la suite, `<données>` désigne `L:\Embryon\donnees` en mode portable, `%LO
      | Rôle | Fichier | Taille |
      |---|---|---|
      | cœur | `gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf` | 12,9 Go |
+     | cœur Qwen4, au choix (`-Modeles qwen4`) | `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-0000?-of-00002.gguf` et son `mmproj` | 28 Go |
      | réflexe | `gemma-4-E4B-it-Q8_0.gguf` | 8,2 Go |
      | test LoRA | `gemma-4-E2B-it-Q8_0.gguf` | ~5 Go |
      | mémoire (embeddings) | `bge-m3-Q8_0.gguf` | 0,6 Go |
