@@ -124,7 +124,29 @@ pub struct GenStats {
     pub pensees: usize,
     /// Texte écrit puis effacé, parce que le modèle l'a refermé comme une réflexion (octets).
     pub efface: usize,
+    /// Réponse arrêtée parce qu'elle répétait sans fin le même passage. Elle ne compte pas
+    /// comme tronquée : la continuer repartirait en boucle.
+    pub repetee: bool,
 }
+
+/// Comment fermer une réflexion qui a épuisé son budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FinReflexion {
+    /// Tout de suite, même au milieu d'un mot. Gemma 26B continuait alors parfois son
+    /// brouillon dans la réponse (« 1) and j < len(liste2) », RX 6900 XT, 29/12).
+    Nette,
+    /// À la fin de la ligne en cours.
+    Ligne,
+    /// À la fin de la ligne, après une phrase qui annonce la réponse.
+    #[default]
+    Phrase,
+}
+
+/// Dernière phrase d'une réflexion arrêtée : la réponse repart du début.
+const TRANSITION: &str =
+    "J'ai assez réfléchi. J'écris maintenant ma réponse complète, depuis le début.\n";
+/// Tokens de plus que le budget pour finir la ligne en cours.
+const FIN_DE_LIGNE: usize = 64;
 
 /// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
 /// temps de libérer la carte graphique (création d'image) puis restauré.
@@ -179,6 +201,7 @@ pub struct ChatSession<'m> {
     plafond: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
+    fin_reflexion: FinReflexion,
     /// Finir son tour sans rien dire est permis.
     silence_permis: bool,
     /// Rien n'a encore été dit à Jérémie dans ce tour.
@@ -257,6 +280,7 @@ impl<'e> Model<'e> {
             reflexion: 0,
             plafond: usize::MAX,
             direct: false,
+            fin_reflexion: FinReflexion::default(),
             silence_permis: false,
             reponse_due: true,
             suite: false,
@@ -381,6 +405,11 @@ impl<'m> ChatSession<'m> {
     pub fn attendre_reponse(&mut self, silence: bool, deja_dit: bool) {
         self.silence_permis = silence;
         self.reponse_due = !silence && !deja_dit;
+    }
+
+    /// Comment fermer une réflexion trop longue (pour les comparer).
+    pub fn fermer_reflexion(&mut self, fin: FinReflexion) {
+        self.fin_reflexion = fin;
     }
 
     /// Réflexion permise aux prochaines réponses, en tokens, dans la limite donnée à
@@ -1210,6 +1239,11 @@ impl<'m> ChatSession<'m> {
         let mut refermee = false;
         // Fins de tour écartées parce que rien n'était encore dit.
         let mut retenues = 0;
+        // Tokens imposés pour fermer une réflexion trop longue.
+        let mut a_imposer: std::collections::VecDeque<LlamaToken> = Default::default();
+        let mut brouillon_ouvert = false;
+        let mut debut_de_ligne = true;
+        let mut repetee = false;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -1218,9 +1252,24 @@ impl<'m> ChatSession<'m> {
                 interrompue = true;
                 break;
             }
-            let tok = match fin_pensee {
-                Some(f) if dans_pensee && (boucle || pensees >= budget) => f,
-                _ => self.sampler.sample(&self.ctx, last_idx),
+            if let Some(f) = fin_pensee
+                .filter(|_| dans_pensee && a_imposer.is_empty() && (boucle || pensees >= budget))
+            {
+                let nette = self.fin_reflexion == FinReflexion::Nette;
+                if nette || boucle || debut_de_ligne || pensees >= budget + FIN_DE_LIGNE {
+                    if self.fin_reflexion == FinReflexion::Phrase {
+                        // Hors d'un bloc de code resté ouvert, sinon il l'y continuerait.
+                        let bloc = if brouillon_ouvert { "```\n" } else { "" };
+                        let ligne = if debut_de_ligne { "" } else { "\n" };
+                        let texte = format!("{ligne}{bloc}\n{TRANSITION}");
+                        a_imposer.extend(vocab.tokenize(texte.as_bytes(), false, false));
+                    }
+                    a_imposer.push_back(f);
+                }
+            }
+            let tok = match a_imposer.pop_front() {
+                Some(t) => t,
+                None => self.sampler.sample(&self.ctx, last_idx),
             };
             // Il finit parfois son tour sans avoir fermé sa réflexion : rien ne serait montré.
             // On la ferme à sa place, une fois, et il écrit sa réponse avec elle sous les yeux.
@@ -1302,6 +1351,8 @@ impl<'m> ChatSession<'m> {
                 // Réflexion : comptée, jamais montrée.
                 pensees += 1;
                 rumine.push_str(&String::from_utf8_lossy(&special));
+                debut_de_ligne = rumine.ends_with('\n');
+                brouillon_ouvert = rumine.matches("```").count() % 2 == 1;
                 if pensees % 32 == 0 && tourne_en_rond(&rumine) {
                     tracing::info!("réflexion arrêtée après {pensees} tokens : elle se répète");
                     boucle = true;
@@ -1316,9 +1367,16 @@ impl<'m> ChatSession<'m> {
                     on_text(&piece);
                     answer.push_str(&piece);
                 }
+                if gen % 64 == 0 && repete_sans_fin(&answer) {
+                    tracing::warn!("réponse arrêtée après {gen} tokens : elle se répète sans fin");
+                    repetee = true;
+                }
             }
 
             last_idx = self.ecrire(tok, &mut batch)?;
+            if repetee {
+                break;
+            }
         }
         if let Some(p) = self.predicteur.as_mut() {
             p.retirer(&mut self.ctx, self.n_past)?;
@@ -1330,7 +1388,7 @@ impl<'m> ChatSession<'m> {
         }
         // Après un appel d'outil, le tour du modèle reste ouvert.
         self.close_pending = !called;
-        let tronquee = !finie && !called && !interrompue;
+        let tronquee = !finie && !called && !interrompue && !repetee;
         let gen_s = t1.elapsed().as_secs_f64();
 
         Ok((
@@ -1346,6 +1404,7 @@ impl<'m> ChatSession<'m> {
                 interrompue,
                 pensees,
                 efface,
+                repetee,
             },
         ))
     }
@@ -1358,6 +1417,26 @@ fn tourne_en_rond(texte: &str) -> bool {
     };
     let fin = &texte[debut..];
     fin.split_whitespace().count() >= 4 && texte.matches(fin).count() >= 3
+}
+
+/// La réponse finit-elle par le même passage, répété exactement à la suite sur 6 000 octets ?
+/// Un refrain, un tableau, du code ou « écris 50 fois cette phrase » restent en dessous.
+fn repete_sans_fin(texte: &str) -> bool {
+    const LONGUEUR: usize = 6000;
+    const MOTIF_MAX: usize = 1500;
+    let t = texte.as_bytes();
+    let Some(debut) = t.len().checked_sub(LONGUEUR + MOTIF_MAX) else {
+        return false;
+    };
+    let t = &t[debut..];
+    let repere = &t[t.len() - 64..];
+    // La répétition la plus proche de la fin donne la longueur du motif.
+    let avant = &t[t.len() - 64 - MOTIF_MAX..t.len() - 1];
+    let Some(i) = avant.windows(64).rposition(|f| f == repere) else {
+        return false;
+    };
+    let motif = avant.len() + 1 - 64 - i;
+    (MOTIF_MAX..t.len()).all(|i| t[i] == t[i - motif])
 }
 
 /// Longueur du début commun à deux suites de tokens.
@@ -1441,6 +1520,41 @@ impl<'e> Model<'e> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seule_une_boucle_sans_fin_est_arretee() {
+        let debut = "Voici la réponse, avec son explication.\n".repeat(3);
+        for motif in [
+            "Donc je recommence la fonction depuis le début. ",
+            "    if i < len(liste1) and j < len(liste2):\n        i += 1\n",
+            "a",
+            &"Un long passage qui revient à chaque fois, mot pour mot. ".repeat(20),
+        ] {
+            assert!(
+                super::repete_sans_fin(&format!("{debut}{}", motif.repeat(9000 / motif.len() + 1))),
+                "{motif}"
+            );
+        }
+        // Répétitions voulues : phrase demandée 50 fois, refrain, tableau, code.
+        let phrase = "Je ne parlerai plus jamais en classe pendant la leçon.\n".repeat(50);
+        let refrain = (0..30)
+            .map(|i| {
+                format!(
+                    "Couplet {i}, un autre jour se lève.\n{}",
+                    "Et la mer danse au loin, ".repeat(6)
+                )
+            })
+            .collect::<String>();
+        let tableau = (0..600)
+            .map(|i| format!("| ligne {i} | oui | oui | 0 |\n"))
+            .collect::<String>();
+        let code = (0..300)
+            .map(|i| format!("    assert f({i}) == {}\n", i * 2))
+            .collect::<String>();
+        for t in [phrase, refrain, tableau, code, String::new()] {
+            assert!(!super::repete_sans_fin(&t), "{}", &t[..t.len().min(60)]);
+        }
+    }
 
     #[test]
     fn pensees_qui_se_repetent() {

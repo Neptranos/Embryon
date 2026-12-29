@@ -27,8 +27,13 @@ mod langage;
 mod lora_test;
 mod memoire;
 mod naissance;
+mod pauses;
+mod reflexion;
+mod relances;
 
 use std::path::PathBuf;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -94,6 +99,8 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(filter)),
         )
         .with_target(false)
+        .finish()
+        .with(relances::Compteur)
         .init();
 
     let (config, config_path) = Config::load(cli.config.as_deref())?;

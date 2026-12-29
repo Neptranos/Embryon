@@ -569,6 +569,22 @@ pub fn reflexion_pour(message: &str, oral: bool) -> usize {
     }
 }
 
+/// « mardi 29/12/2026 » : sans le nom du jour, le modèle le calcule, et se trompe.
+pub fn jour(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    const JOURS: [&str; 7] = [
+        "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
+    ];
+    let nom = JOURS[date.weekday().num_days_from_monday() as usize];
+    format!("{nom} {}", date.format("%d/%m/%Y"))
+}
+
+/// Ce jour et les sept suivants : de quoi dater « jeudi » ou « lundi prochain ».
+pub fn semaine(date: chrono::NaiveDate) -> String {
+    let suite: Vec<String> = date.iter_days().skip(1).take(7).map(jour).collect();
+    format!("{} (jours suivants : {})", jour(date), suite.join(", "))
+}
+
 /// Coupe un texte trop long en gardant son début et sa fin.
 pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> String {
     let n = compter(texte);
@@ -592,7 +608,7 @@ pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> Strin
 pub const SYSTEME_RESUME: &str = "Tu es Embryon. Résume le début de ta conversation avec Jérémie \
 pour pouvoir la continuer sans la relire : ce qu'il veut, les faits et chiffres donnés, les \
 décisions prises, ce qui est fait, ce qui reste à faire. Garde les noms, chemins et valeurs \
-exacts. Phrases courtes, 250 mots au plus, sans introduction.";
+exacts. Si une information a changé, écris la valeur actuelle, puis « (avant : …) ». Phrases courtes, 250 mots au plus, sans introduction.";
 
 /// Le fil de la discussion en cours, en clair (sans les notes ajoutées aux messages).
 #[derive(Debug, Default, Clone)]
@@ -809,6 +825,14 @@ mod tests {
             ["chercher_web", "creer_image", OUTIL_ACTIVER]
         );
         assert_eq!(noms(&BTreeSet::from(["images", "code"])).len(), 3);
+    }
+
+    #[test]
+    fn jours_nommes() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        assert_eq!(jour(d), "mardi 29/12/2026");
+        assert!(semaine(d).contains("jeudi 31/12/2026, vendredi 01/01/2027"));
+        assert!(semaine(d).ends_with("mardi 05/01/2027)"));
     }
 
     #[test]

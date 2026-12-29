@@ -2253,6 +2253,12 @@ fn run(
                                               dis « continue » et je reprends."
                                         .into(),
                                 });
+                            } else if stats.repetee {
+                                emit(Event::Info {
+                                    message: "Je me répétais sans fin : j'ai arrêté ma réponse. \
+                                              Repose-moi la question si elle est incomplète."
+                                        .into(),
+                                });
                             }
                         }
                         // Traité à part, dès l'envoi (voir `AgentHandle::send`).
@@ -2704,8 +2710,9 @@ maintenant.)";
 
 fn note_date() -> String {
     format!(
-        "(Pour toi, pas écrit par Jérémie : nous sommes le {}.)",
-        chrono::Local::now().format("%d/%m/%Y, il est %H:%M")
+        "(Pour toi, pas écrit par Jérémie : nous sommes le {}, il est {}.)",
+        contexte::jour(chrono::Local::now().date_naive()),
+        chrono::Local::now().format("%H:%M")
     )
 }
 

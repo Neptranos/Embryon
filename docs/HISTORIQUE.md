@@ -91,6 +91,25 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Tests longs de Gemma 4** (26/12) : l'examen sans `--serveur` passe par le vrai moteur d'Embryon, images comprises, à
   température 1 comme dans une vraie discussion (`--temperature` pour changer). La journée pose trois problèmes
   difficiles et refuse toute réponse vide ou coupée.
+- **Journée du 29/12 sur la carte** (9c20f82) : 20 points sur 23. Les faits corrigés revenaient à leur ancienne valeur le
+  lendemain, pour deux raisons. Un souvenir à moins de 0,08 d'un autre passait pour un doublon, or « 5821 euros » et
+  « 7350 euros » n'y sont qu'à 0,064 (bge-m3) : il faut maintenant aussi les mêmes mots. Les souvenirs étaient donnés par
+  pertinence, sans dire lequel est à jour : ils vont du plus ancien au plus récent, et seul le dernier fait foi
+  (Gemma E2B, 6 questions : 5 justes contre 0 à 2). Le rangement
+  au calme écrit lui-même l'ancienne valeur à la suite (« avant, noté le … ») et refuse un regroupement qui perd un mot
+  ou un nombre ; essayé avec de vrais modèles (`cargo test -p embryon-runtime --test souvenirs -- --ignored`). Ne pas demander la même chose à la relecture (« un seul souvenir par
+  information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
+  `journee --court` refait l'essai sans les longs documents.
+- **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
+  moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
+  suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.
+- **Réponses sans leur début** : deux réponses de l'endurance commençaient en plein code et duraient 210 s au lieu de 24.
+  Cause probable : la réflexion, arrêtée au budget au milieu d'une ligne, continuait dans la réponse. Elle finit
+  maintenant sa ligne et annonce la réponse ; une réponse qui répète le même passage sur 6 000 octets est arrêtée. Gemma
+  E2B ne montre pas ce défaut (4 réponses saines sur 4 dans les deux cas) : `EPREUVES.cmd reflexion` compare les
+  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte.
+- **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
+  maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
