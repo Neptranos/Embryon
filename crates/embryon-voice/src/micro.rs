@@ -63,12 +63,25 @@ pub fn open(sample_rate: u32) -> Result<Micro> {
 
 /// Écoute ce que joue la sortie audio par défaut (« loopback » de WASAPI) : sa voix, la
 /// musique du PC, une vidéo. Sert à ne pas prendre ces sons pour des sons de la pièce.
-/// Mono à `sample_rate` Hz. Sous Linux (ALSA), une sortie ne s'écoute pas : erreur.
-pub fn open_sortie(sample_rate: u32) -> Result<Micro> {
+/// `voulue` : début du nom de l'appareil (comme `[voix] output_device`), sinon la sortie
+/// par défaut. Mono à `sample_rate` Hz. Sous Linux (ALSA), une sortie ne s'écoute pas.
+pub fn open_sortie(voulue: Option<&str>, sample_rate: u32) -> Result<Micro> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("aucune sortie audio trouvée"))?;
+    let device = match voulue {
+        Some(w) => {
+            let w = w.to_lowercase();
+            host.output_devices()?
+                .find(|d| {
+                    d.description()
+                        .map(|x| x.name().to_lowercase().starts_with(&w))
+                        .unwrap_or(false)
+                })
+                .ok_or_else(|| anyhow!("sortie audio « {w} » introuvable"))?
+        }
+        None => host
+            .default_output_device()
+            .ok_or_else(|| anyhow!("aucune sortie audio trouvée"))?,
+    };
     let name = device
         .description()
         .map(|d| d.name().to_owned())

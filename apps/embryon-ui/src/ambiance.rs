@@ -195,13 +195,26 @@ impl Ambiance {
 
     fn boucle(self: &Arc<Self>) -> anyhow::Result<()> {
         let micro = embryon_voice::micro::open(FREQUENCE as u32)?;
-        let sortie = match embryon_voice::micro::open_sortie(FREQUENCE as u32) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                tracing::info!("ambiance : sortie du PC non écoutée ({e:#})");
-                None
-            }
+        // Ce que joue le PC : la sortie par défaut (musique, vidéos) et, si elle est autre,
+        // celle de sa voix et de ses sons (`[voix] output_device`, un casque par exemple).
+        let mut sorties = Vec::new();
+        let voulues: Vec<Option<&str>> = match self.cfg_voix.output_device.as_deref() {
+            Some(d) => vec![None, Some(d)],
+            None => vec![None],
         };
+        for v in voulues {
+            match embryon_voice::micro::open_sortie(v, FREQUENCE as u32) {
+                Ok(s)
+                    if !sorties
+                        .iter()
+                        .any(|x: &embryon_voice::micro::Micro| x.name == s.name) =>
+                {
+                    sorties.push(s)
+                }
+                Ok(_) => {}
+                Err(e) => tracing::info!("ambiance : sortie du PC non écoutée ({e:#})"),
+            }
+        }
         tracing::info!("ambiance : écoute de « {} »", micro.name);
         let dossier_sons = crate::sons::dossier(&self.home);
         let mut detecteur = Detecteur::default();
@@ -212,7 +225,7 @@ impl Ambiance {
         let mut derniere_sauvegarde = Instant::now();
         let t0 = Instant::now();
         while self.marche.load(Ordering::SeqCst) && self.capteurs.est_allume(Capteur::Micro) {
-            if let Some(s) = &sortie {
+            for s in &sorties {
                 while let Ok(b) = s.rx.try_recv() {
                     if niveau_db(&b) > SORTIE_ACTIVE_DB {
                         sortie_active = Some(Instant::now());
