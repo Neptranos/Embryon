@@ -57,6 +57,10 @@ pub struct Bureau<M: Mains> {
     vue: Option<(isize, Vec<Element>)>,
     /// Jérémie a repris la main : plus rien jusqu'à son prochain message.
     reprise: bool,
+    /// Dernière application lancée.
+    lancement: Option<std::time::Instant>,
+    /// Lecteur dont la dernière demande de lecture est restée sans effet.
+    sans_effet: Option<String>,
 }
 
 fn fait(resume: String, reponse: Value) -> Result<Fait> {
@@ -74,6 +78,8 @@ impl<M: Mains> Bureau<M> {
             web: false,
             vue: None,
             reprise: false,
+            lancement: None,
+            sans_effet: None,
         }
     }
 
@@ -732,6 +738,7 @@ impl<M: Mains> Bureau<M> {
             &a.cible,
             accord,
         )?;
+        self.lancement = Some(std::time::Instant::now());
         self.mains.lancer(a)
     }
 
@@ -749,12 +756,10 @@ impl<M: Mains> Bureau<M> {
             lecteurs.iter().find(|l| l.joue).or(lecteurs.first())
         };
         if let Some(l) = choisi {
-            if self.par_windows(&l.id, c, &l.titre)? {
-                let titre = self.titre_du(&l.id);
-                return fait(
-                    format!("musique : {}", l.id),
-                    json!({"statut": statut(c), "lecteur": l.id, "morceau": titre}),
-                );
+            match self.par_windows(&l.id, c, &l.titre)? {
+                Reponse::Oui => return self.confirmee(&l.id, c),
+                Reponse::PasEncore => return en_route(&l.id),
+                Reponse::Non => {}
             }
         }
         if !nommee {
@@ -767,8 +772,10 @@ impl<M: Mains> Bureau<M> {
             .map(|l| l.id.clone())
             .collect();
         let toutes = self.mains.fenetres()?;
-        let lancee = choisir(&toutes, application).is_none();
-        if lancee {
+        let fermee = choisir(&toutes, application).is_none();
+        // Lancée à l'instant, ou par l'action d'avant.
+        let lancee = fermee || self.lancement.is_some_and(|t| t.elapsed().as_secs() < 60);
+        if fermee {
             if c != Commande::Lecture {
                 bail!("{application} n'est pas ouverte");
             }
@@ -784,8 +791,13 @@ impl<M: Mains> Bureau<M> {
                     .iter()
                     .find(|l| ressemblance(application, &l.id) > 0)
                 {
-                    if l.joue || self.par_windows(&l.id, c, &l.titre)? {
-                        return self.confirmee(&l.id);
+                    if l.joue {
+                        return self.confirmee(&l.id, c);
+                    }
+                    match self.par_windows(&l.id, c, &l.titre)? {
+                        Reponse::Oui => return self.confirmee(&l.id, c),
+                        Reponse::PasEncore => return en_route(&l.id),
+                        Reponse::Non => {}
                     }
                 }
             }
@@ -811,7 +823,7 @@ impl<M: Mains> Bureau<M> {
                     return self.apres(&f, &tous, statut(c).to_owned(), "bouton de l'application");
                 }
                 if let Some(id) = self.joue_enfin(application, &jouaient, lancee)? {
-                    return self.confirmee(&id);
+                    return self.confirmee(&id, c);
                 }
                 let mut r = self.apres(
                     &f,
@@ -856,35 +868,52 @@ impl<M: Mains> Bureau<M> {
         Ok(None)
     }
 
-    fn confirmee(&mut self, id: &str) -> Result<Fait> {
+    fn confirmee(&mut self, id: &str, c: Commande) -> Result<Fait> {
         let titre = self.titre_du(id);
         fait(
             format!("musique : {id}"),
-            json!({"statut": statut(Commande::Lecture), "lecteur": id, "morceau": titre}),
+            json!({"statut": statut(c), "lecteur": id, "morceau": titre}),
         )
     }
 
-    /// Commande par Windows, puis vérifie. Faux si rien n'a changé.
-    fn par_windows(&mut self, id: &str, c: Commande, avant: &str) -> Result<bool> {
+    /// Commande par Windows, puis vérifie.
+    fn par_windows(&mut self, id: &str, c: Commande, avant: &str) -> Result<Reponse> {
         if !self.mains.commander(id, c).unwrap_or(false) {
-            return Ok(false);
+            return Ok(Reponse::Non);
         }
-        for _ in 0..15 {
+        // Une application qui démarre accepte tout de suite et joue bien plus tard (Tidal : 10 s).
+        let lecture = c == Commande::Lecture;
+        for _ in 0..if lecture { 120 } else { 15 } {
+            self.verifier()?;
             let l = self.mains.lecteurs()?.into_iter().find(|l| l.id == id);
-            match (c, l) {
-                (Commande::Pause, None) => return Ok(true),
-                (_, None) => return Ok(false),
-                (Commande::Lecture, Some(l)) if l.joue => return Ok(true),
-                (Commande::Pause, Some(l)) if !l.joue => return Ok(true),
-                (Commande::Suivant | Commande::Precedent, Some(l)) if l.titre != avant => {
-                    return Ok(true)
-                }
-                _ => self.mains.attendre(100),
+            let fini = match (c, l) {
+                (Commande::Pause, None) => true,
+                (_, None) => return Ok(Reponse::Non),
+                (Commande::Lecture, Some(l)) => l.joue,
+                (Commande::Pause, Some(l)) => !l.joue,
+                (Commande::Suivant | Commande::Precedent, Some(l)) => l.titre != avant,
+            };
+            if fini {
+                self.sans_effet = None;
+                return Ok(Reponse::Oui);
             }
+            self.mains.attendre(100);
         }
-        // Un saut accepté ne se refait pas : on irait deux morceaux plus loin (et « précédent »
-        // reprend souvent le même morceau à son début).
-        Ok(matches!(c, Commande::Suivant | Commande::Precedent))
+        Ok(match c {
+            // Un saut accepté ne se refait pas : on irait deux morceaux plus loin (et « précédent »
+            // reprend souvent le même morceau à son début).
+            Commande::Suivant | Commande::Precedent => Reponse::Oui,
+            // Son bouton sert souvent aussi de pause : le cliquer maintenant pourrait annuler la
+            // demande. Il ne servira que si une deuxième demande reste elle aussi sans effet.
+            Commande::Lecture if self.sans_effet.as_deref() != Some(id) => {
+                self.sans_effet = Some(id.to_owned());
+                Reponse::PasEncore
+            }
+            _ => {
+                self.sans_effet = None;
+                Reponse::Non
+            }
+        })
     }
 
     fn titre_du(&mut self, id: &str) -> String {
@@ -896,6 +925,22 @@ impl<M: Mains> Bureau<M> {
             .map(|l| l.titre)
             .unwrap_or_default()
     }
+}
+
+/// Ce que donne une commande passée par Windows.
+enum Reponse {
+    Oui,
+    /// Acceptée, mais rien ne joue encore.
+    PasEncore,
+    Non,
+}
+
+fn en_route(id: &str) -> Result<Fait> {
+    fait(
+        format!("musique : {id}"),
+        json!({"statut": "demande envoyée, la musique n'a pas encore démarré",
+               "suite": "ne relance rien : dis à Jérémie que ça démarre"}),
+    )
 }
 
 fn statut(c: Commande) -> &'static str {
@@ -1001,6 +1046,8 @@ mod tests {
         change: bool,
         reprise: bool,
         question: bool,
+        /// Le lecteur accepte, mais ne joue pas tout de suite.
+        lent: bool,
         /// Ce qui arrive pendant les attentes : (à la énième, quoi).
         suite: Suite,
         attentes: Arc<Mutex<u32>>,
@@ -1103,7 +1150,7 @@ mod tests {
         fn commander(&mut self, id: &str, c: Commande) -> Result<bool> {
             self.note(format!("{c:?} {id}"));
             for l in self.lecteurs.lock().unwrap().iter_mut() {
-                l.joue = c != Commande::Pause;
+                l.joue = c != Commande::Pause && !self.lent;
             }
             Ok(true)
         }
@@ -1347,6 +1394,29 @@ mod tests {
         assert_eq!(r.reponse["statut"], "la musique joue");
         assert_eq!(r.reponse["morceau"], "Feeling Good");
         assert_eq!(*f.gestes.lock().unwrap(), ["lance TIDAL", "clic Play"]);
+
+        // Ce qui s'est passé le 29/12 : le lecteur accepte, et ne joue que 10 s plus tard.
+        let deja: fn(&Faux) = |f| f.lecteurs.lock().unwrap()[0].joue = true;
+        let pret = || {
+            let mut f = faux(&["TIDAL"], &["Play"]);
+            f.lent = true;
+            joue(&f);
+            f.lecteurs.lock().unwrap()[0].joue = false;
+            f
+        };
+        let f = pret();
+        *f.suite.lock().unwrap() = vec![(100, deja)];
+        let r = bureau(&f).agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert_eq!(r.reponse["statut"], "la musique joue");
+        assert_eq!(f.gestes.lock().unwrap().len(), 1, "aucun clic");
+        // Rien au bout de 12 s : elle le dit. Le bouton ne sert qu'à la deuxième demande.
+        let f = pret();
+        let mut b = bureau(&f);
+        let r = b.agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert!(r.reponse["statut"].as_str().unwrap().contains("pas encore"));
+        assert_eq!(f.gestes.lock().unwrap().len(), 1, "aucun clic");
+        b.agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert_eq!(f.gestes.lock().unwrap().last().unwrap(), "clic Play");
 
         // Jamais confirmée : elle ne le prétend pas, et n'invite pas à recommencer.
         let f = faux(&["TIDAL"], &["Play"]);

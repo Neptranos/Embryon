@@ -43,8 +43,9 @@
   contenu périmé. `Montree` (`win/saisie.rs`) la rend visible un instant sans lui donner le clavier, prévient Chromium
   par `NotifyWinEvent`, puis la remet à sa place. Un simple changement d'empilement ne suffit pas.
 - Une application qui démarre montre souvent une fenêtre provisoire, et répond plusieurs secondes après un clic (Tidal :
-  environ 8 s). L'outil attend une fenêtre stable, puis que Windows confirme la musique, et ne rend qu'un statut : « la
-  musique joue » ou « cliqué une fois, pas confirmé ». Une réponse ambiguë fait recommencer le modèle.
+  environ 10 s). L'outil attend une fenêtre stable, puis que Windows confirme la musique (12 s au plus), et ne rend
+  qu'un statut : elle joue, ou pas encore. Une réponse ambiguë fait recommencer le modèle. Pas de clic sur le bouton après
+  une commande acceptée : il sert aussi de pause et annulerait la demande.
 
 ## Points de vigilance CI
 
