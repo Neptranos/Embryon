@@ -47,8 +47,11 @@ pub struct VoiceConfig {
     pub input_device: Option<String>,
     /// Sortie audio à utiliser (début du nom) ; sinon la sortie par défaut.
     pub output_device: Option<String>,
-    /// Moteur de synthèse : « pocket » (Pocket TTS de Kyutai, voix française Estelle, choisie par
-    /// Jérémie le 2026-12-25) ou « supertonic » (l'ancienne voix, gardée en secours).
+    /// Voix Phonon par défaut : « coralie » (choisie par Jérémie le 2026-12-26) ou « tiphaine ».
+    pub voix_phonon: String,
+    /// Moteur de synthèse : « phonon » (Phonon 40M de Gradium, choisi par Jérémie le 2026-12-26),
+    /// « pocket » (Pocket TTS de Kyutai, voix Estelle, en secours si Phonon manque) ou
+    /// « supertonic » (l'ancienne voix, en dernier recours).
     pub moteur: String,
     /// Pocket TTS en poids compressés (int8) : un peu plus rapide, un peu moins fidèle.
     pub pocket_int8: bool,
@@ -76,7 +79,8 @@ impl Default for VoiceConfig {
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
-            moteur: "pocket".into(),
+            voix_phonon: "coralie".into(),
+            moteur: "phonon".into(),
             pocket_int8: false,
         }
     }
@@ -132,6 +136,17 @@ pub struct Download {
 pub const STT_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 /// Dossier de Supertonic 3 (synthèse vocale, 31 langues dont le français ; licence MIT).
 pub const TTS_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+/// Dossier de Phonon 40M français (Gradium ; poids CC BY-NC 4.0, usage personnel). Son
+/// téléchargement demande un compte Hugging Face qui a accepté les conditions :
+/// `scripts/windows/phonon.ps1`, pas `download_missing`.
+pub const PHONON_DIR: &str = "phonon-40m-fr";
+/// Voix Phonon installées (nom, identifiant du catalogue `gradium/phonon-voices`, Apache 2.0) :
+/// la première est la voix de secours si `voix_phonon` est inconnue.
+pub const PHONON_VOIX: [(&str, &str); 2] = [
+    ("coralie", "ZeSg853xFACESHHI"),
+    ("tiphaine", "0fvH6XAKvA748v2v"),
+];
+
 /// Dossier de Pocket TTS en français (Kyutai ; poids CC BY 4.0, voix « estelle » CC0).
 pub const POCKET_DIR: &str = "pocket-tts-fr";
 /// Détecteur de parole Silero VAD.
@@ -236,6 +251,12 @@ impl ModelPaths {
     }
     pub fn tts(&self, file: &str) -> PathBuf {
         self.dir.join(TTS_DIR).join(file)
+    }
+    pub fn phonon_voix(&self, id: &str) -> PathBuf {
+        self.dir
+            .join(PHONON_DIR)
+            .join("voices")
+            .join(format!("{id}.safetensors"))
     }
     pub fn pocket(&self, file: &str) -> PathBuf {
         self.dir.join(POCKET_DIR).join(file)
