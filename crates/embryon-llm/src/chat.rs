@@ -179,6 +179,10 @@ pub struct ChatSession<'m> {
     plafond: usize,
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
+    /// Finir son tour sans rien dire est permis.
+    silence_permis: bool,
+    /// Rien n'a encore été dit à Jérémie dans ce tour.
+    reponse_due: bool,
     /// La génération en cours continue un texte déjà commencé : ses premières lignes vides
     /// comptent.
     suite: bool,
@@ -253,6 +257,8 @@ impl<'e> Model<'e> {
             reflexion: 0,
             plafond: usize::MAX,
             direct: false,
+            silence_permis: false,
+            reponse_due: true,
             suite: false,
             entre_tours: false,
             famille,
@@ -368,6 +374,13 @@ impl<'m> ChatSession<'m> {
     /// a été préparée sans réflexion).
     pub fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
+    }
+
+    /// Ce qu'on attend des prochaines réponses. `silence` : n'avoir rien à dire est permis.
+    /// `deja_dit` : elle a déjà parlé dans ce tour, elle peut le finir sans un mot de plus.
+    pub fn attendre_reponse(&mut self, silence: bool, deja_dit: bool) {
+        self.silence_permis = silence;
+        self.reponse_due = !silence && !deja_dit;
     }
 
     /// Réflexion permise aux prochaines réponses, en tokens, dans la limite donnée à
@@ -1134,6 +1147,27 @@ impl<'m> ChatSession<'m> {
         self.generate(n_in, prompt_s, -1, max_tokens, on_text)
     }
 
+    fn finit_le_tour(&self, tok: LlamaToken) -> bool {
+        let vocab = self.model.vocab();
+        vocab.is_eog(tok)
+            || vocab.token_to_piece(tok, true, None) == self.famille.fin_tour().as_bytes()
+    }
+
+    /// Tire le prochain token parmi ceux qui ne finissent pas le tour.
+    fn tirer_sans_finir(&mut self, idx: i32) -> Option<LlamaToken> {
+        let mut choix = self.ctx.token_data_array_ith(idx);
+        let vocab = self.model.vocab();
+        let fin = vocab
+            .tokenize(self.famille.fin_tour().as_bytes(), false, true)
+            .first()
+            .copied();
+        choix
+            .data
+            .retain(|t| !vocab.is_eog(t.id()) && Some(t.id()) != fin);
+        self.sampler.apply(&mut choix);
+        choix.selected_token()
+    }
+
     fn generate(
         &mut self,
         prompt_tokens: usize,
@@ -1174,6 +1208,8 @@ impl<'m> ChatSession<'m> {
         let mut boucle = false;
         // Réflexion refermée d'office parce qu'il finissait son tour dedans.
         let mut refermee = false;
+        // Fins de tour écartées parce que rien n'était encore dit.
+        let mut retenues = 0;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -1190,15 +1226,28 @@ impl<'m> ChatSession<'m> {
             // On la ferme à sa place, une fois, et il écrit sa réponse avec elle sous les yeux.
             let tok = match fin_pensee {
                 Some(f)
-                    if dans_pensee && !refermee && call.is_none() && {
-                        vocab.is_eog(tok)
-                            || vocab.token_to_piece(tok, true, None)
-                                == self.famille.fin_tour().as_bytes()
-                    } =>
+                    if dans_pensee
+                        && !refermee
+                        && !self.silence_permis
+                        && call.is_none()
+                        && self.finit_le_tour(tok) =>
                 {
                     tracing::info!("tour fini pendant la réflexion ({pensees} tokens) : fermée");
                     refermee = true;
                     f
+                }
+                // Il vient de réfléchir et s'arrête sans rien dire : tirer autre chose.
+                _ if pensees > 0
+                    && !dans_pensee
+                    && retenues < 8
+                    && self.reponse_due
+                    && !self.suite
+                    && call.is_none()
+                    && answer.trim().is_empty()
+                    && self.finit_le_tour(tok) =>
+                {
+                    retenues += 1;
+                    self.tirer_sans_finir(last_idx).unwrap_or(tok)
                 }
                 _ => tok,
             };

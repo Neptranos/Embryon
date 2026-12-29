@@ -22,16 +22,21 @@ fn un_tour_fini_en_pleine_reflexion_donne_une_reponse() {
     let mut s = model.chat(&opts, "Tu es Embryon.", 1.0).unwrap();
     s.preparer("Tu es Embryon.", &[], Vec::new(), 2048);
     s.plafonner_reflexion(2048);
-    // La fin arrive parfois dès le premier jeton de la réponse : plusieurs essais.
-    let mut reponses = 0;
+    let mut pensees = 0;
     for _ in 0..10 {
         let (texte, stats) = s.ask("Pourquoi ?", 400, |_| {}).unwrap();
-        assert!(stats.pensees > 0, "il réfléchit");
+        pensees += stats.pensees;
         assert!(
             !texte.contains(char::is_uppercase),
             "réflexion montrée : {texte}"
         );
-        reponses += usize::from(!texte.is_empty());
+        assert!(stats.pensees == 0 || !texte.is_empty(), "réponse vide");
     }
-    assert!(reponses >= 5, "{reponses} réponses sur 10");
+    assert!(pensees > 0, "il doit réfléchir");
+    // Se taire est permis quand il parle de lui-même : la réflexion ne force rien.
+    s.attendre_reponse(true, false);
+    let vides = (0..10)
+        .filter(|_| s.ask("Pourquoi ?", 400, |_| {}).unwrap().0.is_empty())
+        .count();
+    assert_eq!(vides, 10);
 }

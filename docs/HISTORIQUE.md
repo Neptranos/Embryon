@@ -639,4 +639,6 @@ le moteur (`embryon-voice/src/allure.rs`, WSOLA : la hauteur ne bouge pas ; inte
 reconnaissance vocale) ; le réglage reste dans le coffre, clé `voix_allure`. L'invite lui interdit d'annoncer un effet non
 confirmé et lui donne le matériel du PC en une ligne. À l'oral, une histoire se raconte en entier. Un tour fini en pleine
 réflexion refermait la réponse vide : la réflexion est fermée à sa place, une fois, et elle répond (modèle `pensif.gguf`).
+Après une réflexion, une fin de tour sans un mot est écartée du tirage, sauf quand se taire est permis. Une relance dans un
+contexte plein repart avec la demande de Jérémie : elle n'y était plus, d'où « je n'ai pas reçu de question ».
 Lecteur d'images Q8 (769 Mo au lieu de 1 139) essayé sur processeur : même durée que le F16, écarté.
