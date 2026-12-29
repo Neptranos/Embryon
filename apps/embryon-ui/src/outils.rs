@@ -13,7 +13,7 @@ use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
-use embryon_runtime::outils::{ToolBox, ToolOutput};
+use embryon_runtime::outils::{Sante, ToolBox, ToolOutput};
 use serde_json::json;
 
 use crate::creation::PiecesPartagees;
@@ -1638,6 +1638,34 @@ impl ToolBox for Outils {
             .filter(|c| !self.capteurs.est_allume(**c))
             .map(|c| c.nom().to_owned())
             .collect()
+    }
+
+    fn etats(&self) -> Vec<(&'static str, Sante, String)> {
+        let mut v = Vec::new();
+        for (c, organe) in [
+            (Capteur::Micro, "oreilles"),
+            (Capteur::Camera, "yeux"),
+            (Capteur::Ecran, "regard"),
+        ] {
+            if !self.capteurs.est_allume(c) {
+                v.push((organe, Sante::Coupee, String::new()));
+            } else if organe == "oreilles" {
+                v.push((organe, Sante::Bonne, "micro ouvert".into()));
+            }
+        }
+        if let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() {
+            let (sante, detail) = voix.sante();
+            v.push(("voix", sante, detail.into()));
+        }
+        if let Some(a) = self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+            let detail = if a.visible() {
+                "visible à l'écran"
+            } else {
+                "rangé, on ne me voit pas"
+            };
+            v.push(("corps", Sante::Bonne, detail.into()));
+        }
+        v
     }
 
     fn debut_reponse(&mut self) {

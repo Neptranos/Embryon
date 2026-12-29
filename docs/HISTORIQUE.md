@@ -631,3 +631,6 @@ des applications (un refus de Jérémie n'est pas une panne), outils `mon_enviro
 applications ouvertes sont relevées une fois par minute quand personne ne parle, par leur nom seul, sans les fenêtres
 privées, et seulement si l'interrupteur « Applications » est allumé. Une habitude acceptée est faite une fois par jour
 au plus.
+Attente (29/12) : la ligne d'un outil montre sa durée après 5 s, ou « j'attends ton accord ». À voix haute, elle le dit
+une fois par réponse. `mon_environnement` relève aussi l'avatar (visible ou rangé), la voix, le micro, la caméra et
+l'écran au moment de l'appel, sans l'enregistrer ni l'annoncer.

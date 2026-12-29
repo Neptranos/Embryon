@@ -7,10 +7,13 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use embryon_core::Approbations;
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
+use embryon_runtime::outils::{Sante, PREVENIR_MS};
 use embryon_voice::{VoiceConfig, VoiceEvent, VoicePrint, VoiceSession};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -121,6 +124,10 @@ struct Etat {
     annonces: usize,
     /// Se mettre en veille une fois sa phrase finie.
     veille_apres: bool,
+    /// Change à chaque outil commencé ou fini : dit si celui qu'on attend tourne encore.
+    outil: u64,
+    /// L'attente a déjà été dite pendant cette réponse.
+    patience_dite: bool,
 }
 
 pub struct Voix {
@@ -166,6 +173,50 @@ impl Voix {
 
     fn session(&self) -> Option<Arc<VoiceSession>> {
         self.etat.lock().unwrap().session.clone()
+    }
+
+    /// État de sa voix, pour qu'elle le sache.
+    pub fn sante(&self) -> (Sante, &'static str) {
+        let e = self.etat.lock().unwrap();
+        if e.session.is_some() {
+            (Sante::Bonne, "prête à parler")
+        } else if e.demarrage {
+            (Sante::Lente, "elle se prépare")
+        } else if !self.capteurs.est_allume(Capteur::Micro) {
+            (Sante::Coupee, "elle s'arrête avec le micro")
+        } else {
+            (Sante::EnPanne, "elle n'a pas démarré")
+        }
+    }
+
+    /// Un outil commence pendant une réponse à dire : s'il dure, elle le dit au lieu de
+    /// laisser Jérémie dans le silence.
+    fn prevenir_si_long(self: &Arc<Self>, outil: u64) {
+        let moi = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(PREVENIR_MS));
+            let accord = moi
+                .app
+                .try_state::<Arc<Approbations>>()
+                .is_some_and(|a| a.en_attente() > 0);
+            let mut e = moi.etat.lock().unwrap();
+            if e.outil != outil || !e.dire || (e.patience_dite && !accord) {
+                return;
+            }
+            let Some(s) = e.session.clone() else {
+                return;
+            };
+            if !e.commencee {
+                s.begin_answer();
+                e.commencee = true;
+            }
+            if accord {
+                s.say("J'ai besoin de ton accord, dans la fenêtre. ");
+            } else {
+                e.patience_dite = true;
+                s.say("Ça prend un peu de temps, j'attends encore. ");
+            }
+        });
     }
 
     /// Met l'écoute en veille, après la phrase en cours. `false` : le micro est coupé.
@@ -238,10 +289,16 @@ impl Voix {
                 let mut e = self.etat.lock().unwrap();
                 e.dire = e.a_dire.remove(id);
                 e.commencee = false;
+                e.patience_dite = false;
             }
+            Event::ToolDone { .. } => self.etat.lock().unwrap().outil += 1,
             // Rien de dit encore, et ça va prendre du temps : ne pas le laisser dans le silence.
             Event::Reflexion | Event::ToolCall { .. } => {
                 let mut e = self.etat.lock().unwrap();
+                if e.dire && matches!(ev, Event::ToolCall { .. }) {
+                    e.outil += 1;
+                    self.prevenir_si_long(e.outil);
+                }
                 if e.dire && !e.commencee {
                     let outil = match ev {
                         Event::ToolCall { name, .. } => Some(name.as_str()),
