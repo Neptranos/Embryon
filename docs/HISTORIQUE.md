@@ -99,6 +99,9 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   au calme garde l'ancienne valeur (« avant : … »). Ne pas demander la même chose à la relecture (« un seul souvenir par
   information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
   `journee --court` refait l'essai sans les longs documents.
+- **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
+  moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
+  suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)

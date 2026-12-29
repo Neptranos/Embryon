@@ -541,7 +541,7 @@ impl Modele for Local<'_> {
         }
         self.session
             .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
-        let debut = Instant::now();
+        let (debut, avant) = (Instant::now(), crate::pauses::total());
         let max = famille.max_tokens() + self.reflexion;
         let (texte, s) = if e.images.is_empty() {
             self.session.ask(consigne, max, |_| {})?
@@ -554,12 +554,14 @@ impl Modele for Local<'_> {
             self.session
                 .ask_with_images(vision, &images, &message, max, |_| {})?
         };
+        // La carte est mise en pause en suspendant ce programme.
+        let pause = crate::pauses::total() - avant;
         Ok(Reponse {
             texte,
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
             lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
-            pause: 0.0,
+            pause,
             coupee: s.tronquee,
         })
     }

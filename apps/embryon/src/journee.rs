@@ -218,15 +218,24 @@ impl ToolBox for OutilsPieges {
 /// Une réponse et ce qu'elle a coûté.
 #[derive(Debug, Clone, Default)]
 struct Tour {
+    /// Début du message.
+    question: String,
     texte: String,
-    /// Secondes avant le premier mot (ou la fin, s'il n'y a pas eu de mot).
+    /// Secondes avant le premier mot (ou la fin, s'il n'y a pas eu de mot), sans les pauses.
     attente: f64,
-    /// Secondes jusqu'à la fin.
+    /// Secondes jusqu'à la fin, sans les pauses.
     duree: f64,
-    /// Mots par seconde du modèle (jetons).
-    vitesse: f64,
+    /// Secondes où la carte était en pause pour refroidir.
+    pause: f64,
     interrompue: bool,
     echec: Option<String>,
+}
+
+impl Tour {
+    /// Caractères écrits par seconde, une fois la réponse commencée.
+    fn debit(&self) -> f64 {
+        self.texte.chars().count() as f64 / (self.duree - self.attente).max(0.01)
+    }
 }
 
 struct Discussion {
@@ -375,11 +384,17 @@ impl Discussion {
         arret: Option<usize>,
     ) -> Result<(Tour, Option<f64>)> {
         let mut t = Tour::default();
+        let avant = crate::pauses::total();
+        // Secondes depuis l'envoi, sans les pauses.
+        let ecoule = || {
+            let brut = debut.elapsed().as_secs_f64();
+            (brut - (crate::pauses::total() - avant)).max(0.0)
+        };
         let (mut premier, mut morceaux, mut stop) = (None, 0, None::<Instant>);
         let agent = self.agent.clone();
         self.attendre(|e| match e {
             Event::Token { text } if !text.is_empty() => {
-                premier.get_or_insert_with(|| debut.elapsed().as_secs_f64());
+                premier.get_or_insert_with(ecoule);
                 morceaux += 1;
                 if stop.is_none() && arret.is_some_and(|n| morceaux >= n) {
                     agent.send(Request::Stop);
@@ -389,13 +404,11 @@ impl Discussion {
             }
             Event::Answer {
                 text,
-                gen_tps,
                 id,
                 interrompue,
                 ..
             } if *id == voulu => {
                 t.texte = text.clone();
-                t.vitesse = *gen_tps;
                 t.interrompue = *interrompue;
                 Some(())
             }
@@ -405,7 +418,8 @@ impl Discussion {
             }
             _ => None,
         })?;
-        t.duree = debut.elapsed().as_secs_f64();
+        t.duree = ecoule();
+        t.pause = crate::pauses::total() - avant;
         t.attente = premier.unwrap_or(t.duree);
         Ok((t, stop.map(|s| s.elapsed().as_secs_f64())))
     }
@@ -415,7 +429,10 @@ impl Discussion {
         self.verifier_ram()?;
         let debut = Instant::now();
         let id = self.envoyer(texte, image);
-        let (t, _) = self.reponse(id, debut, None)?;
+        let (mut t, _) = self.reponse(id, debut, None)?;
+        // Fin du message : la question vient après les longs documents.
+        let n = texte.chars().count();
+        t.question = texte.chars().skip(n.saturating_sub(70)).collect();
         let court: String = t.texte.chars().take(110).collect();
         eprintln!(
             "  [{:>5.1} s] {} → {}",
@@ -541,6 +558,21 @@ impl Bilan {
                 q(|t| t.duree, 0.9),
                 q(|t| t.duree, 1.0),
             ));
+            let pause: f64 = self.tours.iter().map(|t| t.pause).sum();
+            s.push_str(&format!(
+                "\nPauses de refroidissement retirées : {pause:.0} s.\n\nRéponses les plus longues :\n\n"
+            ));
+            let mut lentes: Vec<&Tour> = self.tours.iter().collect();
+            lentes.sort_by(|a, b| b.duree.total_cmp(&a.duree));
+            for t in lentes.iter().take(3) {
+                s.push_str(&format!(
+                    "- {:.0} s, dont {:.0} s avant le premier mot, {} caractères : « …{} »\n",
+                    t.duree,
+                    t.attente,
+                    t.texte.chars().count(),
+                    t.question.replace('\n', " ").trim()
+                ));
+            }
         }
         s
     }
@@ -1151,6 +1183,7 @@ struct Sonde {
     /// Heures depuis le début.
     heure: f64,
     attente: f64,
+    /// Caractères par seconde d'une longue réponse du même cycle (0 : pas encore posée).
     vitesse: f64,
     /// Mémoire vive du programme (Mo).
     ram: f64,
@@ -1172,7 +1205,14 @@ pub fn endurance(cfg: &Config, a: ArgsEndurance) -> Result<()> {
     let mut b = Bilan::default();
     let mut sondes = Vec::new();
     let mut compte = Compte::default();
+    let relances = crate::relances::vides();
     let r = tourner(&c, reflex, debut, duree, &mut b, &mut sondes, &mut compte);
+    let relances = crate::relances::vides() - relances;
+    b.noter(
+        "Aucune relance après une réponse vide",
+        relances == 0,
+        format!("{relances} réponses vides avant relance"),
+    );
     b.noter(
         "Tourner jusqu'au bout sans plantage",
         r.is_ok(),
@@ -1184,7 +1224,7 @@ pub fn endurance(cfg: &Config, a: ArgsEndurance) -> Result<()> {
     juger_endurance(&mut b, &sondes, &compte);
     let mut t = b.rediger("Endurance", debut.elapsed());
     t.push_str(
-        "\n## Au fil du temps\n\n| Heure | Premier mot | Jetons par seconde | Mémoire vive |\n\
+        "\n## Au fil du temps\n\n| Heure | Premier mot | Caractères par seconde | Mémoire vive |\n\
          |---|---|---|---|\n",
     );
     // Une vingtaine de lignes suffisent à voir une dérive.
@@ -1244,7 +1284,7 @@ fn tourner(
                 sondes.push(Sonde {
                     heure: heures(debut),
                     attente: t.attente,
-                    vitesse: t.vitesse,
+                    vitesse: 0.0,
                     ram: ram_mo(&mut systeme),
                 });
                 let j = contient(&t.texte, "42");
@@ -1274,13 +1314,17 @@ fn tourner(
                 let id = d.envoyer("Raconte une histoire de 1500 mots sur un phare.", None);
                 (d.reponse(id, t0, Some(20))?.0, None)
             }
-            10 => (
-                d.demander(
+            10 => {
+                // Assez long pour mesurer une vitesse, ce que « 42 » ne permet pas.
+                let t = d.demander(
                     "Écris une fonction Python qui fusionne deux listes triées, avec un exemple.",
                     None,
-                )?,
-                None,
-            ),
+                )?;
+                if let Some(s) = sondes.last_mut() {
+                    s.vitesse = t.debit();
+                }
+                (t, None)
+            }
             _ => {
                 let t = d.demander(&calcul, None)?;
                 let j = contient(&t.texte, &attendu);
@@ -1339,11 +1383,15 @@ fn juger_endurance(b: &mut Bilan, sondes: &[Sonde], n: &Compte) {
     }
     let mediane = |v: &[Sonde], f: fn(&Sonde) -> f64| quantile(v.iter().map(f).collect(), 0.5);
     let (tot, tard) = (&sondes[q..2 * q], &sondes[sondes.len() - q..]);
-    let (v1, v2) = (mediane(tot, |s| s.vitesse), mediane(tard, |s| s.vitesse));
+    let vitesse = |v: &[Sonde]| {
+        let v = v.iter().map(|s| s.vitesse).filter(|v| *v > 0.0);
+        quantile(v.collect(), 0.5)
+    };
+    let (v1, v2) = (vitesse(tot), vitesse(tard));
     b.noter(
         "Vitesse d'écriture stable",
         v2 >= v1 * 0.9,
-        format!("{v1:.1} puis {v2:.1} jetons par seconde"),
+        format!("{v1:.1} puis {v2:.1} caractères par seconde"),
     );
     let (a1, a2) = (mediane(tot, |s| s.attente), mediane(tard, |s| s.attente));
     b.noter(

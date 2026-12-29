@@ -25,6 +25,7 @@ mod journee;
 mod langage;
 mod lora_test;
 mod memoire;
+mod pauses;
 mod relances;
 
 use std::path::PathBuf;
