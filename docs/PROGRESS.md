@@ -2,21 +2,19 @@
 
 Où en est le projet et quoi faire ensuite. À tenir **court** : ce qui est fini part dans
 [HISTORIQUE.md](HISTORIQUE.md), les chiffres de la carte dans [MESURES.md](MESURES.md), les pièges dans
-[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 26/12/2026.
+[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 29/12/2026.
 
 ## Dans `main`
 
 Phases 1 à 6 : discussion, mémoire chiffrée, voix, perception, navigateur intégré, bac à sable, images et vidéos,
 apprentissage de nuit, avatar. S'y ajoutent les corrections de l'audit du 25/12 (PR 7 et 12), l'apprentissage
-renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`). Presque tout reste **à essayer sur le PC** avec le vrai modèle.
+renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`), l'état d'esprit et le cœur au choix (PR 15). Presque tout reste **à essayer sur le PC** avec le vrai modèle.
 
 ## En cours
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` (PR 15) | version réunie : état d'esprit, cœur au choix, avatar, plusieurs écrans | acceptée, fusionnée dès que ses contrôles sont verts |
-| `lytwp4`, ensuite | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet (PR 16) | essayé sur de petits modèles ; rien d'essayé sur la carte |
-| `vbtash` | épreuves sur photos, documents et vidéos | prêtes, PR à ouvrir |
+| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet (PR 16) | essayé sur de petits modèles ; rien d'essayé sur la carte |
 | `t7z5f8` (PR 10) | naissance | vient après, par-dessus |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)

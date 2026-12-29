@@ -560,9 +560,34 @@ un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon
   outils de fichiers n'acceptent que des chemins relatifs dans ses projets ; elle ne pose aucune variable
   d'environnement de l'application (`EMBRYON_CONFIG`, `EMBRYON_HOME`) ; ses clics passent par le port de
   débogage de l'onglet du navigateur, dont le profil WebView2 est séparé de la fenêtre principale (sans
-  port) ; aucun outil ne simule clavier ou souris. Trou fermé : un compilateur appris tourne sur le PC, donc
+  port) ; la main dans Windows (`embryon-bureau`) refuse ses propres fenêtres, ses dossiers, les terminaux et
+  les outils d'administration (`garde.rs`). Trou fermé : un compilateur appris tourne sur le PC, donc
   il n'est accepté que pour un langage dont on sait que la compilation n'exécute pas de code (C, C++, Go,
   Zig, Odin, Swift, Kotlin, MoonBit, Grain : `langages::COMPILATION_SANS_EXECUTION`) ; tous les autres,
   inconnus compris, s'apprennent en interprète WebAssembly.
-- Reste à brancher dans la conversation (fil de l'audit) : outil « apprendre » (`objectifs::proposer`),
-  écrire une recette (`enregistrer_recette`), carte d'accord (`cartes_a_montrer`, `carte`, `repondre`).
+- Dans la conversation : outil « apprendre » (`objectifs::outil`). Noter un sujet ne demande rien ; une recette
+  montre la carte d'accord. Une demande née la nuit est annoncée une fois (`objectifs::note_a_dire`).
+
+## Tâches plus rapides et réponse vide (26/12, après l'essai au casque)
+
+Jérémie : « il me paraît très long sur certaines tâches ». Trois causes dans le code, sans mesure sur sa carte :
+
+- **Réflexion** : jusqu'à 2 048 tokens, soit 25 s de silence. Elle dépend maintenant du message
+  (`contexte::reflexion_pour`), vaut 0 à l'oral sauf sujet ardu, 256 après un outil, et s'arrête si elle tourne
+  en rond.
+- **Outils** : chaque groupe ajouté faisait relire toute la conversation. Il est annoncé avec le message suivant
+  (`ajouter_groupe`).
+- **Essais ratés** : un appel déjà raté est refusé, et trois échecs arrêtent la recherche.
+
+À l'oral, elle dit tout de suite ce qu'elle fait (`voix.rs`, `annonce_orale`). Le journal note par étape les
+tokens lus, réfléchis et écrits, et les durées, sans aucun texte.
+
+- **Réponse vide après « Regarde mon écran »** : Gemma rendait `<eos>` comme seul token (2 passages sur 4 sur le
+  PC). L'image était dans le tour du modèle, alors que son gabarit ne la prévoit que dans un tour de
+  l'utilisateur : elle y est maintenant. Cause probable, à confirmer sur la carte. Une réponse vide est de toute
+  façon relancée une fois, puis dite.
+- **Petit modèle d'écriture** (`embryon-llm/src/predire.rs`, `mtp-gemma-4-26B-A4B-it.gguf`) : il devine un token,
+  le cœur le vérifie. Branché s'il reste 900 Mo sur la carte, débranché sous 400 Mo, avant de raccourcir le
+  contexte.
+- **Écran en direct** : la note part avec chaque message, l'image seulement s'il parle de ce qui est à l'écran.
+  Carte pleine, le lecteur d'images est sur le processeur : une image par message ferait attendre à chaque réponse.

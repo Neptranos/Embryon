@@ -138,3 +138,18 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 - Cœur 26B après correctif : pertes finies (5,71, 4,84, 4,49, 4,05, 4,39), environ 2 min par pas, soit plus d'une
   heure par passe de 47 exemples (contexte 256, rang 8). `lora-test` complet non lancé sur le cœur : s'il réussit,
   il crée `coeur-entrainable.txt` et fait du cœur la base des experts, ce qui serait trop lent.
+
+## Essai au casque et place sur la carte (26/12)
+
+- Fenêtre ouverte : 15 602 Mo en moyenne, pointe à 15 997 Mo ; RAM libre 4,1 Go au plus bas ; point chaud 98 °C.
+- Contexte choisi seul : 32 768 tokens avec 2 015 Mo libres, 16 384 avec 1 722 Mo.
+- Petit modèle, contexte 16K, cache q8_0, sans la fenêtre (tokens/s) :
+
+| Tokens devinés | Conversation | Code | Liste | Carte |
+|---|---|---|---|---|
+| sans | 90 | 90 | 90 | 14 882 Mo |
+| 1 | 104 | 120 | 101 | 15 088 Mo |
+| 2 | 93 | 120 | arrêté, carte pleine | 15 767 Mo |
+| 3 | 89 | 128 | 82 | 15 569 Mo |
+
+- Fenêtre affichée en 0,5 à 1,1 s, cœur chargé 11 à 12 s après le mot de passe, fermeture en 2,0 et 6,5 s.

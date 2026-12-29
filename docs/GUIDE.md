@@ -29,6 +29,9 @@ Pour changer de cœur : `coeur = "qwen4"` ou `coeur = "gemma4"` (par défaut) da
 
 ## Ce qu'elle fait seule, ce qu'elle te demande
 
+Tu peux lui dire « apprends la mycologie », ou n'importe quel sujet : elle le note et y travaille quand tu ne lui
+parles pas. S'il lui faut des exercices à télécharger, une carte te dit lesquels, d'où, et attend ton accord.
+
 Seule : chercher et lire sur le web, poser un élément dans la discussion, ranger ses souvenirs, apprendre la nuit.
 
 Avec ton accord, sur une carte : envoyer un formulaire, se connecter, acheter, remplir un numéro de carte,
@@ -49,7 +52,7 @@ d'aller quelque part, de se cacher ou de revenir. Elle règle elle-même son app
 
 **Écran en direct.** Allume le voyant 🖥 (ou le réglage « Voir mon écran en direct ») : ton accord est gardé, même
 après un redémarrage, jusqu'à ce que tu le coupes d'un clic. Elle suit alors ton écran en continu, sans te redemander :
-chaque message emporte la dernière image et les fenêtres passées devant depuis. Si sa propre fenêtre est devant, elle
+elle sait quelles fenêtres sont passées devant, et regarde l'image dès que tu parles de ce qui est à l'écran. Si sa propre fenêtre est devant, elle
 regarde celle qui est juste dessous. Elle ne peut jamais allumer ce voyant elle-même.
 
 Quand elle regarde ton écran, les fenêtres privées sont noircies avant même qu'elle voie l'image : gestionnaires de
