@@ -531,3 +531,15 @@ un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon
   inconnus compris, s'apprennent en interprète WebAssembly.
 - Reste à brancher dans la conversation (fil de l'audit) : outil « apprendre » (`objectifs::proposer`),
   écrire une recette (`enregistrer_recette`), carte d'accord (`cartes_a_montrer`, `carte`, `repondre`).
+
+## Conscience de son monde, habitudes (26/12)
+
+Après son premier essai, Jérémie : « il manque de conscience de son environnement… le monde informatique
+dans lequel il vit » et « l'avatar, c'est son corps ». `embryon-esprit/src/conscience.rs` sépare « moi »
+(corps de lumière, voix, oreilles, yeux, regard, mémoire, cerveau, à la première personne, description du
+corps commune avec l'avatar) de « autour de moi » (machine, outils, fenêtres non privées, projets, limites,
+droits). Une panne se remarque seule (délai dépassé ou deux échecs) ; elle prévient dès 5 s d'attente.
+L'invite ne reçoit qu'une ligne, et seulement quand quelque chose change ; le reste se lit à la demande.
+`habitudes.rs` : ses habitudes à lui par simples comptes, sans le modèle (démarrage, action d'avant,
+tranche de deux heures) ; établie à 70 % sur 3 jours ; proposée d'abord, faite seule après son oui, tue
+après un non, oubliée sous 40 %. Coffre, clé `habitudes_routines`, visible et effaçable.
