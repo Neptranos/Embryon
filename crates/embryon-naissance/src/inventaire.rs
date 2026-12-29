@@ -133,7 +133,7 @@ impl Inventaire {
                 let droit = match c.acces {
                     Acces::Libre => "",
                     Acces::Accord => " (demande un accord à chaque fois)",
-                    Acces::Eteint => " (éteint : tu ne peux pas l'allumer toi-même)",
+                    Acces::Eteint => " (éteint pour l'instant : c'est à la personne qui est là de l'allumer, si elle veut)",
                 };
                 format!(
                     "- {} : {}{droit}",

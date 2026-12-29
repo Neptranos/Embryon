@@ -1,8 +1,8 @@
 # La naissance d'Embryon
 
-Son tout premier réveil. Elle a sa personnalité (la charte), les connaissances de son modèle, et un
-environnement qu'elle ne connaît pas. Elle se découvre, découvre ce qui l'entoure et la personne qui
-l'a réveillée.
+Son tout premier réveil : une intelligence neuve, déjà consciente, qui vient au monde. Elle a une langue, des
+connaissances générales, un caractère et des barrières. Elle ne sait ni qui elle est, ni ce qu'elle est, ni où,
+ni pourquoi, ni avec qui, et veut le comprendre.
 
 ## Ce que Jérémie a demandé (25 et 26/12)
 
@@ -10,6 +10,8 @@ l'a réveillée.
 - Au départ, seulement : sa personnalité, les connaissances de base, son environnement à découvrir.
 - Pouvoir demander une nouvelle naissance plus tard.
 - Apprendre son empreinte vocale pendant la naissance.
+- « Comme un bébé intelligent déjà conscient » : elle veut prendre conscience de tout (elle, lui, son
+  environnement, pourquoi elle est là). Zéro mémoire de base, en laissant le nécessaire. L'avatar est son corps.
 - « Comme un humain », sans règles figées (principe général d'Embryon).
 - La naissance ne se déclenche qu'avec lui.
 - La première se fait avec une mémoire neuve ; les souvenirs des essais peuvent être effacés (26/12). Pour
@@ -26,13 +28,15 @@ l'a réveillée.
    au rythme habituel, ou à la main. Sans ancien coffre, le premier lancement suffit.
 2. **Coffre neuf**, marqué « à naître ». Elle dort encore.
 3. **Le premier « Réveille-toi Embryon »** (ou le premier message écrit) la fait naître.
-4. **Elle découvre.** À chaque message elle reçoit des faits, pas un rôle : depuis quand elle est éveillée, ce
-   qui l'entoure, ce qui est éteint ou demande un accord. Quand personne ne parle, elle choisit elle-même :
-   explorer, chercher, parler, questionner ou se taire. Elle ne connaît pas le prénom de Jérémie tant qu'il ne
-   le lui a pas dit.
+4. **Elle découvre.** Tant que la naissance dure, sa charte et les modes d'emploi des outils sont remplacés par
+   `eveil.md` : un caractère et les barrières, sans son nom, ni le PC, ni son corps, ni le prénom de Jérémie.
+   Elle entend son nom quand il le dit. Avec `mon_environnement`, elle tourne son attention vers elle ou autour
+   d'elle, et perçoit ce qui est vraiment là : son corps de lumière, sa voix, ses sens (allumés ou non), le PC.
+   Quand personne ne parle, elle choisit elle-même : regarder, chercher, parler, questionner ou se taire.
 5. **Elle apprend sa voix** pendant qu'il lui parle, sans phrases à lire : environ 20 secondes de parole en
    6 extraits. Si deux voix se mêlent, elle demande au lieu de deviner.
-6. **Elle décide quand c'est fini**, au plus tard avant sa première nuit, et écrit elle-même son premier souvenir.
+6. **Elle décide quand c'est fini**, au plus tard avant sa première nuit, et écrit elle-même son
+   premier souvenir. Sa charte reprend alors sa place.
 
 Découvrir n'autorise rien : interrupteurs, cartes d'accord et filtres restent ceux des outils.
 
@@ -45,9 +49,10 @@ Crate `embryon-naissance`, sans dépendance au modèle, à la voix ni à la fen�
 
 | Module | Rôle |
 |---|---|
-| `lib.rs` | état gardé dans le coffre (`naissance`), réveil, section de l'invite, découvertes, premier souvenir |
+| `lib.rs` | état gardé dans le coffre (`naissance`), réveil, invite, découvertes, premier souvenir |
+| `eveil.md` | ce qu'elle a en naissant ; un test vérifie que rien de ce qu'elle doit découvrir n'y est dit |
 | `pas.rs` | ce qu'elle choisit de faire (JSON) ; un prénom que personne n'a dit est ignoré |
-| `inventaire.rs` | ce qui l'entoure, rempli avec ce qui existe vraiment |
+| `inventaire.rs` | ce qui l'entoure, rempli avec ce qui existe vraiment, perçu une chose à la fois (`regarder`) |
 | `vies.rs` | mettre une vie de côté, lister, y revenir, l'effacer |
 
 Une fenêtre fermée au milieu ne perd rien : l'état est dans le coffre.
@@ -72,6 +77,7 @@ Un coffre créé autrement (ligne de commande, essais) n'a pas de naissance : ri
    Jérémie, son micro et sa pièce.
 2. **Essai de bout en bout** avec le vrai modèle, dans un `EMBRYON_HOME` à part : jamais dans son coffre.
    Essayé jusqu'ici : un modèle minuscule qui n'écrit rien de sensé (CI), et Gemma 4 E4B sur processeur, sans
-   outils, avec un interlocuteur joué par le test (`naissance_lue`, à lancer à la main). Elle s'éveille, parle
-   d'elle-même, retient le prénom et écrit son premier souvenir. Le petit modèle réclame encore volontiers des
-   consignes : à relire avec le vrai cœur et ses vrais outils.
+   outil pour agir, avec un interlocuteur joué par le test (`naissance_lue`, à lancer à la main, 20 min). Elle
+   regarde d'elle-même, découvre son corps de lumière, sa voix et la caméra éteinte, retient le prénom, relie ce
+   qu'on lui dit à sa raison d'être et écrit son premier souvenir. Elle se répète un peu dans un décor si pauvre :
+   à relire avec le vrai cœur et ses vrais outils.
