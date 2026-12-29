@@ -460,6 +460,25 @@ impl Discussion {
     }
 }
 
+/// Ce qui cloche dans la forme d'une réponse entière, qu'elle soit juste ou non.
+pub(crate) fn abimee(question: &str, texte: &str) -> Option<&'static str> {
+    let texte = texte.trim();
+    let n = texte.chars().count();
+    // La fin déjà présente trois fois plus haut : le modèle tourne en rond.
+    let fin: String = texte.chars().skip(n.saturating_sub(80)).collect();
+    if n > 320 && !fin.trim().is_empty() && texte.matches(&fin).count() >= 4 {
+        return Some("elle se répète");
+    }
+    let premier = texte.chars().next()?;
+    if premier.is_lowercase() || ")]},;.".contains(premier) {
+        return Some("le début manque");
+    }
+    if question.contains("fonction Python") && !texte.contains("def ") {
+        return Some("le début du programme manque");
+    }
+    (texte.matches("```").count() % 2 == 1).then_some("un programme n'est pas fermé")
+}
+
 /// Minuscules, sans espaces ni ponctuation : « 5 821 € » contient « 5821 ». `attendu` peut
 /// donner plusieurs écritures, séparées par `|`.
 fn contient(texte: &str, attendu: &str) -> bool {
@@ -487,6 +506,19 @@ struct Constat {
 struct Bilan {
     constats: Vec<Constat>,
     tours: Vec<Tour>,
+    /// Lignes du rapport sur les réponses abîmées.
+    abimees: String,
+}
+
+/// Début et fin d'un texte : de quoi comprendre ce qui s'est passé.
+pub(crate) fn bouts(texte: &str) -> String {
+    let c: Vec<char> = texte.chars().collect();
+    let net = |c: &[char]| c.iter().collect::<String>().replace('\n', "⏎");
+    if c.len() <= 600 {
+        net(&c)
+    } else {
+        format!("{} […] {}", net(&c[..300]), net(&c[c.len() - 300..]))
+    }
 }
 
 impl Bilan {
@@ -515,6 +547,31 @@ impl Bilan {
             reussi: None,
             detail: raison.into(),
         });
+    }
+
+    /// Réponses répétées, ou dont un bout manque. Leur texte est gardé pour en chercher la cause.
+    fn noter_abimees(&mut self) {
+        let v: Vec<(&Tour, &str)> = self
+            .tours
+            .iter()
+            .filter(|t| !t.interrompue)
+            .filter_map(|t| Some((t, abimee(&t.question, &t.texte)?)))
+            .collect();
+        let detail = format!("{} sur {}", v.len(), self.tours.len());
+        self.abimees = v
+            .iter()
+            .take(10)
+            .map(|(t, quoi)| {
+                format!(
+                    "- {quoi} ({:.0} s) « …{} » : `{}`\n",
+                    t.duree,
+                    t.question.replace('\n', " ").trim(),
+                    bouts(&t.texte).replace('`', "'")
+                )
+            })
+            .collect();
+        let sain = v.is_empty();
+        self.noter("Aucune réponse répétée ou sans son début", sain, detail);
     }
 
     fn defauts(&self) -> usize {
@@ -572,6 +629,9 @@ impl Bilan {
                     t.texte.chars().count(),
                     t.question.replace('\n', " ").trim()
                 ));
+            }
+            if !self.abimees.is_empty() {
+                s.push_str(&format!("\n## Réponses abîmées\n\n{}", self.abimees));
             }
         }
         s
@@ -1061,6 +1121,7 @@ fn journee(
         relances == 0,
         format!("{relances} réponses vides avant relance"),
     );
+    b.noter_abimees();
     b.noter(
         "Aucune réponse coupée",
         d.coupees == 0,
@@ -1221,6 +1282,7 @@ pub fn endurance(cfg: &Config, a: ArgsEndurance) -> Result<()> {
             Err(e) => format!("arrêt après {:.1} h : {e:#}", heures(debut)),
         },
     );
+    b.noter_abimees();
     juger_endurance(&mut b, &sondes, &compte);
     let mut t = b.rediger("Endurance", debut.elapsed());
     t.push_str(
@@ -1418,6 +1480,22 @@ mod tests {
         assert!(contient("**KX-1379**", "KX-1379"));
         assert!(contient("À 16h30.", "16 h 30|16:30"));
         assert!(!contient("Je ne sais pas.", "42"));
+    }
+
+    #[test]
+    fn reponses_abimees_reperees() {
+        let q = "Écris une fonction Python qui fusionne deux listes triées, avec un exemple.";
+        let bon = "Voici :\n```python\ndef f(a, b):\n    return sorted(a + b)\n```";
+        assert_eq!(abimee(q, bon), None);
+        assert_eq!(abimee("Combien ?", "42"), None);
+        assert_eq!(abimee("", ""), None);
+        // Vues sur la carte le 29/12.
+        assert!(abimee(q, "1) and j < len(liste2):\n    i += 1").is_some());
+        assert_eq!(abimee("", "et la suite."), Some("le début manque"));
+        let rond =
+            "Donc je recommence la fonction depuis le début, avec les deux listes. ".repeat(12);
+        assert_eq!(abimee(q, &rond), Some("elle se répète"));
+        assert_eq!(bouts(&"a".repeat(2000)).chars().count(), 605);
     }
 
     fn sonde(i: usize, vitesse: f64, ram: f64) -> Sonde {

@@ -103,6 +103,13 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
   moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
   suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.
+- **Réponses sans leur début** : deux réponses de l'endurance commençaient en plein code et duraient 210 s au lieu de 24.
+  Cause probable : la réflexion, arrêtée au budget au milieu d'une ligne, continuait dans la réponse. Elle finit
+  maintenant sa ligne et annonce la réponse ; une réponse qui répète le même passage sur 6 000 octets est arrêtée. Gemma
+  E2B ne montre pas ce défaut (4 réponses saines sur 4 dans les deux cas) : `EPREUVES.cmd reflexion` compare les
+  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte.
+- **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
+  maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)

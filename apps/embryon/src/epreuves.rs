@@ -63,6 +63,8 @@ enum Action {
     Journee(journee::Args),
     /// Fait tourner Embryon des heures et cherche ralentissements, fuites et plantages.
     Endurance(journee::ArgsEndurance),
+    /// Compare des façons de fermer une réflexion trop longue.
+    Reflexion(crate::reflexion::Args),
     /// Processus sacrifié par les pièges.
     #[command(hide = true)]
     EnfantCoffre { dossier: PathBuf },
@@ -206,6 +208,7 @@ pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) 
         Action::Journee(a) => journee::run(cfg, config_path, a),
         Action::Endurance(a) => journee::endurance(cfg, a),
         Action::EnfantCoffre { dossier } => pieges::enfant_coffre(&dossier),
+        Action::Reflexion(a) => crate::reflexion::run(cfg, &a, verbose),
         Action::EnfantAgent { dossier } => journee::enfant(&dossier),
     }
 }

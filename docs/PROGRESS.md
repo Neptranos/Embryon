@@ -16,7 +16,7 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | suite du tour du produit et défauts vus sur le PC le 29/12 : voix réglable, histoire en entier, matériel connu, réponse vide, attente annoncée, Tidal lancé une seule fois | essayé sur de petits modèles ; à revoir sur le PC |
+| `vbtash` | défauts trouvés par les tests longs : faits corrigés, jours de la semaine, réflexion coupée en plein mot, réponses qui tournent en rond | faits corrigés justes sur le PC le 29/12 ; `EPREUVES.cmd reflexion` à lancer ; à accepter par Jérémie |
 | `t7z5f8` (PR 10) | naissance | à ramener sur `main` ; à accepter par Jérémie |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)

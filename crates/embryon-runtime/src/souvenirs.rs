@@ -135,8 +135,9 @@ pub fn extract(
         .messages(conversation)?
         .last()
         .and_then(|m| chrono::DateTime::parse_from_rfc3339(&m.created_at).ok())
-        .unwrap_or_else(|| chrono::Local::now().fixed_offset())
-        .format("%d/%m/%Y");
+        .unwrap_or_else(|| chrono::Local::now().fixed_offset());
+    // Avec la date seule, « jeudi » est devenu « jeudi 1er janvier 2027 », un vendredi.
+    let jour = crate::contexte::semaine(jour.date_naive());
     session.a_part(EXTRACTION_PROMPT, &[], 0.0, stop, |s| {
         let max = (s.n_ctx() * 2 / 3).max(256);
         let mut added = Vec::new();
