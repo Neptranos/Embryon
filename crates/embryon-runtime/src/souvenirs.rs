@@ -245,8 +245,7 @@ fn memes_mots(a: &str, b: &str) -> bool {
 const CONSOLIDATION_PROMPT: &str = "Tu ranges ta mémoire sur l'utilisateur. On te donne un souvenir \
 récent et d'anciens souvenirs qui parlent peut-être de la même chose, avec leur date. Décide :
 - le récent rend un ancien faux ou dépassé (déménagement, changement d'avis, projet terminé) : \
-{\"action\": \"remplacer\", \"ids\": [anciens dépassés], \"contenu\": \"le souvenir récent, puis l'ancienne \
-valeur entre parenthèses : … (avant : …)\"}
+{\"action\": \"remplacer\", \"ids\": [anciens dépassés]}
 - ils disent la même chose ou se complètent sur le même sujet précis : {\"action\": \"fusionner\", \
 \"ids\": [anciens à fondre], \"contenu\": \"une phrase qui garde TOUTES les informations, sans rien inventer\"}
 - ils sont différents, ou tu hésites : {\"action\": \"garder\"}
@@ -260,8 +259,7 @@ const DISTANCE_PROCHE: f64 = 0.35;
 #[derive(Debug, PartialEq)]
 enum Rangement {
     Garder,
-    /// Anciens dépassés, et le récent réécrit avec ce qu'il remplace.
-    Remplacer(Vec<i64>, Option<String>),
+    Remplacer(Vec<i64>),
     Fusionner(Vec<i64>, String),
 }
 
@@ -274,7 +272,8 @@ fn lire_rangement(reponse: &str, permis: &[i64]) -> Rangement {
             .get("ids")?
             .as_array()?
             .iter()
-            .filter_map(|i| i.as_i64())
+            // Les petits modèles écrivent parfois "10" au lieu de 10.
+            .filter_map(|i| i.as_i64().or_else(|| i.as_str()?.trim().parse().ok()))
             .filter(|i| permis.contains(i))
             .collect();
         ids.sort_unstable();
@@ -288,7 +287,7 @@ fn lire_rangement(reponse: &str, permis: &[i64]) -> Rangement {
             .map(|c| c.trim().to_owned())
             .filter(|c| (8..=600).contains(&c.chars().count()));
         match v.get("action")?.as_str()? {
-            "remplacer" => Some(Rangement::Remplacer(ids, contenu)),
+            "remplacer" => Some(Rangement::Remplacer(ids)),
             "fusionner" => Some(Rangement::Fusionner(ids, contenu?)),
             _ => None,
         }
@@ -360,13 +359,18 @@ pub fn consolider(
             }
             let (ids, raison) = match lire_rangement(&r, &permis) {
                 Rangement::Garder => (Vec::new(), ""),
-                Rangement::Remplacer(ids, contenu) => {
-                    // Réécrit seulement s'il garde tout ce que disait le récent.
-                    if let Some(c) = contenu.filter(|c| garde_tout(&m.content, c)) {
-                        let v = embedder.embed(&c)?;
-                        memory.reecrire(m.id, &c, Some(&v))?;
-                    }
+                Rangement::Remplacer(ids) => {
+                    let anciens = lire_tous(memory, &ids)?;
+                    let c = avec_avant(&m.content, &anciens);
+                    let v = embedder.embed(&c)?;
+                    memory.reecrire(m.id, &c, Some(&v))?;
                     (ids, "remplacé par un souvenir plus récent")
+                }
+                Rangement::Fusionner(ids, contenu)
+                    if !garde_tout(&m.content, &lire_tous(memory, &ids)?, &contenu) =>
+                {
+                    tracing::info!("regroupement écarté : il perdait une information");
+                    (Vec::new(), "")
                 }
                 Rangement::Fusionner(ids, contenu) => {
                     let v = embedder.embed(&contenu)?;
@@ -384,16 +388,62 @@ pub fn consolider(
     })
 }
 
-/// Les nombres du souvenir récent sont tous dans sa réécriture, avant l'ancienne valeur.
-fn garde_tout(recent: &str, reecrit: &str) -> bool {
-    let actuel = reecrit.split("(avant").next().unwrap_or(reecrit);
-    recent
-        .split("(avant")
-        .next()
-        .unwrap_or(recent)
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|n| !n.is_empty())
-        .all(|n| actuel.split(|c: char| !c.is_ascii_digit()).any(|x| x == n))
+fn lire_tous(memory: &Memory, ids: &[i64]) -> Result<Vec<MemoryItem>> {
+    let mut v = Vec::new();
+    for id in ids {
+        v.extend(memory.souvenir(*id)?);
+    }
+    Ok(v)
+}
+
+/// Le souvenir à jour, puis ce qu'il remplace et depuis quand. Écrit sans le modèle, qui
+/// pourrait se tromper de valeur.
+fn avec_avant(recent: &str, anciens: &[MemoryItem]) -> String {
+    let ecrire = |court: bool| {
+        let v: Vec<String> = anciens
+            .iter()
+            .map(|a| {
+                let t = match a.content.split_once(" (avant, ") {
+                    Some((debut, _)) if court => debut,
+                    _ => &a.content,
+                };
+                format!("noté le {} : {t}", jour(a))
+            })
+            .collect();
+        format!("{} (avant, {})", recent.trim(), v.join(" ; "))
+    };
+    let tout = ecrire(false);
+    // Après plusieurs changements, seul le dernier reste ici ; les autres sont aux archives.
+    if tout.chars().count() <= 400 {
+        tout
+    } else {
+        ecrire(true)
+    }
+}
+
+/// Un regroupement garde-t-il chaque nombre et chaque mot qui compte ? Un petit modèle a déjà
+/// réduit « noix de cajou et arachides » à « noix de cajou ».
+fn garde_tout(recent: &str, anciens: &[MemoryItem], groupe: &str) -> bool {
+    let mots = |t: &str| -> Vec<String> {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|m| m.chars().count() >= 4 || m.chars().any(|c| c.is_ascii_digit()))
+            .map(|m| {
+                // « allergie » et « allergique » se valent ; deux nombres, jamais.
+                let n = if m.chars().any(|c| c.is_ascii_digit()) {
+                    usize::MAX
+                } else {
+                    4
+                };
+                m.chars().take(n).collect()
+            })
+            .collect()
+    };
+    let gardes = mots(groupe);
+    std::iter::once(recent)
+        .chain(anciens.iter().map(|a| a.content.as_str()))
+        .flat_map(mots)
+        .all(|m| gardes.contains(&m))
 }
 
 fn jour(m: &MemoryItem) -> &str {
@@ -490,13 +540,12 @@ mod tests {
         let l = |r: &str| lire_rangement(r, &[3, 7]);
         assert_eq!(
             l(r#"```{"action": "remplacer", "ids": [3, 99, 3]}```"#),
-            Rangement::Remplacer(vec![3], None)
+            Rangement::Remplacer(vec![3])
         );
+        // Réponse réelle de Gemma 4 E2B : l'identifiant entre guillemets.
         assert_eq!(
-            l(
-                r#"{"action":"remplacer","ids":[7],"contenu":"Réunion le 27 mars (avant : le 14)."}"#
-            ),
-            Rangement::Remplacer(vec![7], Some("Réunion le 27 mars (avant : le 14).".into()))
+            l(r#"{"action": "remplacer", "ids": ["7"]}"#),
+            Rangement::Remplacer(vec![7])
         );
         assert_eq!(
             l(r#"{"action":"fusionner","ids":[7],"contenu":"Il habite à Nantes."}"#),
@@ -527,29 +576,53 @@ mod tests {
             assert!(!memes_mots(a, b), "{a} / {b}");
         }
         assert!(memes_mots("Il aime le café.", "il aime le café"));
-        // La réécriture ne doit pas remettre l'ancienne valeur à la place de la nouvelle.
-        let recent = "La réunion est le 27 mars.";
-        assert!(garde_tout(
-            recent,
-            "La réunion est le 27 mars (avant : le 14 mars)."
-        ));
-        assert!(!garde_tout(
-            recent,
-            "La réunion est le 14 mars (avant : le 27 mars)."
-        ));
     }
 
-    #[test]
-    fn le_plus_recent_vient_en_dernier() {
-        let m = |id, content: &str| MemoryItem {
+    fn souvenir(id: i64, content: &str) -> MemoryItem {
+        MemoryItem {
             id,
             kind: MemoryKind::Fait,
             content: content.into(),
             importance: 3,
-            created_at: "2026-12-29T21:14:00+01:00".into(),
-        };
+            created_at: "2026-12-20T21:14:00+01:00".into(),
+        }
+    }
+
+    #[test]
+    fn un_souvenir_remplace_dit_ce_qui_valait_avant() {
+        let s = avec_avant("Réunion le 27 mars.", &[souvenir(1, "Réunion le 14 mars.")]);
+        assert_eq!(
+            s,
+            "Réunion le 27 mars. (avant, noté le 2026-12-20 : Réunion le 14 mars.)"
+        );
+        // Sans fin : le texte ne grossit pas à chaque changement.
+        let mut s = s;
+        for i in 0..30 {
+            s = avec_avant(&format!("Réunion le {i} avril."), &[souvenir(1, &s)]);
+        }
+        assert!(s.chars().count() <= 400, "{s}");
+        assert!(s.starts_with("Réunion le 29 avril.") && s.contains("Réunion le 28 avril."));
+    }
+
+    #[test]
+    fn un_regroupement_ne_perd_rien() {
+        let recent = "L'utilisateur est allergique aux noix de cajou et aux arachides.";
+        let anciens = [souvenir(
+            1,
+            "L'utilisateur a une allergie aux noix de cajou.",
+        )];
+        assert!(garde_tout(recent, &anciens, recent));
+        assert!(!garde_tout(recent, &anciens, &anciens[0].content));
+        assert!(!garde_tout("Code 4408.", &[], "Code 440."));
+    }
+
+    #[test]
+    fn le_plus_recent_vient_en_dernier() {
         // Le rappel classe par pertinence, pas par date.
-        let s = with_memories("Et le budget ?", &[m(9, "7350 euros"), m(2, "5821 euros")]);
+        let s = with_memories(
+            "Et le budget ?",
+            &[souvenir(9, "7350 euros"), souvenir(2, "5821 euros")],
+        );
         assert!(s.find("5821").unwrap() < s.find("7350").unwrap());
         assert!(s.contains("seul le dernier est vrai"));
     }

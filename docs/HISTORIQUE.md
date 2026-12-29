@@ -96,7 +96,8 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   « 7350 euros » n'y sont qu'à 0,064 (bge-m3) : il faut maintenant aussi les mêmes mots. Les souvenirs étaient donnés par
   pertinence, sans dire lequel est à jour : ils vont du plus ancien au plus récent, et seul le dernier fait foi
   (Gemma E2B, 6 questions : 5 justes contre 0 à 2). Le rangement
-  au calme garde l'ancienne valeur (« avant : … »). Ne pas demander la même chose à la relecture (« un seul souvenir par
+  au calme écrit lui-même l'ancienne valeur à la suite (« avant, noté le … ») et refuse un regroupement qui perd un mot
+  ou un nombre ; essayé avec de vrais modèles (`cargo test -p embryon-runtime --test souvenirs -- --ignored`). Ne pas demander la même chose à la relecture (« un seul souvenir par
   information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
   `journee --court` refait l'essai sans les longs documents.
 - **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
