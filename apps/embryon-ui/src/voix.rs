@@ -548,6 +548,7 @@ impl Voix {
                         Some(embryon_runtime::contexte::NOTE_ORALE.into()),
                         note_vision,
                         crate::humeur::note(&indices),
+                        crate::ambiance::note(),
                     ]),
                 });
                 return;

@@ -60,3 +60,44 @@ pub fn open(sample_rate: u32) -> Result<Micro> {
         name,
     })
 }
+
+/// Écoute ce que joue la sortie audio par défaut (« loopback » de WASAPI) : sa voix, la
+/// musique du PC, une vidéo. Sert à ne pas prendre ces sons pour des sons de la pièce.
+/// Mono à `sample_rate` Hz. Sous Linux (ALSA), une sortie ne s'écoute pas : erreur.
+pub fn open_sortie(sample_rate: u32) -> Result<Micro> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| anyhow!("aucune sortie audio trouvée"))?;
+    let name = device
+        .description()
+        .map(|d| d.name().to_owned())
+        .unwrap_or_else(|_| "sortie".into());
+    let config = device
+        .default_output_config()
+        .context("réglages de la sortie audio")?;
+    let channels = config.channels() as usize;
+    let mut resampler = Resampler::new(config.sample_rate(), sample_rate);
+    let (tx, rx) = channel();
+    let err = |e| tracing::debug!("écoute de la sortie : {e}");
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            config.into(),
+            move |data: &[f32], _: &_| {
+                let _ = tx.send(resampler.process(&to_mono(data, channels)));
+            },
+            err,
+            None,
+        ),
+        other => return Err(anyhow!("format de sortie non géré : {other:?}")),
+    }
+    .context("écoute de la sortie audio")?;
+    stream
+        .play()
+        .context("démarrage de l'écoute de la sortie")?;
+    Ok(Micro {
+        _stream: stream,
+        rx,
+        name,
+    })
+}

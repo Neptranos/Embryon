@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod affichage;
+mod ambiance;
 mod appareils;
 mod avatar;
 mod bureau;
@@ -85,6 +86,7 @@ fn agent_send(
                 avatar.message_envoye(&text),
                 note_vision,
                 humeur::note(&indices),
+                ambiance::note(),
             ]);
             Request::Send {
                 text,
@@ -231,7 +233,12 @@ fn capteur_basculer(
 ) {
     capteurs.basculer(capteur, allume);
     match capteur {
-        Capteur::Micro => voix.actualiser(),
+        Capteur::Micro => {
+            voix.actualiser();
+            if let Some(a) = ambiance::ecoute() {
+                a.suivre_interrupteur();
+            }
+        }
         Capteur::Camera => vision.suivre_interrupteur(),
         Capteur::Ecran => {
             // L'accord de Jérémie vaut jusqu'à ce qu'il le coupe, redémarrages compris.
@@ -621,6 +628,12 @@ fn main() {
             let humeur = Arc::new(humeur::Humeur::new());
             let mut cfg_voix = cfg_voix;
             cfg_voix.en_cours = cfg.fenetre.interventions;
+            let ecoute = ambiance::Ambiance::new(
+                cfg.home.clone(),
+                cfg_voix.clone(),
+                capteurs.clone(),
+                handle.clone(),
+            );
             let voix = Voix::new(
                 cfg_voix,
                 handle.clone(),
@@ -641,6 +654,7 @@ fn main() {
             let voix_agent = voix.clone();
             let humeur_agent = humeur.clone();
             let avatar_agent = avatar.clone();
+            let ecoute_agent = ecoute.clone();
             let livrer: hello::Livrer = Arc::new(move |event: Event| {
                 match &event {
                     Event::Ready { .. } => verrou.coffre_ouvert(),
@@ -648,6 +662,7 @@ fn main() {
                     _ => {}
                 }
                 if avatar_agent.evenement_agent(&event)
+                    && ecoute_agent.evenement_agent(&event)
                     && humeur_agent.evenement_agent(&event)
                     && voix_agent.evenement_agent(&event)
                 {
@@ -682,6 +697,8 @@ fn main() {
             voix.set_agent(agent.clone());
             humeur.set_agent(agent.clone());
             avatar.set_agent(agent.clone());
+            ecoute.set_agent(agent.clone());
+            ecoute.suivre_interrupteur();
             avatar.demarrer();
             app.manage(avatar);
             app.manage(humeur);

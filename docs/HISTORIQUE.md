@@ -642,3 +642,28 @@ réflexion refermait la réponse vide : la réflexion est fermée à sa place, u
 Après une réflexion, une fin de tour sans un mot est écartée du tirage, sauf quand se taire est permis. Une relance dans un
 contexte plein repart avec la demande de Jérémie : elle n'y était plus, d'où « je n'ai pas reçu de question ».
 Lecteur d'images Q8 (769 Mo au lieu de 1 139) essayé sur processeur : même durée que le F16, écarté.
+
+## Écoute de ce qui l'entoure (29/12)
+
+Jérémie : « elle est curieuse, s'il y a un bruit bizarre pour elle […] elle voudra peut-être le connaître » ; ses
+exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des principes.
+
+- **Où.** Calcul pur dans `crates/embryon-perception/src/ambiance.rs` (fond, découpe, empreinte, répertoire, voix),
+  branché par `apps/embryon-ui/src/ambiance.rs` ; un second flux du micro (WASAPI partagé), seulement quand
+  l'interrupteur du micro est allumé.
+- **Fond.** Trames de 100 ms ; le fond descend vite et monte en ~1 min : le ventilateur ou un bruit permanent en
+  font partie. Un son commence à +10 dB, finit sous +5 dB ; au-delà de 4 s il est « durable » et n'est remarqué
+  qu'à son début.
+- **Empreinte.** 24 bandes mel (forme du spectre et variation dans le temps) et la durée, normalisée : le même son
+  plus fort a un cosinus > 0,93. Gardée dans le coffre (`habitudes_sons`) avec la catégorie CED si elle est sûre
+  (≥ 40 %), l'éventuel nom et le nombre de fois. Aucun audio gardé. Un son absent des 527 catégories est retenu
+  quand même. Habituel (6 fois) : plus remarqué, sauf à +25 dB.
+- **Voix.** Les passages de parole (CED) passent par l'empreinte vocale WeSpeaker ; groupes à cosinus ≥ 0,55 sur
+  3 min ; une voix compte après 2 s de parole. Celle de Jérémie est reconnue par son empreinte, les autres restent
+  anonymes.
+- **Sons du PC.** La sortie audio par défaut est écoutée en « loopback » : pendant qu'elle joue, ce qui ressemble à
+  de la musique ou à de la parole (sa propre voix comprise) est attribué au PC.
+- **Ce qu'elle en fait.** Ce qu'elle a remarqué part avec le message suivant (écrit ou dit), sous forme de note ;
+  elle choisit d'en parler ou non. Fonctions prêtes pour les outils `nommer_son`, `oublier_son`, `sons_connus` et
+  pour signaler un son marquant à son état d'esprit : à brancher par le fil de l'audit (agent.rs, outils.rs).
+

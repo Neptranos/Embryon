@@ -2295,6 +2295,7 @@ dependencies = [
  "mdns-sd",
  "nokhwa",
  "nusb",
+ "realfft",
  "serde",
  "serde_json",
  "serialport",

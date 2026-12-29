@@ -17,6 +17,7 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
 | `lytwp4` | suite du tour du produit et défauts vus sur le PC le 29/12 : voix réglable, histoire en entier, matériel connu, réponse vide, attente annoncée, Tidal lancé une seule fois | essayé sur de petits modèles ; à revoir sur le PC |
+| `claude/ecoute-ambiante-…` | écoute de ce qui l'entoure, micro allumé : fond appris, sons nouveaux ou bizarres retenus par empreinte, voix comptées, sons du PC écartés | compilé et testé sous Linux sur des sons de synthèse ; pas essayé sur le PC |
 | `t7z5f8` (PR 10) | naissance | à ramener sur `main` ; à accepter par Jérémie |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)

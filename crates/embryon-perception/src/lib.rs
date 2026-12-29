@@ -7,6 +7,7 @@
 //! qu'Embryon en retient peut entrer dans sa mémoire (chiffrée).
 
 pub mod accessoires;
+pub mod ambiance;
 pub mod camera;
 pub mod capteurs;
 pub mod courtier;
