@@ -6,6 +6,7 @@ pub mod contexte;
 pub mod docs;
 pub mod esprit;
 pub mod evolution;
+pub mod illustrations;
 pub mod index;
 pub mod objectifs;
 pub mod octets;
