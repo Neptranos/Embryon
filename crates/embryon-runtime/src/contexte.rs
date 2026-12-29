@@ -195,6 +195,22 @@ pub const GROUPES: &[Groupe] = &[
         ],
     },
     Groupe {
+        nom: "monde",
+        quoi: "savoir comment tu vas, ce qui t'entoure sur ce PC, et les habitudes de Jérémie",
+        outils: &["mon_environnement", "habitudes"],
+        mots: &[
+            "environnement",
+            "habitude",
+            "comment tu te sens",
+            "tu vas bien",
+            "ou tu vis",
+            "autour de toi",
+            "ton monde",
+            "en panne",
+            "qu'est-ce qui marche",
+        ],
+    },
+    Groupe {
         nom: "apprentissage",
         quoi: "te donner un sujet à apprendre, t'exercer dessus",
         outils: &["apprendre"],

@@ -1608,6 +1608,8 @@ impl ToolBox for Outils {
                (faire_un_geste), invente-en, garde ceux qui marchent avec lui et change-les selon \
                ses réactions ; avec mesure, pas à chaque message."
             + crate::bureau::CONSIGNES
+            + "\n"
+            + embryon_runtime::illustrations::CONSIGNES
     }
 
     fn consignes_groupe(&self, groupe: &str) -> String {
@@ -1624,6 +1626,18 @@ impl ToolBox for Outils {
     fn accord(&self, categorie: &str, titre: &str, detail: &str) -> bool {
         self.approbations
             .demander(categorie, titre, detail, DELAI_INSTALLATION)
+    }
+
+    fn applications_ouvertes(&self) -> Vec<String> {
+        self.applications_visibles()
+    }
+
+    fn coupes(&self) -> Vec<String> {
+        Capteur::TOUS
+            .iter()
+            .filter(|c| !self.capteurs.est_allume(**c))
+            .map(|c| c.nom().to_owned())
+            .collect()
     }
 
     fn debut_reponse(&mut self) {

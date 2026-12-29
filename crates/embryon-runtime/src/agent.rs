@@ -562,6 +562,32 @@ fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
     }
 }
 
+/// Ouvre une application comme Jérémie l'a accepté, et le lui dit.
+fn ouvrir_par_habitude(
+    tools: &mut dyn ToolBox,
+    application: &str,
+    pourquoi: &str,
+    emit: &dyn Fn(Event),
+) {
+    let mut args = serde_json::Map::new();
+    args.insert("action".into(), "lancer".into());
+    args.insert("application".into(), application.into());
+    let out = tools.call(&embryon_llm::ToolCall {
+        name: "agir_application".into(),
+        args,
+    });
+    emit(Event::Info {
+        message: if out.ok {
+            format!("J'ai ouvert {application} : {pourquoi}.")
+        } else {
+            format!(
+                "Je voulais ouvrir {application}, sans succès : {}",
+                out.resume
+            )
+        },
+    });
+}
+
 /// Lit l'invite d'avance ; en cas d'échec, elle sera lue avec le prochain message.
 fn prechauffer(session: &mut ChatSession<'_>) {
     if let Err(e) = session.prechauffer() {
@@ -922,6 +948,7 @@ impl Discussion {
                     ok: out.ok,
                     resume: out.resume.clone(),
                 });
+                crate::monde::noter(memory, &call, &out, debut_outil.elapsed());
                 tracing::info!(
                     "étape {etapes} : {} ; puis {} ({}) en {:.1} s",
                     compte(&stats),
@@ -1192,6 +1219,7 @@ fn run(
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
+    let mut monde = crate::monde::Suivi::default();
     let mut dernier_message: Option<Instant> = None;
     loop {
         let min = std::mem::take(&mut couches_min);
@@ -1464,6 +1492,15 @@ fn run(
                         }
                         // Un échec a déjà été annoncé à l'ouverture : pas de rappel chaque minute.
                         sauvegarder(cfg, &memory, &|_| {});
+                        if let Some(t) = tools.as_mut() {
+                            match monde.relever(&memory, t.as_ref()) {
+                                Ok(Some((application, pourquoi))) => {
+                                    ouvrir_par_habitude(t.as_mut(), &application, &pourquoi, emit);
+                                }
+                                Ok(None) => {}
+                                Err(e) => tracing::warn!("habitudes : {e:#}"),
+                            }
+                        }
                         // Un autre programme (navigateur, jeu) remplit la carte : lui laisser de
                         // la place plutôt que de ralentir tous les deux. Deux minutes de suite,
                         // pour ne pas réagir à un pic.
@@ -1816,6 +1853,11 @@ fn run(
                                 disc.ajouter_groupe(&mut session, tools.as_deref(), "charte");
                                 prompt.push_str(&note);
                             }
+                            let (note, habitude) = crate::monde::note_a_dire(&memory);
+                            if habitude {
+                                disc.ajouter_groupe(&mut session, tools.as_deref(), "monde");
+                            }
+                            prompt.push_str(note.as_deref().unwrap_or_default());
                             if let Some(note) = crate::objectifs::note_a_dire(&memory) {
                                 disc.ajouter_groupe(
                                     &mut session,

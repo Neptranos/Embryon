@@ -34,6 +34,11 @@ Pour changer de cœur : `coeur = "qwen4"` ou `coeur = "gemma4"` (par défaut) da
 Tu peux lui dire « apprends la mycologie », ou n'importe quel sujet : elle le note et y travaille quand tu ne lui
 parles pas. S'il lui faut des exercices à télécharger, une carte te dit lesquels, d'où, et attend ton accord.
 
+**Tes habitudes.** Si tu ouvres souvent la même application au même moment, elle finit par te proposer de s'en charger.
+Dis oui et elle le fera seule, en te le disant ; dis non et elle n'en parle plus. « Quelles habitudes connais-tu ? » les
+liste, « oublie celle-là » l'efface. Elle ne retient que le nom des applications, jamais celui de tes fenêtres privées, et
+rien quand l'interrupteur « Applications » est coupé.
+
 Seule : chercher et lire sur le web, poser un élément dans la discussion, ranger ses souvenirs, apprendre la nuit.
 
 Avec ton accord, sur une carte : envoyer un formulaire, se connecter, acheter, remplir un numéro de carte,

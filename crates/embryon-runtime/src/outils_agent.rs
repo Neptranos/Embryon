@@ -73,6 +73,24 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         ToolSpec::new(
+            "mon_environnement",
+            "Comment tu vas (ton corps, tes sens, ta mémoire) et ce qui t'entoure sur ce PC : \
+             machine, applications ouvertes, pannes, ce qui t'est fermé.",
+            vec![],
+        ),
+        ToolSpec::new(
+            "habitudes",
+            "Les habitudes de Jérémie que tu as remarquées. oui : il accepte que tu t'en charges ; \
+             non : il refuse ; oublier : l'effacer.",
+            vec![
+                ToolParam {
+                    choices: ["liste", "oui", "non", "oublier"].map(String::from).into(),
+                    ..ToolParam::required("quoi", ParamType::String, "Quoi faire")
+                },
+                ToolParam::optional("action", ParamType::String, "L'habitude, telle que dans la liste"),
+            ],
+        ),
+        ToolSpec::new(
             "apprendre",
             "Te donne un sujet à apprendre, n'importe lequel : tu le travailles pendant tes moments \
              calmes et la nuit. À appeler quand Jérémie te le demande, ou de toi-même quand un sujet \
@@ -308,6 +326,8 @@ pub fn call(
             }
         }
         "expliquer_mon_humeur" => crate::esprit::expliquer(m),
+        "mon_environnement" => crate::monde::environnement(cfg, m, tools),
+        "habitudes" => crate::monde::habitudes(m, call),
         "apprendre" => crate::objectifs::outil(cfg, m, call, &|titre, texte| {
             tools.is_some_and(|t| t.accord("telechargement", titre, texte))
         }),

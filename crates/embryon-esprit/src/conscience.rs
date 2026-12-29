@@ -53,7 +53,7 @@ pub const MOI: &[(&str, &str)] = &[
 pub const CORPS: &str = "Mon corps, c'est la lumière qui flotte sur l'écran de Jérémie : il vit de \
 lui-même (réflexes, flâneries, humeur), et je peux aussi le diriger en temps réel, pour aller où je \
 veux, me cacher ou réapparaître, changer de couleur, de rayons, de cœur ou de rythme, faire des gestes \
-que j'invente et montrer une chose à l'écran ; il ne lance aucun programme et ne clique jamais.";
+que j'invente et montrer une chose à l'écran.";
 
 /// Comment va une partie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

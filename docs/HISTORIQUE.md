@@ -618,3 +618,8 @@ L'invite ne reçoit qu'une ligne, et seulement quand quelque chose change ; le r
 `habitudes.rs` : ses habitudes à lui par simples comptes, sans le modèle (démarrage, action d'avant,
 tranche de deux heures) ; établie à 70 % sur 3 jours ; proposée d'abord, faite seule après son oui, tue
 après un non, oubliée sous 40 %. Coffre, clé `habitudes_routines`, visible et effaçable.
+Branchement (`embryon-runtime/src/monde.rs`) : état noté après les outils du navigateur, de l'écran, de la caméra et
+des applications (un refus de Jérémie n'est pas une panne), outils `mon_environnement` et `habitudes`. Les
+applications ouvertes sont relevées une fois par minute quand personne ne parle, par leur nom seul, sans les fenêtres
+privées, et seulement si l'interrupteur « Applications » est allumé. Une habitude acceptée est faite une fois par jour
+au plus.

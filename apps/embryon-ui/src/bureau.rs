@@ -193,6 +193,29 @@ impl Outils {
         Ok(ToolOutput::ok(f.resume, f.reponse))
     }
 
+    /// Noms des applications ouvertes, sans les fenêtres privées ni celles d'Embryon.
+    pub(crate) fn applications_visibles(&self) -> Vec<String> {
+        if !self.capteurs.est_allume(Capteur::Applications) {
+            return Vec::new();
+        }
+        let mut v: Vec<String> = embryon_bureau::fenetres::lister()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| {
+                !f.a_moi
+                    && !embryon_avatar::regard::fenetre_privee(
+                        &self.config.avatar,
+                        &f.programme,
+                        &f.titre,
+                    )
+            })
+            .map(|f| f.programme)
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// Milieu du cadre donné, en pixels du bureau.
     #[cfg(windows)]
     fn point(&self, call: &ToolCall) -> Result<Option<(i32, i32)>> {
