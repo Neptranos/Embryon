@@ -75,6 +75,16 @@ pub struct Turn {
     pub content: String,
 }
 
+impl Turn {
+    /// Texte à écrire dans l'invite. Seules nos consignes (système) gardent leurs marques.
+    pub(crate) fn contenu(&self) -> std::borrow::Cow<'_, str> {
+        match self.role {
+            Role::System => self.content.trim().into(),
+            _ => crate::format::neutre(self.content.trim()),
+        }
+    }
+}
+
 /// Rend une conversation complète au format Gemma 4 (sans BOS : il est ajouté
 /// à la tokenisation). Si `add_generation_prompt`, termine par l'ouverture du
 /// tour du modèle.
@@ -89,7 +99,7 @@ pub fn render_gemma4(turns: &[Turn], add_generation_prompt: bool) -> String {
         out.push_str(TURN_OPEN);
         out.push_str(role);
         out.push('\n');
-        out.push_str(t.content.trim());
+        out.push_str(&t.contenu());
         out.push_str(TURN_CLOSE);
         out.push('\n');
     }
@@ -1130,7 +1140,8 @@ impl<'m> ChatSession<'m> {
             content.push_str(mtmd_default_marker());
             content.push('\n');
         }
-        content.push_str(user);
+        // Une fausse marque d'image dans le message décalerait les vraies.
+        content.push_str(&user.replace(mtmd_default_marker(), "(image)"));
         let text = self.turn_text(&content);
         self.eval_multimodal(vision, text, &bitmaps, max_tokens, on_text)
     }

@@ -67,6 +67,10 @@ pub trait ToolBox: Send {
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
     /// Un nouveau message de Jérémie commence.
     fn debut_reponse(&mut self) {}
+    /// Ce que Jérémie vient d'écrire, après [`Self::debut_reponse`].
+    fn message_recu(&mut self, _texte: &str) {}
+    /// Une autre discussion commence : ce qui a été lu avant n'est plus sous les yeux du modèle.
+    fn nouvelle_discussion(&mut self) {}
     /// Cette réponse a-t-elle lu un contenu venu de l'extérieur (page web…), où des
     /// consignes piégées peuvent se cacher ?
     fn contenu_externe(&self) -> bool {

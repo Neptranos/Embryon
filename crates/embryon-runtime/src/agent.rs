@@ -1958,6 +1958,9 @@ fn run(
                             contexte: notes,
                         } => {
                             emit(Event::Debut { id });
+                            if let Some(t) = tools.as_mut() {
+                                t.message_recu(&text);
+                            }
                             // Une conversation sans pause ne passe jamais par le temps mort :
                             // rendre l'assistant ici aussi, avant que la carte soit pleine.
                             let libre = engine.gpu_free_memory();
@@ -2278,6 +2281,9 @@ fn run(
                             // Nouvelle discussion : l'ancienne sera relue à un moment calme.
                             disc.fil = Fil::default();
                             suites.clear();
+                            if let Some(t) = tools.as_mut() {
+                                t.nouvelle_discussion();
+                            }
                             disc.groupes = contexte::groupes_de_depart(session.n_ctx());
                             disc.declarer(&mut session, tools.as_deref());
                             deleguees.clear();
@@ -2304,6 +2310,9 @@ fn run(
                             if id != conversation {
                                 conversation = id;
                                 suites.clear();
+                                if let Some(t) = tools.as_mut() {
+                                    t.nouvelle_discussion();
+                                }
                                 disc.fil = Fil {
                                     resume: String::new(),
                                     tours: tours(&messages),
