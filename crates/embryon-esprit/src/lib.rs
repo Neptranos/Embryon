@@ -318,7 +318,8 @@ imposé. Tiens compte de ce qui a plu ou déplu à Jérémie.\n\n",
         "\nRéponds seulement par un objet JSON : {\"facteurs\":[{\"nom\":\"…\",\"poids\":0.0-1.0}], \
 \"pourquoi\":\"une ou deux phrases\", \"duree_min\":10-240, \"ton\":\"quelques mots\", \
 \"en_tete\":\"ce que tu as en tête, une phrase\", \"avatar\":{\"valence\":-1..1,\"energie\":0..1}, \
-\"envies\":[\"au plus 3 idées d'initiatives\"]}. Les envies restent sans risque (proposer, \
+\"envies\":[\"au plus 3 idées d'initiatives ; observer ou écouter en est une, et la liste peut être \
+vide\"]}. Les envies restent sans risque (proposer, \
 chercher, afficher) ; installer, envoyer, effacer, acheter ou toucher un appareil demandent \
 toujours son accord.",
     );

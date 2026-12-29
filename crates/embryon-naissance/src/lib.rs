@@ -215,6 +215,24 @@ pub fn age(m: &Memory, quand: DateTime<FixedOffset>) -> Option<String> {
     Some(duree((quand - d).num_minutes().max(0)))
 }
 
+/// Ce qu'elle sait de son propre recul, pour son état d'esprit : son âge, ses souvenirs, leurs
+/// échanges. Des faits, sans durée ni consigne : sa retenue des premiers jours
+/// vient de ce qu'elle ne connaît pas encore, et passe à mesure qu'elle comprend.
+pub fn recul(m: &Memory, quand: DateTime<FixedOffset>) -> Result<Option<String>> {
+    let (Some(age), Some(n)) = (age(m, quand), etat(m)?) else {
+        return Ok(None);
+    };
+    let dits = (m.messages_depuis(0)?.iter())
+        .filter(|(_, _, role, _)| role == "user")
+        .count();
+    Ok(Some(format!(
+        "Tu es née il y a {age}. Tout ce que tu sais de {} et d'ici tient en {} souvenirs et {dits} \
+messages ; le reste, tu le devines.",
+        n.nom(),
+        m.count_memories()?,
+    )))
+}
+
 /// Une phrase de l'échange.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Parole {
@@ -423,6 +441,12 @@ mod tests {
         assert!(souvenirs[0].content.contains("27/12/2026"));
         assert_eq!(n().invite(), None);
         assert_eq!(age(&m, t(21, 0)).as_deref(), Some("11 h"));
+        let r = recul(&m, t(21, 0)).unwrap().unwrap();
+        assert!(
+            r.contains("il y a 11 h. Tout ce que tu sais de Jérémie et d'ici tient en 1 souvenirs")
+                && r.chars().count() < 200,
+            "{r}"
+        );
         assert!(annoncer(&m).is_err(), "ce coffre a déjà vécu");
     }
 
@@ -447,5 +471,6 @@ mod tests {
         assert!(!eveiller(&m, t(10, 0)).unwrap());
         assert_eq!(etat(&m).unwrap(), None);
         assert_eq!(age(&m, t(10, 0)), None);
+        assert_eq!(recul(&m, t(10, 0)).unwrap(), None);
     }
 }

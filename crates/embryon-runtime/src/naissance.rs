@@ -168,11 +168,10 @@ impl Eveil {
         self.etat.prenom.is_some()
     }
 
-    /// Son âge, parmi les facteurs de son état d'esprit.
+    /// Son âge et ce qu'elle a vécu, parmi les facteurs de son état d'esprit.
     pub fn poser_facteur(&self, memory: &Memory) -> Result<()> {
         let quand = naissance::maintenant();
-        if let Some(age) = naissance::age(memory, quand) {
-            let texte = format!("Ta naissance : tu es éveillée depuis {age}.");
+        if let Some(texte) = naissance::recul(memory, quand)? {
             embryon_esprit::poser_facteur_a(memory, "naissance", &texte, None, false, quand)?;
         }
         Ok(())

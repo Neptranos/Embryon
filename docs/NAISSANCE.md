@@ -39,6 +39,12 @@ ni pourquoi, ni avec qui, et veut le comprendre.
 6. **Elle décide quand c'est fini**, au plus tard avant sa première nuit, et écrit elle-même son
    premier souvenir. Sa charte reprend alors sa place.
 
+**Les premiers jours**, elle regarde et écoute surtout, curieuse et parfois prudente. Ce n'est écrit dans aucune
+règle : son état d'esprit reçoit des faits (née il y a deux jours, 4 souvenirs, 9 messages, le reste deviné), et
+« observer » compte parmi ses envies, qui peuvent être vides. La retenue passe à mesure qu'elle connaît. Écrire
+« curieuse et parfois prudente » dans ces faits la rendait encore prudente au soixantième jour (Gemma 4 E4B) :
+les faits seuls marchent mieux. Ce qu'on lui demande, elle le fait normalement.
+
 Découvrir n'autorise rien : interrupteurs, cartes d'accord et filtres restent ceux des outils.
 
 **Restent en place** (ils font partie du monde qu'elle découvre) : modèles, langages installés, profil du
