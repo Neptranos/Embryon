@@ -8,13 +8,15 @@ Où en est le projet et quoi faire ensuite. À tenir **court** : ce qui est fini
 
 Phases 1 à 6 : discussion, mémoire chiffrée, voix, perception, navigateur intégré, bac à sable, images et vidéos,
 apprentissage de nuit, avatar. S'y ajoutent les corrections de l'audit du 25/12 (PR 7 et 12), l'apprentissage
-renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`), l'état d'esprit et le cœur au choix (PR 15). Presque tout reste **à essayer sur le PC** avec le vrai modèle.
+renforcé (PR 6), la voix « Estelle » (PR 9) et les tests exigeants (PR 8, `EPREUVES.cmd`), l'état d'esprit et le cœur au choix (PR 15), et la
+deuxième version réunie (PR 23) : tâches plus rapides, écran en direct, main dans Windows, avatar autonome, apprendre
+tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tests longs. Presque tout reste **à essayer sur le PC** avec le vrai modèle.
 
 ## En cours
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | deuxième version réunie : tâches avec outils plus rapides, petit modèle d'écriture, réponse vide, place sur la carte, avatar autonome (`52s7mx`), prononciation (PR 18), navigateur et écran en direct (PR 19), agir dans les applications (`9skflb`), apprendre tout sujet, conscience de son environnement et habitudes (PR 16), images dans les réponses (PR 20), voix Phonon, tests longs (PR 22) | essayé sur de petits modèles ; rien d'essayé sur la carte |
+| `lytwp4` | suite du tour du produit et défauts vus sur le PC le 29/12 : voix réglable, histoire en entier, matériel connu, réponse vide, attente annoncée, Tidal lancé une seule fois | essayé sur de petits modèles ; à revoir sur le PC |
 | `t7z5f8` (PR 10) | naissance ([NAISSANCE.md](NAISSANCE.md)) : une intelligence neuve qui se découvre | lue en entier avec Gemma 4 E4B ; à accepter par Jérémie, puis à essayer avec le vrai cœur |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)

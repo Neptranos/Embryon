@@ -2,6 +2,7 @@
 //! (regarder l'écran, naviguer…). L'implémentation vit dans l'application qui
 //! possède les capteurs et le navigateur ; l'agent ne connaît que ce contrat.
 
+pub use embryon_esprit::conscience::{Sante, PREVENIR_MS};
 use embryon_llm::{ToolCall, ToolSpec};
 use serde_json::{json, Value};
 
@@ -86,6 +87,11 @@ pub trait ToolBox: Send {
 
     /// Ce que Jérémie a coupé (écran, caméra…).
     fn coupes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// État des parties d'elle que l'application connaît : organe, santé, détail.
+    fn etats(&self) -> Vec<(&'static str, Sante, String)> {
         Vec::new()
     }
 

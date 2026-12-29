@@ -145,12 +145,27 @@ pub fn sauver_routines(m: &Memory, r: &habitudes::Routines) -> Result<()> {
     m.set_meta(habitudes::META, &serde_json::to_string(r)?)
 }
 
+/// L'ordinateur où elle vit : système, processeur, mémoire, et la carte si on la connaît.
+pub fn ordinateur(carte: Option<&str>) -> String {
+    use sysinfo::{CpuRefreshKind, System};
+    let mut sys = System::new();
+    sys.refresh_memory();
+    sys.refresh_cpu_list(CpuRefreshKind::nothing());
+    let mut v = vec![System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into())];
+    if let Some(c) = sys.cpus().first().filter(|c| !c.brand().trim().is_empty()) {
+        v.push(format!("processeur {}", c.brand().trim()));
+    }
+    let go = (sys.total_memory() as f64 / (1u64 << 30) as f64).round();
+    v.push(format!("{go} Go de mémoire vive"));
+    if let Some(c) = carte {
+        v.push(format!("carte graphique {c}"));
+    }
+    v.join(", ")
+}
+
 /// Ce qui l'entoure côté machine : système, mémoire, disque (une ligne chacun).
 pub fn machine(dossier: &std::path::Path) -> Vec<String> {
-    vec![
-        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        mesurer(dossier).texte(),
-    ]
+    vec![ordinateur(None), mesurer(dossier).texte()]
 }
 
 /// Le carnet.

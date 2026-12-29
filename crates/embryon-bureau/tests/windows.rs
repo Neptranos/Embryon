@@ -286,6 +286,8 @@ fn la_musique_d_une_application_chromium() {
     let t = Instant::now();
     let r = b.agir(&d("platine", "lecture"), &jamais).unwrap();
     println!("lecture de la musique en {:?} : {}", t.elapsed(), r.reponse);
+    // Le clic seul ne suffit pas : Windows doit confirmer, sinon le modèle recommence.
+    assert_eq!(r.reponse["statut"], "la musique joue");
     std::thread::sleep(Duration::from_secs(2));
     println!("{}", b.applications().unwrap().reponse);
     for (action, attendu) in [

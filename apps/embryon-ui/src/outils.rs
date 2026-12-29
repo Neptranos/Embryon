@@ -14,7 +14,7 @@ use embryon_naissance::{Acces, Chose, Nature};
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
-use embryon_runtime::outils::{ToolBox, ToolOutput};
+use embryon_runtime::outils::{Sante, ToolBox, ToolOutput};
 use serde_json::json;
 
 use crate::creation::PiecesPartagees;
@@ -722,6 +722,16 @@ impl Outils {
                 }
                 ToolOutput::ok(resume, r)
             }
+            "regler_voix" => {
+                let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() else {
+                    return Ok(ToolOutput::erreur("ma voix n'est pas disponible"));
+                };
+                let lire = |k: &str| call.str(k).unwrap_or_default().trim().to_lowercase();
+                match voix.regler(&lire("debit"), &lire("volume")) {
+                    Ok(statut) => ToolOutput::ok("je règle ma voix", json!({"statut": statut})),
+                    Err(e) => ToolOutput::erreur(format!("{e:#}")),
+                }
+            }
             "se_mettre_en_veille" => {
                 let ecoutait = self
                     .app
@@ -1304,6 +1314,22 @@ impl ToolBox for Outils {
                 ],
             ),
             ToolSpec::new(
+                "regler_voix",
+                "Change vraiment ta voix parlée : son débit et son volume, dès ta prochaine phrase \
+                 et jusqu'à nouvel ordre. « Plus doucement » veut souvent dire les deux. Le timbre \
+                 et l'émotion ne se règlent pas : dis-le si c'est ce qu'il demande.",
+                vec![
+                    ToolParam {
+                        choices: ["plus_lent", "plus_rapide", "normal"].map(String::from).into(),
+                        ..ToolParam::optional("debit", ParamType::String, "Débit")
+                    },
+                    ToolParam {
+                        choices: ["plus_bas", "plus_fort", "normal"].map(String::from).into(),
+                        ..ToolParam::optional("volume", ParamType::String, "Volume")
+                    },
+                ],
+            ),
+            ToolSpec::new(
                 "se_mettre_en_veille",
                 "Arrête d'écouter le micro jusqu'à « Réveille-toi Embryon ». Appelle-le dès que \
                  Jérémie te fait comprendre, avec ses mots à lui, que c'est fini pour l'instant ou \
@@ -1356,7 +1382,7 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "changer_apparence",
                 "Je change l'allure de mon corps de lumière (c'est moi, sur l'écran de Jérémie) \
-                 pour montrer ce que je ressens ou pense. Ne donne que ce que tu veux changer ; le reste suit ton humeur \
+                 pour montrer ce que je ressens ou pense. Ma lumière seulement, jamais ma voix (regler_voix). Ne donne que ce que tu veux changer ; le reste suit ton humeur \
                  tout seul. Tu es libre : les valeurs de départ ne sont qu'un point de départ, et \
                  le cadre garde seulement une lumière ronde reconnaissable, lumineuse, sans \
                  clignotement rapide.",
@@ -1644,6 +1670,10 @@ impl ToolBox for Outils {
                est jointe, son visage est un indice de plus. Les passages qu'il a effacés \
                montrent comment il réfléchit : n'y fais allusion que si c'est utile et \
                bienveillant.\n\
+               Ce que tu fais : n'annonce que ce qu'un outil vient de confirmer, jamais un effet \
+               qui n'a pas eu lieu ou que tu supposes. Si aucun outil ne le permet, dis-le \
+               simplement. Quand c'est fait, dis-le en quelques mots, sans t'excuser et sans \
+               proposer de le défaire. \
                Ton corps : la lumière qui flotte sur son écran (qu'on appelle parfois l'avatar), \
                c'est toi, pas un objet séparé. Parles-en toujours à la première personne (« je suis \
                en haut à droite », « je change de couleur », « je me cache »), jamais comme d'une \
@@ -1695,6 +1725,34 @@ impl ToolBox for Outils {
             .filter(|c| !self.capteurs.est_allume(**c))
             .map(|c| c.nom().to_owned())
             .collect()
+    }
+
+    fn etats(&self) -> Vec<(&'static str, Sante, String)> {
+        let mut v = Vec::new();
+        for (c, organe) in [
+            (Capteur::Micro, "oreilles"),
+            (Capteur::Camera, "yeux"),
+            (Capteur::Ecran, "regard"),
+        ] {
+            if !self.capteurs.est_allume(c) {
+                v.push((organe, Sante::Coupee, String::new()));
+            } else if organe == "oreilles" {
+                v.push((organe, Sante::Bonne, "micro ouvert".into()));
+            }
+        }
+        if let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() {
+            let (sante, detail) = voix.sante();
+            v.push(("voix", sante, detail.into()));
+        }
+        if let Some(a) = self.app.try_state::<Arc<crate::avatar::Avatar>>() {
+            let detail = if a.visible() {
+                "visible à l'écran"
+            } else {
+                "rangé, on ne me voit pas"
+            };
+            v.push(("corps", Sante::Bonne, detail.into()));
+        }
+        v
     }
 
     fn debut_reponse(&mut self) {

@@ -19,6 +19,17 @@ let numero = 0;              // dernier numéro donné à un message tapé
 let parle = false;            // sa voix se fait entendre
 let imageJointe = null;      // { octets: base64, url: string }
 let pret = false;
+// Un outil qui dure : le temps qui passe, ou l'accord attendu, s'affichent sur sa ligne.
+function suivreAttente(b) {
+  const debut = Date.now();
+  b.dataset.quoi = b.textContent.replace(/…$/, "");
+  const t = setInterval(() => {
+    if (outilEnCours !== b) return clearInterval(t);
+    const s = Math.round((Date.now() - debut) / 1000);
+    if ($("validations").children.length) b.textContent = b.dataset.quoi + "… (j'attends ton accord)";
+    else if (s >= 5) b.textContent = `${b.dataset.quoi}… (${s} s)`;
+  }, 1000);
+}
 let outilEnCours = null;     // ligne « outil » en cours dans le fil
 
 let verrouillee = false;     // absence : l'écran du mot de passe couvre tout
@@ -600,6 +611,7 @@ listen("embryon", ({ payload: ev }) => {
       b.textContent = decrireOutil(ev.name, ev.args) + "…";
       if (enCours) $("fil").insertBefore(b, enCours); else $("fil").appendChild(b);
       outilEnCours = b;
+      suivreAttente(b);
       if (["chercher_web", "ouvrir_page", "cliquer", "ecrire", "page_precedente", "voir_page", "lire_page", "defiler", "choisir_option", "survoler", "touche", "joindre_fichier"].includes(ev.name)) {
         $("panneau-nav").hidden = false;
       }
@@ -608,7 +620,7 @@ listen("embryon", ({ payload: ev }) => {
     }
     case "tool_done":
       if (outilEnCours) {
-        outilEnCours.textContent = outilEnCours.textContent.replace(/…$/, "") + (ev.ok ? "" : " : " + ev.resume);
+        outilEnCours.textContent = outilEnCours.dataset.quoi + (ev.ok ? "" : " : " + ev.resume);
         outilEnCours.classList.add(ev.ok ? "ok" : "echec");
         outilEnCours = null;
       }

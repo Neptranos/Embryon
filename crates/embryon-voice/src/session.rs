@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::aec::EchoCanceller;
+use crate::allure::{Allure, Allureur};
 use crate::apprise::{Avancee, VoixApprise};
 use crate::audio::{Microphone, Player, PlayerControl};
 use crate::config::VoiceConfig;
@@ -558,6 +559,7 @@ fn speak_loop(
         let say = |s: &str, gen: u64| {
             let sortie = player.control();
             let vers = Resampler::new(tts.sample_rate(), player.sample_rate());
+            let mut allure = Allureur::new(Allure::actuelle(), tts.sample_rate());
             // Un peu d'avance avant de jouer : la voix ne doit pas hacher si le calcul traîne.
             let avance = player.sample_rate() as usize * 3 / 10;
             let mut attente = Vec::new();
@@ -569,14 +571,14 @@ fn speak_loop(
                     stop.store(true, Ordering::SeqCst);
                     return;
                 }
-                attente.extend(vers.process(bloc, false));
+                attente.extend(vers.process(&allure.traiter(bloc, false), false));
                 if lancee || attente.len() >= avance {
                     lancee = true;
                     sortie.enqueue(std::mem::take(&mut attente));
                 }
             });
             if generation.load(Ordering::SeqCst) == gen {
-                attente.extend(vers.process(&[], true));
+                attente.extend(vers.process(&allure.traiter(&[], true), true));
                 sortie.enqueue(attente);
             }
             if let Err(e) = r {

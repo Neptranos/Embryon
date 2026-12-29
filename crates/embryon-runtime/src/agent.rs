@@ -559,6 +559,8 @@ fn ouvrir_session<'m>(
 struct Discussion {
     cfg: Config,
     charte: String,
+    /// L'ordinateur où elle vit, en une ligne.
+    ordinateur: String,
     reflexion: usize,
     fil: Fil,
     groupes: BTreeSet<&'static str>,
@@ -627,7 +629,11 @@ impl Discussion {
         if let Some(naissance) = self.eveil.as_ref().and_then(Eveil::invite) {
             return naissance.to_owned();
         }
-        let mut s = self.charte.clone();
+        let mut s = format!(
+            "{}\n\nTu tournes sur l'ordinateur de Jérémie : {}. S'il demande où tu tournes ou \
+             avec quel matériel, dis-le précisément.",
+            self.charte, self.ordinateur
+        );
         if let Some(t) = tools {
             s.push_str("\n\n");
             s.push_str(&t.consignes());
@@ -822,7 +828,10 @@ impl Discussion {
         let mut rates: Vec<(String, serde_json::Map<String, serde_json::Value>)> = Vec::new();
         let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
         let mut message = prompt.to_owned();
+        // `message` est une note de suivi : seule, elle ne dit pas ce que Jérémie demande.
+        let mut note = false;
         'demande: loop {
+            session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
             // ---------------------------------------------------- poser la demande
             let entrees: Vec<ImageInput<'_>> =
                 images.iter().map(|b| ImageInput::Bytes(b)).collect();
@@ -842,6 +851,11 @@ impl Discussion {
                 Ok(r) => r,
                 Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
                     reprises += 1;
+                    if std::mem::take(&mut note) {
+                        // La demande n'était que dans le contexte qu'on va vider.
+                        message = format!("{}\n\n{message}", reprise(prompt, &acquis));
+                        images = image.map(<[u8]>::to_vec).into_iter().collect();
+                    }
                     let max = session.n_ctx() / 3;
                     message = contexte::couper(&message, max, &|t| session.compter(t));
                     self.reconstruire(session, tools.as_deref(), emit);
@@ -859,6 +873,7 @@ impl Discussion {
                 if stats.appel_coupe && reprises < 3 {
                     // L'appel trop long est perdu : le lui dire, plutôt que d'échouer en silence.
                     reprises += 1;
+                    note = true;
                     images.clear();
                     message = "[Note du système : ton appel d'outil était trop long et a été \
                                coupé, rien n'a été exécuté. Recommence en plusieurs appels plus \
@@ -900,6 +915,7 @@ impl Discussion {
                         );
                         if !vide {
                             vide = true;
+                            note = true;
                             images.clear();
                             session.set_direct(true);
                             message = self.consigne(
@@ -916,6 +932,7 @@ impl Discussion {
                     // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.
                     if tools.is_some() && !relancee && !suite_prevue && contexte::promesse(&texte) {
                         relancee = true;
+                        note = true;
                         images.clear();
                         message = self.consigne(
                             "[Note du système, pas écrite par Jérémie : tu viens \
@@ -933,6 +950,7 @@ impl Discussion {
                     let voulu = call.str("groupe").and_then(contexte::groupe);
                     if let Some(g) = voulu.filter(|g| !self.groupes.contains(g.nom)) {
                         self.ajouter_groupe(session, tools.as_deref(), g.nom);
+                        session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
                         let r = session.ask_apres_outil(
                             &call.name,
                             &serde_json::json!({ "charge": g.nom }),
@@ -957,6 +975,7 @@ impl Discussion {
                                 self.reconstruire(session, tools.as_deref(), emit);
                                 images = image.map(<[u8]>::to_vec).into_iter().collect();
                                 message = reprise(prompt, &acquis);
+                                note = false;
                                 continue 'demande;
                             }
                             Err(e) => return Err(e),
@@ -1075,6 +1094,7 @@ impl Discussion {
                     Some(v) if images_ok => Some((v, &entrees[..])),
                     _ => None,
                 };
+                session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
                 let r = session.tool_response(&call.name, &response, imgs, REPONSE_MAX, on_token);
                 let trace = |r: &serde_json::Value| {
                     let args = serde_json::Value::Object(call.args.clone()).to_string();
@@ -1102,6 +1122,7 @@ impl Discussion {
                         };
                         self.reconstruire(session, tools.as_deref(), emit);
                         message = reprise(prompt, &acquis);
+                        note = false;
                         continue 'demande;
                     }
                     Err(e) => return Err(e),
@@ -1180,6 +1201,9 @@ fn fin_de<'a>(texte: &'a str, max: usize, compter: &dyn Fn(&str) -> usize) -> &'
 
 /// Demande reprise dans un contexte neuf, avec ce que les outils ont déjà donné.
 fn reprise(prompt: &str, acquis: &[String]) -> String {
+    if acquis.is_empty() {
+        return prompt.to_owned();
+    }
     format!(
         "{prompt}\n\n[Déjà fait pour cette demande, ne le refais pas : continue]\n- {}",
         acquis.join("\n- ")
@@ -1259,6 +1283,17 @@ fn run(
     let mut disc = Discussion {
         cfg: cfg.clone(),
         charte,
+        ordinateur: embryon_esprit::ordinateur(
+            engine
+                .devices()
+                .into_iter()
+                .find(|d| d.is_gpu)
+                .map(|d| {
+                    let go = (d.memory_total as f64 / (1u64 << 30) as f64).round();
+                    format!("{} ({go} Go)", d.description)
+                })
+                .as_deref(),
+        ),
         reflexion: 0,
         fil: Fil::default(),
         groupes: BTreeSet::new(),
