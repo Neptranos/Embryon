@@ -511,12 +511,59 @@ impl Default for Config {
     }
 }
 
+/// Dossier « donnees » du mode portable, trouvé depuis le programme (`target/release/…`) : il
+/// sert aussi quand Embryon est lancée sans `EMBRYON.cmd` (épinglée à la barre des tâches).
+/// Sans lui, elle ouvrirait un coffre vide dans `%LOCALAPPDATA%`.
+fn portable(programme: &Path) -> Option<PathBuf> {
+    programme
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .find(|d| d.join("EMBRYON.cmd").is_file())
+        .map(|d| d.join("donnees"))
+        .filter(|d| d.is_dir())
+}
+
+/// En mode portable, garde aussi les fichiers temporaires dans le dossier d'Embryon. À appeler
+/// au tout début du programme, avant tout autre fil. Sans effet si `EMBRYON.cmd` l'a déjà fait.
+pub fn preparer_portable() {
+    if std::env::var_os("EMBRYON_HOME").is_some() {
+        return;
+    }
+    let Some(d) = std::env::current_exe().ok().and_then(|e| portable(&e)) else {
+        return;
+    };
+    let tmp = d.join("tmp");
+    let outils = d.join("outils");
+    if std::fs::create_dir_all(&tmp).is_ok() {
+        std::env::set_var("TEMP", &tmp);
+        std::env::set_var("TMP", &tmp);
+    }
+    let cargo = outils.join("cargo");
+    if cargo.join("bin").join("rustc.exe").is_file() {
+        std::env::set_var("CARGO_HOME", &cargo);
+        std::env::set_var("RUSTUP_HOME", outils.join("rustup"));
+    }
+    let avant = std::env::var_os("PATH").unwrap_or_default();
+    let chemins = [outils.join("ffmpeg").join("bin"), cargo.join("bin")]
+        .into_iter()
+        .chain(std::env::split_paths(&avant));
+    if let Ok(p) = std::env::join_paths(chemins) {
+        std::env::set_var("PATH", p);
+    }
+    std::env::set_var("EMBRYON_DONNEES", &d);
+    std::env::set_var("EMBRYON_HOME", &d);
+}
+
 /// Dossier racine par défaut : `%LOCALAPPDATA%\Embryon` sous Windows,
 /// `~/.local/share/Embryon` sous Linux. Surchargé par `EMBRYON_HOME`.
 /// Les scripts Windows (`scripts/windows/commun.ps1`) utilisent le même chemin.
 pub fn default_home() -> PathBuf {
     if let Some(p) = std::env::var_os("EMBRYON_HOME") {
         return PathBuf::from(p);
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| portable(&e)) {
+        return d;
     }
     directories::BaseDirs::new()
         .map(|d| d.data_local_dir().join("Embryon"))
@@ -723,6 +770,23 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_mode_portable_se_trouve_depuis_le_programme() {
+        let d = std::env::temp_dir().join(format!("embryon-portable-{}", std::process::id()));
+        let exe = d.join("target").join("release").join("embryon-fenetre.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(portable(&exe), None);
+        std::fs::write(d.join("EMBRYON.cmd"), "").unwrap();
+        assert_eq!(
+            portable(&exe),
+            None,
+            "sans dossier donnees : rien ne change"
+        );
+        std::fs::create_dir(d.join("donnees")).unwrap();
+        assert_eq!(portable(&exe), Some(d.join("donnees")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn partial_toml_keeps_defaults() {

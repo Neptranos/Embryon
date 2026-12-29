@@ -80,6 +80,7 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    embryon_core::preparer_portable();
     let cli = Cli::parse();
 
     let filter = if cli.verbose { "info" } else { "warn" };
