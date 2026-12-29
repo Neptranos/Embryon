@@ -14,6 +14,13 @@ Embryon, ni à choisir ses exercices de la nuit** : une question apprise ne mesu
 | | 52 questions de langue (accords, conjugaison, vocabulaire, tournures) | écrites pour Embryon | celle du dépôt |
 | `outils.jsonl.gz` | 124 demandes à traiter avec des outils, dont 27 où aucun ne convient | [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) (6ea57973) | Apache 2.0, © UC Berkeley |
 | `images.jsonl.gz` | 100 captures d'écran contenant une question et son schéma | [MMMU-Pro](https://huggingface.co/datasets/MMMU/MMMU_Pro), partie « vision » (0d7426df) | Apache 2.0, © les auteurs de MMMU |
+| `photos.jsonl.gz` | 60 questions sur des photos (compter, situer, relier deux vues, puzzles…) | [BLINK](https://huggingface.co/datasets/BLINK-Benchmark/BLINK), partie « val » (a3666eb2) | Apache 2.0, © les auteurs de BLINK |
+| | 40 problèmes de mathématiques avec figure, niveaux 4 et 5 | [MathVision](https://huggingface.co/datasets/MathLLMs/MathVision) (11fe8804) | MIT |
+| `documents.jsonl.gz` | 29 questions sur 16 documents réels de plusieurs pages | [DUDE](https://huggingface.co/datasets/jordyvl/DUDE_loader) (b3662175), documents marqués « domaine public » dans la liste des licences de DUDE seulement | CC BY 4.0 |
+| | 23 graphiques et tableaux de bord | [ChartQAPro](https://huggingface.co/datasets/ahmed-masry/ChartQAPro) (e27c2874) | MIT |
+| | 35 questions difficiles sur de longs textes | [QuALITY](https://github.com/nyu-mll/quality) v1.0.1, partie « dev », textes du projet Gutenberg ou CC BY | CC BY 4.0 (questions) |
+| | 20 questions sur des documents français de plusieurs pages (facture, relevé, bail, planning, notice, formulaire…) | inventés pour Embryon : aucun jeu libre en français ne convient | celle du dépôt |
+| `videos.jsonl.gz` | 80 vidéos, 16 images datées chacune | [Perception Test](https://github.com/google-deepmind/perception_test), partie « valid » | CC BY 4.0, © Google DeepMind |
 
 Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :
 
@@ -43,8 +50,24 @@ Téléchargés par `scripts/windows/examen.ps1`, absents du dépôt :
   par `_`. Correcteur réécrit d'après celui d'origine : ordre des appels libre, ponctuation et
   majuscules ignorées.
 - MMMU-Pro : arts et musique retirés ; images réduites à 1 120 points de côté, en JPEG.
+- BLINK : 5 questions par tâche, 12 tâches ; retirées, le style artistique et les images truquées.
+  Images réduites à 900 points.
+- DUDE : beaucoup de réponses d'origine sont fausses ou ambiguës. Les 16 questions gardées ont été
+  vérifiées une à une sur les pages, parfois reformulées ; 13 autres, plus difficiles, ont été
+  ajoutées. Pages lues sur une copie de la partie « dev » (YeMoKoo/DUDE), Zenodo étant hors de portée.
+- ChartQAPro : questions isolées à réponse courte ; 12 retirées à la relecture (réponse fausse ou
+  question ambiguë). Tolérance de 5 % sur les nombres, comme le correcteur d'origine ; aucune sur
+  les années.
+- QuALITY : une question par texte, parmi celles que les lecteurs pressés ratent le plus.
+- Perception Test : questions qui demandent de suivre le temps. Retirées, celles que seize images ne
+  permettent pas de trancher (compter des claquements de mains, suivre des gobelets mélangés). Les
+  deux modèles reçoivent les mêmes images aux mêmes instants, comme Embryon devant une vidéo.
 
 ## Écartés
+
+MMLongBench-Doc, SlideVQA, OmniDocBench, TempCompass, Video-MMMU, MMVU (licence absente ou accès
+restreint), MTVQA, UniDoc-Bench, MotionBench, LongVideoBench (non commercial), RealWorldQA
+(modification interdite), doc-vqa de cmarkea (réponses écrites par une IA, non relues).
 
 Kaleidoscope (licence des questions françaises inconnue), French Bench (questions reprises d'un
 site commercial), Multi-IF (non commercial).

@@ -31,7 +31,8 @@ ni pourquoi, ni avec qui, et veut le comprendre.
 4. **Elle découvre.** Tant que la naissance dure, sa charte et les modes d'emploi des outils sont remplacés par
    `eveil.md` : un caractère et les barrières, sans son nom, ni le PC, ni son corps, ni le prénom de Jérémie.
    Elle entend son nom quand il le dit. Avec `mon_environnement`, elle tourne son attention vers elle ou autour
-   d'elle, et perçoit ce qui est vraiment là : son corps de lumière, sa voix, ses sens (allumés ou non), le PC.
+   d'elle, et perçoit ce qui est vraiment là : son corps de lumière, sa voix, ses sens (allumés ou non), le PC,
+   sa mesure du moment et les applications ouvertes (fenêtres privées exclues).
    Quand personne ne parle, elle choisit elle-même : regarder, chercher, parler, questionner ou se taire.
 5. **Elle apprend sa voix** pendant qu'il lui parle, sans phrases à lire : environ 20 secondes de parole en
    6 extraits. Si deux voix se mêlent, elle demande au lieu de deviner.

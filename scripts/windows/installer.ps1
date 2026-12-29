@@ -40,7 +40,7 @@ $Etapes = @($Etapes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Tri
 $Modeles = @($Modeles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 # Raccourci : tout ce qu'il faut pour le cœur Qwen4 (puis coeur = "qwen4" dans embryon.toml).
 if ($Modeles -contains 'qwen4') { $Modeles = @($Modeles | Where-Object { $_ -ne 'qwen4' }) + @('coeur-qwen4', 'coeur-qwen4-table', 'vision-coeur-qwen4') }
-if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe') }
+if ($Modeles -contains 'tous') { $Modeles = @('lora', 'reflexe', 'coeur', 'memoire', 'vision-coeur', 'vision-reflexe', 'assistant') }
 
 Write-Titre "Installation d'Embryon"
 Write-Host "Dépôt   : $RepoRoot"

@@ -28,6 +28,7 @@ n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la c
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
+# assistant = "mtp-gemma-4-26B-A4B-it.gguf"   # devine les mots suivants : écriture plus rapide, si la carte a la place
 # mmproj = "mmproj-gemma-4-26B-A4B-it-F16.gguf"   # lecture d'images (~1,2 Go, chargé au premier /image)
 
 # Modèle réflexe : Gemma 4 E4B en 8 bits (~8,2 Go).
@@ -66,6 +67,9 @@ veille = true                # se renseigner la nuit sur les sujets nouveaux du 
 veille_sujets = 0            # 0 = elle décide selon sa journée (seuls le matériel et le temps bornent)
 delegation_ngl = 0           # couches d'E4B (second niveau) sur la carte quand il répond
 sans_censure = false         # reporté à la fin du projet (Jérémie, 25/12) : Gemma d'origine
+licences_nc = false          # sources libres : écarter les licences « pas d'usage commercial » (NC)
+licences_nd = false          # … et « pas de modification » (ND)
+donnees_sans_accord = false  # vrai = données libres sans ton accord (jamais de programme ni de modèle). À changer par toi seul.
 
 # Mémoire : modèle d'embeddings multilingue (~0,6 Go) pour retrouver les souvenirs par le sens.
 [memory]
@@ -111,7 +115,7 @@ actif = true                 # la lumière flotte sur le bureau dès l'ouverture
 peau = "lumiere"             # apparence : dossier apps/embryon-ui/ui/avatar/peaux/<peau>/
 taille = 220                 # côté de sa fenêtre (pixels)
 coin = "bas-droite"          # où elle se repose
-regarder_ecran = true        # interrupteur de l'écran allumé au démarrage (elle le regarde par périodes)
+regarder_ecran = false       # écran en direct : ton accord, gardé jusqu'à ce que tu le coupes (voyant ou réglages)
 curiosite = 0.5              # 0 = sage, 1 = très curieuse
 regard_eveil_s = [60, 240]   # elle regarde l'écran pendant une durée tirée entre ces bornes…
 regard_veille_s = [180, 900] # …puis se met en « veille de l'écran » pendant une durée tirée ici

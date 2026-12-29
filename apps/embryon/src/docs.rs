@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use embryon_core::Config;
 use embryon_llm::Engine;
 use embryon_runtime::docs::{add_file, collect, recall};
-use embryon_runtime::index::{load_embedder_model, prepare_index};
+use embryon_runtime::index::{load_embedder_model, prepare_index, sens};
 
 use crate::coffre;
 
@@ -95,7 +95,8 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
             if let Some(e) = embedder.as_mut() {
                 prepare_index(cfg, &mut memory, e)?;
             }
-            for h in recall(&memory, embedder.as_mut(), &question, 5, 1.0)? {
+            let sens = sens(embedder.as_mut(), &question)?;
+            for h in recall(&memory, sens.as_deref(), &question, 5, 1.0)? {
                 println!("--- {} ---\n{}\n", h.title, h.text);
             }
         }

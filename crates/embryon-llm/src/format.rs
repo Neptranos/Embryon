@@ -110,7 +110,8 @@ impl Famille {
             // canal : les couper trop tôt leur fait rater la réponse.
             (0, Self::Gemma4 { pensee_vide: false }) => (max_tokens / 2).max(64),
             (0, _) => 64,
-            (b, _) => b.max(64),
+            // Toujours garder autant de place pour la réponse que pour la réflexion.
+            (b, _) => b.min(max_tokens / 2).max(64),
         }
     }
 
@@ -195,6 +196,10 @@ impl Famille {
 
     /// Résultat d'un outil. `images` : marqueurs d'images à joindre. Gemma 4 poursuit dans le
     /// même tour ; Qwen4 ferme le sien et en ouvre un autre.
+    ///
+    /// Gemma 4 n'a appris les images que dans un message de l'utilisateur : posée dans son
+    /// propre tour, une capture d'écran lui faisait parfois rendre `<eos>` et rien d'autre (vu
+    /// 2 fois sur 4 sur la RX 6900 XT, 26/12).
     pub(crate) fn resultat_outil(
         self,
         nom: &str,
@@ -203,9 +208,13 @@ impl Famille {
         r: Reflexion,
     ) -> String {
         match self {
-            Self::Gemma4 { .. } => {
-                format!("{}{images}", tools::render_response(nom, resultat))
-            }
+            Self::Gemma4 { .. } if images.is_empty() => tools::render_response(nom, resultat),
+            Self::Gemma4 { .. } => format!(
+                "{}<turn|>\n<|turn>user\n{images}[Image rendue par l'outil {nom}, pas envoyée par \
+                 l'utilisateur : regarde-la et continue de répondre à sa demande.]<turn|>\n{}",
+                tools::render_response(nom, resultat),
+                self.ouvrir_reponse(r)
+            ),
             Self::Qwen4 => {
                 let texte = match resultat {
                     Value::String(s) => s.clone(),
@@ -216,6 +225,14 @@ impl Famille {
                     self.ouvrir_reponse(r)
                 )
             }
+        }
+    }
+
+    /// Résultat d'un outil quand un nouveau message le suit aussitôt : le tour reste à fermer.
+    pub(crate) fn resultat_clos(self, nom: &str, resultat: &Value) -> String {
+        match self {
+            Self::Gemma4 { .. } => tools::render_response(nom, resultat),
+            Self::Qwen4 => format!("<|im_end|>\n<|im_start|>tool\n{resultat}\n"),
         }
     }
 
@@ -280,6 +297,18 @@ mod tests {
         );
         assert!(f.ouvrir_reponse(PENSE).ends_with("<think>"));
         assert!(f.commence_en_pensee(PENSE) && !f.commence_en_pensee(DIRECT));
+    }
+
+    #[test]
+    fn image_d_un_outil_dans_un_message_a_part() {
+        let f = Famille::Gemma4 { pensee_vide: true };
+        let t = f.resultat_outil("regarder_ecran", &json!("ok"), "IMG\n", DIRECT);
+        let (outil, suite) = t.split_once("<turn|>\n<|turn>user\nIMG\n[").unwrap();
+        assert_eq!(
+            outil,
+            tools::render_response("regarder_ecran", &json!("ok"))
+        );
+        assert!(suite.ends_with("]<turn|>\n<|turn>model\n<|channel>thought\n<channel|>"));
     }
 
     #[test]

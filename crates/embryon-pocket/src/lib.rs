@@ -14,6 +14,7 @@ pub mod config;
 pub mod defaults;
 pub mod download;
 pub mod model;
+pub mod phonon;
 pub mod rng;
 pub mod text;
 pub mod tokenizer;

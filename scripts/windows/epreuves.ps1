@@ -31,8 +31,14 @@ if (Test-Path $EmbryonExe) {
 }
 if (-not $aJour) { & (Join-Path $PSScriptRoot 'installer.ps1') -Etapes embryon }
 & (Join-Path $PSScriptRoot 'bac-a-sable.ps1')
-& (Join-Path $PSScriptRoot 'evolution.ps1')
+# Seules la journée et l'endurance s'exercent la nuit : un examen ou un duel se passe des
+# exercices d'entraînement (plus de 1 Go), et la mémoire reste au modèle.
+$nuit = @($Demande | Where-Object { $_ -in 'tout', 'journee', 'endurance' }).Count -gt 0
+& (Join-Path $PSScriptRoot 'evolution.ps1') -RustSeulement:(-not $nuit)
 & (Join-Path $PSScriptRoot 'examen.ps1') -Serveur:(($Demande -contains 'duel') -or ($Demande -contains '--serveur'))
+
+# Rend à Windows la mémoire de la préparation : ce script reste ouvert pendant les tests.
+[GC]::Collect()
 
 Write-Titre 'Tests'
 $ErrorActionPreference = 'Continue'

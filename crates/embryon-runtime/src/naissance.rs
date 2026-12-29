@@ -33,10 +33,11 @@ const SANS_OBJET: &[&str] = &[
     "modifier_charte",
     "revenir_charte",
     "expliquer_mon_humeur",
+    "habitudes",
 ];
 
 /// Groupes d'outils qu'elle ne perçoit pas comme des capacités.
-const HORS_DE_VUE: &[&str] = &["taches", "charte", "humeur", "avatar"];
+const HORS_DE_VUE: &[&str] = &["taches", "charte", "humeur", "avatar", "monde"];
 
 /// Un coffre neuf et son code de secours.
 pub fn creer_coffre(
@@ -185,11 +186,32 @@ impl Eveil {
 
     /// Ce qu'elle perçoit en tournant son attention vers elle ou vers ce qui l'entoure. `None` :
     /// l'appel n'est pas pour elle.
-    pub fn appel(&self, call: &ToolCall) -> Option<ToolOutput> {
+    pub fn appel(&self, call: &ToolCall, cfg: &Config, tools: &dyn ToolBox) -> Option<ToolOutput> {
         if call.name != OUTIL_REGARD || self.invite.is_none() {
             return None;
         }
-        let vu = self.inventaire.regarder(call.str("vers").unwrap_or(""));
+        // Mesuré maintenant : la machine et ce qui est ouvert changent.
+        let mut autour = self.inventaire.clone();
+        let mesures = embryon_esprit::machine(&cfg.home).join(" ; ");
+        let mesures: Vec<&str> = (mesures.split(" ; "))
+            .filter(|m| !m.starts_with("temps disponible"))
+            .collect();
+        autour.ajouter(
+            "la machine",
+            Nature::Accessoire,
+            &mesures.join(" ; "),
+            Acces::Libre,
+        );
+        let ouvertes = tools.applications_ouvertes();
+        if !ouvertes.is_empty() {
+            autour.ajouter(
+                "les applications ouvertes",
+                Nature::Accessoire,
+                &ouvertes.join(", "),
+                Acces::Libre,
+            );
+        }
+        let vu = autour.regarder(call.str("vers").unwrap_or(""));
         Some(ToolOutput::ok(
             "a tourné son attention",
             serde_json::json!({ "resultat": vu }),
@@ -210,10 +232,9 @@ impl Eveil {
     }
 
     /// Les descriptions d'outils, de même.
-    pub fn outils(&self, mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    pub fn outils(&self, specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        let mut specs = self.adapter(specs);
         if self.invite.is_some() {
-            // Un passé qu'elle n'a pas, et une charte qu'elle n'a pas encore lue.
-            specs.retain(|s| !SANS_OBJET.contains(&s.name.as_str()) && s.name != OUTIL_REGARD);
             specs.push(ToolSpec::new(
                 OUTIL_REGARD,
                 "Tourne ton attention vers toi-même ou vers ce qui t'entoure, et perçois ce qui \
@@ -225,6 +246,15 @@ impl Eveil {
                      impression de tout",
                 )],
             ));
+        }
+        specs
+    }
+
+    /// Des outils tels qu'elle peut les connaître : sans le prénom qu'elle ignore, ni pendant la
+    /// naissance ceux d'un passé qu'elle n'a pas ou d'une charte qu'elle n'a pas encore lue.
+    pub fn adapter(&self, mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        if self.invite.is_some() {
+            specs.retain(|s| !SANS_OBJET.contains(&s.name.as_str()) && s.name != OUTIL_REGARD);
         }
         for s in &mut specs {
             s.description = self.consigne(&s.description);

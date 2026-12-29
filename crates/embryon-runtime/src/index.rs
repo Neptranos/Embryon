@@ -26,6 +26,11 @@ pub fn load_embedder_model<'e>(cfg: &Config, engine: &'e Engine) -> Option<Model
     }
 }
 
+/// Vecteur de sens d'un texte, à calculer une fois puis à donner à chaque recherche.
+pub fn sens(embedder: Option<&mut Embedder<'_>>, texte: &str) -> Result<Option<Vec<f32>>> {
+    embedder.map(|e| e.embed(texte)).transpose()
+}
+
 /// Fixe la dimension de l'index et calcule les vecteurs manquants.
 pub fn prepare_index(cfg: &Config, mem: &mut Memory, e: &mut Embedder<'_>) -> Result<()> {
     let name = cfg.memory.embedding_model.to_string_lossy().into_owned();

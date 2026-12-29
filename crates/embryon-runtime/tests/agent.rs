@@ -217,9 +217,73 @@ fn stop_arrete_la_reponse_et_la_suivante_repart() {
     // Le suivant est lu normalement, jusqu'à la limite de place.
     e.envoyer(3, "Reprends.");
     let (texte, occupe, interrompue) = e.reponse(3);
-    assert!(!interrompue && !texte.is_empty() && occupe < 8192);
+    assert!(!interrompue && occupe < 8192);
+    // Coupée faute de place, elle a continué seule dans un contexte résumé.
+    assert!(texte.chars().count() > 8192, "{}", texte.chars().count());
     e.agent.send(Request::Reset);
     e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn jamais_de_reponse_vide() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("muet");
+    let e = Essai::ouvrir(config(&d, "muet.gguf"), true);
+    for i in 1..=2 {
+        e.envoyer(i, "Regarde mon écran.");
+        let (texte, _, interrompue) = e.reponse(i);
+        assert!(!interrompue && texte.contains("pas réussi"), "« {texte} »");
+    }
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn apres_une_panne_la_discussion_reprend() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("panne");
+    let cfg = config(&d, "bavard.gguf");
+    Essai::ouvrir(cfg.clone(), true).fermer();
+    let c = {
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        let c = m.new_conversation().unwrap();
+        m.set_meta("message_en_cours", &format!("[{c}, \"Raconte.\"]"))
+            .unwrap();
+        c
+    };
+    let e = Essai::ouvrir(cfg, false);
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversation { .. }));
+    match v.last() {
+        Some(Event::Conversation { id, messages, .. }) => {
+            assert_eq!((*id, messages.len()), (c, 2));
+        }
+        _ => unreachable!(),
+    }
+    // Elle répond dans cette discussion.
+    e.envoyer(1, "Reprends.");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { .. }));
+    e.agent.send(Request::ListConversations { query: None });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
+    assert!(matches!(v.last(), Some(Event::Conversations { courante, .. }) if *courante == c));
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn fermer_sans_mot_de_passe() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("sans-mdp");
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(config(&d, "bavard.gguf"), false, None, move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::Quit);
+    let vus: Vec<Event> = rx.iter().collect();
+    assert!(vus.iter().any(|e| matches!(e, Event::Closed { .. })));
     let _ = std::fs::remove_dir_all(d);
 }
 

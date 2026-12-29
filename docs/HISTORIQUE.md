@@ -83,6 +83,15 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
 - Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les
   noms que les tests importent (défaut trouvé pendant le premier duel, notes Python et Rust de ce jour-là annulées).
+- **Tous les aspects** (demande du 26/12, PR suivante) : photos et figures (BLINK, MathVision), documents (DUDE, ChartQAPro,
+  QuALITY, 20 documents français inventés faute de jeu libre), vidéos (Perception Test, 16 images datées par vidéo).
+- La garde de la carte suspend `llama-server` environ deux secondes quand elle chauffe. Le programme repère ces arrêts
+  (`/health` ne répond plus), les retire de la vitesse et les affiche. Avant cette PR, ils étaient comptés dans `duree`.
+- À 2 048 jetons de réflexion, des réponses étaient coupées : poser à 8 192. `comparer` réunit les deux et garde la plus longue.
+- **Tests longs de Gemma 4** (26/12) : l'examen sans `--serveur` passe par le vrai moteur d'Embryon, images comprises, à
+  température 1 comme dans une vraie discussion (`--temperature` pour changer). La journée pose trois problèmes
+  difficiles et refuse toute réponse vide ou coupée.
+- Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
 
@@ -123,6 +132,21 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
   place le Shaderc du kit Vulkan. La CI retire Python avant de compiler.
 - **Jamais relue** : d'une question à l'autre, seul le nouveau message est lu (test `la_conversation_n_est_jamais_relue`),
   sauf quand le contexte est plein (résumé). Avec Qwen4, tout relire coûte ~17 s à 9 200 tokens.
+
+## Agir dans les applications du PC (26/12, branche `claude/project-thread-9skflb`)
+
+Demande de Jérémie après l'essai : une main et une souris dans tout Windows, applications en arrière-plan comprises,
+sans connecteur par application. Remplace la règle « l'avatar ne lance jamais de programme » pour ce qu'il demande.
+
+- `embryon-bureau` : liste des fenêtres (`fenetres.rs`), lecture et actions par UI Automation (`win/uia.rs`), lecteurs par
+  les commandes multimédias de Windows (`win/medias.rs`), menu Démarrer (`win/lancer.rs`), souris et clavier (`win/saisie.rs`).
+  `bureau.rs` enchaîne trouver, juger, demander, agir, vérifier ; il se teste sans Windows (faux `Mains`).
+- Trois outils, toujours chargés pour éviter un aller-retour : `applications`, `lire_application`, `agir_application`.
+- Barrières (`garde.rs`) : l'absence de souris protégeait jusque-là les cartes d'accord et `embryon.toml`. Refus sans
+  accord possible pour ses fenêtres et celles de ses enfants, ses dossiers, les terminaux, la coquille de Windows, les outils
+  d'administration, les mots de passe. La cible est relue après la réponse de Jérémie, avant d'agir.
+- Un texte lu dans une application (ou une page web) rend toute action dans une AUTRE application soumise à accord.
+- Interrupteur « Applications », allumé au départ. Coupé, tout est refusé, sans carte.
 
 ## Phase 1 — Fondations
 
@@ -377,6 +401,12 @@ Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps 
 - Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
 - Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
 
+## Sources libres choisies par elle (26/12, branche `claude/project-thread-cwl5c5`)
+
+- `embryon-evolution/src/sources.rs` : lecture de licence (CC0/domaine public, CC BY, BY-SA, libres, données ouvertes ; NC et ND écartées par défaut, `[evolution] licences_nc` / `licences_nd`), registre (clé coffre `sources_libres`) avec décision et pourquoi pour chaque site, fiche média (lien + description + licence, jamais le fichier).
+- Veille : un site inconnu est examiné d'après le pied de page de la page lue ; ses pages vont dans la base de savoir seulement s'il est retenu. Pages qui recopient l'examen écartées (`Index::examen`, 13 mots). Plus rien de rangé si le disque passe sous `disque_min_mo`.
+- Entraînement : inchangé, seul le vérifiable entraîne ; ces contenus sont du savoir à consulter.
+
 ## Phase 6 — Avatar (fil parallèle, branche `claude/project-thread-52s7mx`)
 
 Basée sur la branche de la phase 5 (PR #4). **Apparence choisie par Jérémie (16/12)** : une boule de
@@ -404,6 +434,7 @@ et la couleur varient très légèrement selon son état. Aperçu : `docs/images
 | **Couleurs de sa voix** (26/12, décision de Jérémie) : couleurs de base = vert d'eau doux, bleu canard adouci, bleu-vert doux (`VOIX_DE_BASE`), choisies automatiquement selon son humeur ; elle reste libre (paramètre `couleur_voix` de changer_apparence, n'importe quelle couleur, nuance/intensité/saturation/luminosité). Voix forte et basse distinguées par la forme et le rythme (rayons qui jaillissent + ondes / anneau calme avec contour fin, lisible sur blanc). Vert pastel abandonné. Réflexion : indigo inchangé | fait, testé |
 | **Apparence libre** (26/12, Jérémie : « elle est libre », forme cohérente seulement) : cadre élargi (taille 0,75-1,3, 48 rayons, couronne 0,3-2,5…) et nouveaux réglages : cœur, ondulation, rythme (≤ 3 Hz), opacité, douceur, irrégularité et sens des rayons, portée des étincelles, ovale léger, ampleur de la voix, vitesse des transitions (`apparence.rs`, `Sortie::libre`, peau). Valables aussi dans ses gestes. Vérifié : rien n'atteint le bord de la fenêtre au pire réglage | fait, testé |
 | **Météo dans l'humeur** (25/12, accord de Jérémie) : `[avatar] ville` (vide par défaut = aucune requête ; sa ville va dans la config locale de son PC, jamais dans le dépôt). `ui/avatar/meteo.js` lit Open-Meteo ~1 fois/heure (CSP : seulement api/geocoding-api.open-meteo.com) → `Meteo::ressenti` déplace l'humeur de repos et un peu la clarté. Plus tard : suivre sa position (téléphone) | fait, testé |
+| **Corps autonome** (26/12, essai réel de Jérémie : « l'avatar n'est pas autonome ; c'est son corps ») : cause, ses gestes et son humeur ne passaient que par un appel d'outil du modèle, et pendant une conversation elle restait dans son coin (activité « réfléchit/parle » ⇒ but = coin). Ajout de `elan.rs` : réflexes composés sur le moment, sans le modèle (accueil, contentement, déception, curiosité, effort, vie au repos), tirés au hasard dans leurs amplitudes et colorés par l'humeur, avec des moments calmes ; elle va aussi d'elle-même se poser ailleurs. Tout ce qu'elle lit sur son corps est à la première personne, et une note « Mon corps : je suis en bas à droite, lumière bleu-vert, je réfléchis » est jointe à chaque message. Rien de plus sur la carte | fait, testé (Linux) ; à voir sur son PC |
 
 **Pixel 8a (phase 7), prévu sans être développé** : le cerveau (`embryon-avatar`) se compile pour Android
 tel quel ; la peau se dessine dans une WebView superposée (permission « afficher par-dessus les autres
@@ -455,6 +486,45 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
   mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
 - **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
 
+## Retours de l'essai du 26/12 : navigateur et écran en direct
+
+- **Navigateur qui bloquait.** Deux causes. (1) Le port DevTools de WebView2 s'ouvre avant l'onglet : l'ancien code créait
+  alors un onglet invisible et le pilotait, et la fenêtre restait vide. Il attend maintenant le vrai onglet (15 s au
+  plus). L'onglet pouvait aussi rester caché en 10 × 10 pixels si la page donnait sa place pendant sa création : la place
+  est relue et redemandée. (2) Brave Search répondait par une vérification anti-robot que l'outil prenait pour des
+  résultats. `obstacles.rs` reconnaît vérification, refus, connexion demandée et page vide ; jamais contournés, signalés
+  dans le panneau, et la recherche passe au moteur suivant (Qwant, Bing, DuckDuckGo, Wikipédia). Après deux échecs de
+  suite, l'outil dit à Embryon de ne plus insister. Fin de chargement : `networkAlmostIdle`. Délais : 30 s pour le site,
+  5 s pour une lecture JavaScript (refaite tant que la page charge). Essai du vrai onglet en CI
+  (`EMBRYON_ESSAI_NAVIGATEUR=1`) et sur le PC : 5 étapes sur 5, la lenteur (9 s) vient des connexions du PC.
+- **Écran en direct** (`apps/embryon-ui/src/ecran_direct.rs`). Un aperçu 64 × 36 deux fois par seconde ; quand plus de
+  2 % change, l'image entière est reprise une fois l'écran calmé (JPEG 1280 px, en mémoire vive). Fenêtre au premier plan
+  notée à chaque changement. Ses fenêtres devant : la fenêtre juste dessous est capturée par xcap, même cachée, sauf si
+  elle est privée. Image et changements joints à chaque message, écrit ou dit (la caméra passe avant). Délais relevés
+  chaque minute dans le journal.
+- **Accord pour l'écran.** Le voyant écran allumé par Jérémie est enregistré (`avatar.regarder_ecran`, désormais coupé
+  par défaut) ; seule la fenêtre l'écrit, aucun outil d'Embryon ne le peut.
+
+## Images à la volée (26/12)
+
+Demande de Jérémie : des images à la volée, sur tout sujet (« tu demandes la météo ? une icône de soleil »), comme
+principe et non comme règle. C'est donc elle qui juge quand voir aide, sans table de sujets
+(`embryon-runtime/src/illustrations.rs`).
+
+- **Deux moyens légers, le cœur reste chargé** : `![texte](émoji)` affiché en grand par la police de Windows 11
+  (aucune bibliothèque d'icônes à embarquer, et le modèle connaît déjà tous les symboles), et un bloc `svg` dessiné
+  pendant qu'il s'écrit. `creer_image` reste pour le réaliste : il faut décharger le cœur.
+- **Sûreté** (`ui/dessins.js`) : dessin nettoyé par DOMPurify, puis montré dans une balise `<img>` en `data:`. Le
+  navigateur n'y lance aucun script et n'y charge rien. `<use>` est écarté (imbriqué, il peut figer la page).
+- **Sans clignoter** : la balise `<img>` est gardée d'une mise en forme à l'autre, seule son adresse change.
+- **Voix** : les dessins et les icônes ne se disent pas. Au passage, un bloc de code était lu à voix haute ligne par
+  ligne : le découpage en phrases séparait les ``` du reste. `SentenceSplitter` retient maintenant qu'il y est.
+
+- **Défaut trouvé par la CI, sans lien avec les images** : quand elle intervient et qu'il se tait aussitôt, le détecteur
+  rapide entend encore sa voix un moment ; elle suspendait sa phrase, parfois pour de bon. Elle ne cède maintenant que
+  s'il y a eu du son après la seconde et demie de politesse (`Listener::parle_apres_politesse`). Reproduit avec les
+  vrais modèles : 5 suspensions à tort sur 20 essais avant, 0 sur 14 après ; s'il continue, elle se tait toujours.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
@@ -483,3 +553,81 @@ Pour la phase 5 : `llama-finetune-lora` accepte `--lora <adaptateur existant>` (
   maintenant à la réponse suivante. L'essai d'intervention ne dépend plus des pauses de la voix de synthèse.
 - 2026-12-26 : voix : un « Attends ! » très bref n'était pas entendu environ une fois sur cinq en simulation. Détecteur
   rapide plus sensible, et mot isolé transcrit sous trois cadrages (`Listener::ordre_bref`) : 84 essais sur 84.
+
+## Apprendre n'importe quel sujet (26/12, PR 16)
+
+Jérémie : « Tout domaine ou fonctionnement que je cite n'est que principe ». Plutôt qu'un cas de plus,
+un seul mécanisme (`embryon-evolution/src/objectifs.rs`, `donnees.rs`, `embryon-runtime/src/objectifs.rs`) :
+
+- **Objectif** : un sujet libre, une raison (demande de Jérémie, projet, lacune constatée, curiosité) qui
+  pèse dans le partage du temps (4/3/2/1), un plan qu'elle écrit elle-même : découvrir, retenir, pratiquer,
+  entraîner un expert. Pas d'expert sans moyen de vérifier : elle retient en mémoire à la place.
+- **Découvrir n'a pas besoin d'examen** : une fiche de veille suffit, ce qu'elle a lu reste en mémoire.
+- **Recettes de données** (`exercices/donnees/<id>.toml`) écrites par elle : jeu Hugging Face, licence lue,
+  champs question/réponse/choix, contrôle nombre/texte/choix. Lecteur et vérification génériques : aucun jeu
+  codé à la main. Un cinquième de chaque jeu, tiré par empreinte, est son examen à elle (jamais pratiqué) ;
+  les questions proches de `exercices/examen/` sont écartées ; les jeux d'examen connus sont refusés.
+- **Garder ou abandonner** : atteint à 85 % (10 questions au moins) ; abandon après 3 mesures sans gain de
+  5 points, sauf une demande de Jérémie, où elle le lui dit au lieu d'abandonner.
+- **Nuit** : un quart de la séance va à ses objectifs ouverts ; la veille creuse aussi ses objectifs, même
+  sans échange nouveau dans la journée.
+- **Barrière** (décision de Jérémie du 26/12 : « au départ, je dois tout valider ») : tout téléchargement,
+  données comprises, attend son accord, sur une carte qui dit quoi, pourquoi, d'où, licence, taille, risque ;
+  les demandes d'un même objectif sont regroupées, et l'objectif continue avec ce qu'elle a déjà. Lui seul
+  peut lever la barrière pour les données (`[evolution] donnees_sans_accord` dans `embryon.toml`) ; programmes
+  et modèles restent soumis à son accord. Un test vérifie que ses outils ne peuvent pas écrire ce fichier et
+  qu'aucun code n'écrit ce réglage. Téléchargement par `scripts/windows/donnees.ps1` (API des lignes de
+  Hugging Face, données seulement, SHA-256 relevée à côté).
+- Chemins détournés vérifiés : le bac à sable WASI ne voit que `/travail` (et la bibliothèque de
+  l'interprète en lecture seule) ; Rust compile avec des arguments fixes, sans macro procédurale ; ses
+  outils de fichiers n'acceptent que des chemins relatifs dans ses projets ; elle ne pose aucune variable
+  d'environnement de l'application (`EMBRYON_CONFIG`, `EMBRYON_HOME`) ; ses clics passent par le port de
+  débogage de l'onglet du navigateur, dont le profil WebView2 est séparé de la fenêtre principale (sans
+  port) ; la main dans Windows (`embryon-bureau`) refuse ses propres fenêtres, ses dossiers, les terminaux et
+  les outils d'administration (`garde.rs`). Trou fermé : un compilateur appris tourne sur le PC, donc
+  il n'est accepté que pour un langage dont on sait que la compilation n'exécute pas de code (C, C++, Go,
+  Zig, Odin, Swift, Kotlin, MoonBit, Grain : `langages::COMPILATION_SANS_EXECUTION`) ; tous les autres,
+  inconnus compris, s'apprennent en interprète WebAssembly.
+- Dans la conversation : outil « apprendre » (`objectifs::outil`). Noter un sujet ne demande rien ; une recette
+  montre la carte d'accord. Une demande née la nuit est annoncée une fois (`objectifs::note_a_dire`).
+
+## Tâches plus rapides et réponse vide (26/12, après l'essai au casque)
+
+Jérémie : « il me paraît très long sur certaines tâches ». Trois causes dans le code, sans mesure sur sa carte :
+
+- **Réflexion** : jusqu'à 2 048 tokens, soit 25 s de silence. Elle dépend maintenant du message
+  (`contexte::reflexion_pour`), vaut 0 à l'oral sauf sujet ardu, 256 après un outil, et s'arrête si elle tourne
+  en rond.
+- **Outils** : chaque groupe ajouté faisait relire toute la conversation. Il est annoncé avec le message suivant
+  (`ajouter_groupe`).
+- **Essais ratés** : un appel déjà raté est refusé, et trois échecs arrêtent la recherche.
+
+À l'oral, elle dit tout de suite ce qu'elle fait (`voix.rs`, `annonce_orale`). Le journal note par étape les
+tokens lus, réfléchis et écrits, et les durées, sans aucun texte.
+
+- **Réponse vide après « Regarde mon écran »** : Gemma rendait `<eos>` comme seul token (2 passages sur 4 sur le
+  PC). L'image était dans le tour du modèle, alors que son gabarit ne la prévoit que dans un tour de
+  l'utilisateur : elle y est maintenant. Cause probable, à confirmer sur la carte. Une réponse vide est de toute
+  façon relancée une fois, puis dite.
+- **Petit modèle d'écriture** (`embryon-llm/src/predire.rs`, `mtp-gemma-4-26B-A4B-it.gguf`) : il devine un token,
+  le cœur le vérifie. Branché s'il reste 900 Mo sur la carte, débranché sous 400 Mo, avant de raccourcir le
+  contexte.
+- **Écran en direct** : la note part avec chaque message, l'image seulement s'il parle de ce qui est à l'écran.
+  Carte pleine, le lecteur d'images est sur le processeur : une image par message ferait attendre à chaque réponse.
+
+## Conscience de son monde, habitudes (26/12)
+
+Après son premier essai, Jérémie : « il manque de conscience de son environnement… le monde informatique
+dans lequel il vit » et « l'avatar, c'est son corps ». `embryon-esprit/src/conscience.rs` sépare « moi »
+(corps de lumière, voix, oreilles, yeux, regard, mémoire, cerveau, à la première personne, description du
+corps commune avec l'avatar) de « autour de moi » (machine, outils, fenêtres non privées, projets, limites,
+droits). Une panne se remarque seule (délai dépassé ou deux échecs) ; elle prévient dès 5 s d'attente.
+L'invite ne reçoit qu'une ligne, et seulement quand quelque chose change ; le reste se lit à la demande.
+`habitudes.rs` : ses habitudes à lui par simples comptes, sans le modèle (démarrage, action d'avant,
+tranche de deux heures) ; établie à 70 % sur 3 jours ; proposée d'abord, faite seule après son oui, tue
+après un non, oubliée sous 40 %. Coffre, clé `habitudes_routines`, visible et effaçable.
+Branchement (`embryon-runtime/src/monde.rs`) : état noté après les outils du navigateur, de l'écran, de la caméra et
+des applications (un refus de Jérémie n'est pas une panne), outils `mon_environnement` et `habitudes`. Les
+applications ouvertes sont relevées une fois par minute quand personne ne parle, par leur nom seul, sans les fenêtres
+privées, et seulement si l'interrupteur « Applications » est allumé. Une habitude acceptée est faite une fois par jour
+au plus.

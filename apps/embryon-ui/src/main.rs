@@ -12,7 +12,10 @@
 mod affichage;
 mod appareils;
 mod avatar;
+mod bureau;
 mod creation;
+mod ecran_direct;
+mod essai_nav;
 mod hello;
 mod humeur;
 mod medias;
@@ -77,7 +80,7 @@ fn agent_send(
                 pieces.lock().unwrap().image = Some(i.clone());
             }
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
-            let (note_vision, image) = vision.joindre(image);
+            let (note_vision, image) = vision.joindre(&text, image);
             let contexte = humeur::reunir([
                 avatar.message_envoye(&text),
                 note_vision,
@@ -99,10 +102,13 @@ fn agent_send(
 /// refusée, pour que l'outil qui l'attend rende la main.
 #[tauri::command]
 fn agent_stop(
+    app: tauri::AppHandle,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     approbations: tauri::State<'_, Arc<Approbations>>,
 ) {
+    // En premier : elle a peut-être la souris.
+    bureau::arreter(&app);
     agent.send(Request::Stop);
     voix.se_taire();
     creation::annuler(None);
@@ -212,11 +218,14 @@ fn capteurs_etat(capteurs: tauri::State<'_, Arc<Capteurs>>) -> Vec<EtatCapteur> 
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn capteur_basculer(
     capteurs: tauri::State<'_, Arc<Capteurs>>,
     agent: tauri::State<'_, AgentHandle>,
     voix: tauri::State<'_, Arc<Voix>>,
     vision: tauri::State<'_, Arc<VisionDirecte>>,
+    ecran: tauri::State<'_, Arc<ecran_direct::EcranDirect>>,
+    reglages: tauri::State<'_, FichierReglages>,
     capteur: Capteur,
     allume: bool,
 ) {
@@ -224,6 +233,18 @@ fn capteur_basculer(
     match capteur {
         Capteur::Micro => voix.actualiser(),
         Capteur::Camera => vision.suivre_interrupteur(),
+        Capteur::Ecran => {
+            // L'accord de Jérémie vaut jusqu'à ce qu'il le coupe, redémarrages compris.
+            // Seul ce bouton de la fenêtre l'écrit : Embryon n'a aucun outil pour cela.
+            if let Err(e) = embryon_core::reglages::changer(
+                &reglages.0,
+                "avatar.regarder_ecran",
+                &serde_json::Value::Bool(allume),
+            ) {
+                tracing::warn!("écran : accord non enregistré : {e:#}");
+            }
+            ecran.suivre_interrupteur();
+        }
         _ => {}
     }
     agent.send(Request::Journal {
@@ -538,7 +559,7 @@ fn main() {
                 handle.clone(),
                 capteurs.clone(),
             );
-            if cfg.avatar.actif && cfg.avatar.regarder_ecran {
+            if cfg.avatar.regarder_ecran {
                 capteurs.basculer(Capteur::Ecran, true);
             }
             if let Err(e) = avatar.creer_fenetres(dossier_webview(&cfg)) {
@@ -568,7 +589,13 @@ fn main() {
             }
             let pieces: creation::PiecesPartagees = Default::default();
             let nav = NavHolder::new(cfg.navigateur.clone(), approbations.clone(), handle.clone());
+            if essai_nav::demande() {
+                essai_nav::lancer(nav.clone(), handle.clone(), cfg.home.clone());
+            }
+            let main = bureau::Main::default();
+            app.manage(main.arret());
             let tools = Outils {
+                main,
                 capteurs: capteurs.clone(),
                 approbations: approbations.clone(),
                 nav: nav.clone(),
@@ -587,6 +614,10 @@ fn main() {
             };
 
             let vision = VisionDirecte::new(cfg.perception.clone(), capteurs.clone());
+            let ecran = ecran_direct::EcranDirect::new(capteurs.clone(), cfg.avatar.clone());
+            vision.brancher_ecran(ecran.clone());
+            ecran.suivre_interrupteur();
+            app.manage(ecran);
             let humeur = Arc::new(humeur::Humeur::new());
             let mut cfg_voix = cfg_voix;
             cfg_voix.en_cours = cfg.fenetre.interventions;

@@ -1,4 +1,6 @@
 //! Synthèse vocale hors ligne, sur le processeur, en français :
+//! - Phonon 40M de Gradium (successeur de Pocket TTS), voix Coralie par défaut et Tiphaine,
+//!   choisies par Jérémie le 2026-12-26 ;
 //! - Pocket TTS de Kyutai (voix française « Estelle »), choisie par Jérémie le 2026-12-25 ;
 //! - Supertonic 3 (Supertone, MIT) via sherpa-onnx, l'ancienne voix (F5), gardée en secours
 //!   si Pocket TTS manque ou ne se charge pas.
@@ -42,6 +44,7 @@ impl Speech {
 }
 
 enum Engine {
+    Phonon(Box<embryon_pocket::phonon::Phonon>),
     Pocket(Box<embryon_pocket::Pocket>),
     Supertonic(OfflineTts),
 }
@@ -58,6 +61,12 @@ impl Synthesizer {
     /// Charge le moteur choisi (`moteur` de la section `[voix]`) ; si Pocket TTS ne se charge
     /// pas, l'ancienne voix Supertonic prend le relais.
     pub fn load(cfg: &VoiceConfig) -> Result<Self> {
+        if cfg.moteur == "phonon" {
+            match Self::load_phonon(cfg) {
+                Ok(s) => return Ok(s),
+                Err(e) => tracing::warn!("Phonon indisponible, voix Estelle à la place : {e:#}"),
+            }
+        }
         if cfg.moteur != "supertonic" {
             match Self::load_pocket(cfg) {
                 Ok(s) => return Ok(s),
@@ -67,6 +76,39 @@ impl Synthesizer {
             }
         }
         Self::load_supertonic(cfg)
+    }
+
+    fn load_phonon(cfg: &VoiceConfig) -> Result<Self> {
+        let p = cfg.paths();
+        let voix: Vec<(String, std::path::PathBuf)> = crate::config::PHONON_VOIX
+            .iter()
+            .map(|(nom, id)| (nom.to_string(), p.phonon_voix(id)))
+            .collect();
+        let defaut = crate::config::PHONON_VOIX
+            .iter()
+            .position(|(nom, _)| *nom == cfg.voix_phonon)
+            .unwrap_or(0);
+        let phonon = embryon_pocket::phonon::Phonon::load(
+            &p.dir.join(crate::config::PHONON_DIR),
+            "fr",
+            &voix,
+            crate::config::PHONON_VOIX[defaut].0,
+            true,
+            None,
+        )?;
+        Ok(Self {
+            engine: Engine::Phonon(Box::new(phonon)),
+            voice: defaut as i32,
+            speed: 1.0,
+            steps: 1,
+        })
+    }
+
+    /// Nom de la voix en cours (Phonon), pour lui demander de changer.
+    fn phonon_voix(&self) -> Option<&'static str> {
+        crate::config::PHONON_VOIX
+            .get(self.voice.max(0) as usize)
+            .map(|(nom, _)| *nom)
     }
 
     fn load_pocket(cfg: &VoiceConfig) -> Result<Self> {
@@ -120,9 +162,10 @@ impl Synthesizer {
         self.voice = voice;
     }
 
-    /// Nombre de voix du moteur (Pocket TTS : une seule, Estelle).
+    /// Nombre de voix du moteur (Phonon : Coralie puis Tiphaine ; Pocket TTS : Estelle seule).
     pub fn num_voices(&self) -> i32 {
         match &self.engine {
+            Engine::Phonon(_) => crate::config::PHONON_VOIX.len() as i32,
             Engine::Pocket(_) => 1,
             Engine::Supertonic(t) => t.num_speakers(),
         }
@@ -131,6 +174,7 @@ impl Synthesizer {
     /// Nom du moteur chargé, pour les journaux et l'auto-test.
     pub fn engine_name(&self) -> &'static str {
         match &self.engine {
+            Engine::Phonon(_) => "Phonon 40M",
             Engine::Pocket(_) => "Pocket TTS (Estelle)",
             Engine::Supertonic(_) => "Supertonic 3",
         }
@@ -139,6 +183,16 @@ impl Synthesizer {
     /// Synthétise une phrase (ou un court paragraphe) en français.
     pub fn speak(&self, text: &str) -> Result<Speech> {
         let tts = match &self.engine {
+            Engine::Phonon(_) => {
+                let mut samples = Vec::new();
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let sample_rate =
+                    self.speak_stream(text, &stop, &mut |c: &[f32]| samples.extend_from_slice(c))?;
+                return Ok(Speech {
+                    samples,
+                    sample_rate,
+                });
+            }
             Engine::Pocket(p) => {
                 return Ok(Speech {
                     samples: p.speak(text)?,
@@ -170,6 +224,7 @@ impl Synthesizer {
     /// Fréquence du son produit.
     pub fn sample_rate(&self) -> u32 {
         match &self.engine {
+            Engine::Phonon(p) => p.sample_rate(),
             Engine::Pocket(p) => p.sample_rate(),
             Engine::Supertonic(t) => t.sample_rate() as u32,
         }
@@ -185,6 +240,13 @@ impl Synthesizer {
         on_chunk: &mut (dyn FnMut(&[f32]) + Send),
     ) -> Result<u32> {
         match &self.engine {
+            Engine::Phonon(p) => {
+                p.speak_stream(text, self.phonon_voix(), stop, &mut |c: &[f32]| {
+                    on_chunk(c);
+                    Ok(())
+                })?;
+                Ok(p.sample_rate())
+            }
             Engine::Pocket(p) => {
                 p.speak_stream(text, stop, &mut |c: &[f32]| {
                     on_chunk(c);

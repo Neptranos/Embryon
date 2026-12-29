@@ -15,6 +15,7 @@ sysinfo.workspace = true
 embryon-sandbox.workspace = true
 embryon-evolution.workspace = true
 embryon-memory.workspace = true
+base64.workspace = true
 flate2 = "1"
 # Lecture de gpqa_diamond.csv (textes sur plusieurs lignes entre guillemets).
 csv = "1"

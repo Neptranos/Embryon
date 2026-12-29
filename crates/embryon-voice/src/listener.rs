@@ -313,6 +313,18 @@ impl Listener {
         debut + (POLITESSE_S * SAMPLE_RATE as f32) as usize
     }
 
+    /// Quand elle intervient, il finit souvent son mot puis se tait, et le détecteur
+    /// l'entend encore un moment : elle ne lui cède la parole que s'il y a eu du son depuis.
+    fn parle_apres_politesse(&self) -> bool {
+        let Intervention::Dite(d) = self.intervention else {
+            return true;
+        };
+        let depuis = self.pos.saturating_sub(self.fin_politesse(d));
+        let debut = self.history.len().saturating_sub(depuis);
+        let recent: Vec<f32> = self.history.iter().skip(debut).copied().collect();
+        voiced_frames(&recent, BARGE_GATE_DB).len() >= SAMPLE_RATE as usize / 20
+    }
+
     fn suivre_intervention(&mut self, joue: bool) {
         self.intervention = match self.intervention {
             Intervention::Annoncee(_) if joue => Intervention::Dite(self.pos),
@@ -497,7 +509,7 @@ impl Listener {
         if !self.barge_in {
             return Geste::Rien;
         }
-        let parole = self.rapide.detected();
+        let parole = self.rapide.detected() && self.parle_apres_politesse();
         let mut c = std::mem::take(&mut self.coupure);
         let g = c.avancer(ajout as f32 / SAMPLE_RATE as f32, joue, parole, || {
             let Some(p) = &self.print else {

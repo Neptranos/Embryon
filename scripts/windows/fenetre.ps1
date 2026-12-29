@@ -1,11 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Prépare le lancement de la fenêtre d'Embryon (appelé par EMBRYON.cmd).
+    Prépare la fenêtre d'Embryon (appelé par EMBRYON.cmd si les DLL de la voix manquent).
 
 .DESCRIPTION
-    - Met les DLL de sherpa-onnx (voix) à côté de embryon-fenetre.exe : sinon Windows prend
-      l'onnxruntime.dll de System32, plus ancienne et incompatible.
-    - Rafraîchit les listes de filtres des Shields si elles ont plus de 3 jours.
+    Met les DLL de sherpa-onnx (voix) à côté de embryon-fenetre.exe : sinon Windows prend
+    l'onnxruntime.dll de System32, plus ancienne et incompatible.
     Ne bloque jamais le lancement : un échec est seulement signalé.
 #>
 $ErrorActionPreference = 'Continue'
@@ -18,5 +17,3 @@ if (-not (Test-Path (Join-Path $Release 'sherpa-onnx-c-api.dll'))) {
     if ($src) { Copy-Item (Join-Path $src.DirectoryName '*.dll') $Release -Force }
     else { Write-Host "  ! DLL de la voix introuvables : relance INSTALLER.cmd." -ForegroundColor DarkYellow }
 }
-
-try { & (Join-Path $PSScriptRoot 'filtres.ps1') } catch { Write-Host "  ! Listes des Shields : $($_.Exception.Message)" -ForegroundColor DarkYellow }

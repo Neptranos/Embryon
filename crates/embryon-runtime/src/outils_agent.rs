@@ -1,6 +1,7 @@
 //! Outils que l'agent gère lui-même (ils touchent au coffre) : changer sa charte avec
 //! l'accord de Jérémie, et les tâches de fond qu'il lui confie.
 
+use embryon_core::Config;
 use embryon_evolution::taches::{Frequence, Taches};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_memory::Memory;
@@ -71,6 +72,36 @@ pub fn specs() -> Vec<ToolSpec> {
              de toi-même.",
             vec![],
         ),
+        ToolSpec::new(
+            "mon_environnement",
+            "Comment tu vas (ton corps, tes sens, ta mémoire) et ce qui t'entoure sur ce PC : \
+             machine, applications ouvertes, pannes, ce qui t'est fermé.",
+            vec![],
+        ),
+        ToolSpec::new(
+            "habitudes",
+            "Les habitudes de Jérémie que tu as remarquées. oui : il accepte que tu t'en charges ; \
+             non : il refuse ; oublier : l'effacer.",
+            vec![
+                ToolParam {
+                    choices: ["liste", "oui", "non", "oublier"].map(String::from).into(),
+                    ..ToolParam::required("quoi", ParamType::String, "Quoi faire")
+                },
+                ToolParam::optional("action", ParamType::String, "L'habitude, telle que dans la liste"),
+            ],
+        ),
+        ToolSpec::new(
+            "apprendre",
+            "Te donne un sujet à apprendre, n'importe lequel : tu le travailles pendant tes moments \
+             calmes et la nuit. À appeler quand Jérémie te le demande, ou de toi-même quand un sujet \
+             te manque ou t'intrigue. Rien n'est téléchargé sans son accord, sur une carte.",
+            vec![
+                ToolParam::required("sujet", ParamType::String, "Le sujet, en quelques mots"),
+                ToolParam::optional("raison", ParamType::String, "demande, projet, lacune ou curiosite"),
+                ToolParam::optional("contexte", ParamType::String, "Pourquoi, en une phrase"),
+                ToolParam::optional("recette", ParamType::String, "Exercices à télécharger, au format rendu par l'outil"),
+            ],
+        ),
     ]
 }
 
@@ -121,7 +152,12 @@ pub fn lire_taches(m: &Memory) -> Taches {
 }
 
 /// Exécute l'appel s'il est pour l'agent (`None` sinon).
-pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<ToolOutput> {
+pub fn call(
+    call: &ToolCall,
+    cfg: &Config,
+    m: &Memory,
+    tools: Option<&dyn ToolBox>,
+) -> Option<ToolOutput> {
     let r = match call.name.as_str() {
         "confier_tache" => {
             let consigne = call.str("consigne").unwrap_or_default();
@@ -290,6 +326,11 @@ pub fn call(call: &ToolCall, m: &Memory, tools: Option<&dyn ToolBox>) -> Option<
             }
         }
         "expliquer_mon_humeur" => crate::esprit::expliquer(m),
+        "mon_environnement" => crate::monde::environnement(cfg, m, tools),
+        "habitudes" => crate::monde::habitudes(m, call),
+        "apprendre" => crate::objectifs::outil(cfg, m, call, &|titre, texte| {
+            tools.is_some_and(|t| t.accord("telechargement", titre, texte))
+        }),
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| ToolOutput::erreur(format!("{e:#}"))))

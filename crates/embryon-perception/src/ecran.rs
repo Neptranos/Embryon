@@ -256,6 +256,41 @@ pub fn fenetre_active() -> Option<(String, String)> {
         })
 }
 
+/// Première fenêtre visible sous celles d'Embryon (ordre d'empilement de Windows),
+/// capturée même si elle est cachée derrière : (programme, titre, image). Une fenêtre
+/// privée n'est jamais capturée : seul son nom de programme est rendu, sans image.
+#[cfg(windows)]
+pub fn fenetre_derriere_moi(
+    prive: &dyn Fn(&str, &str) -> bool,
+) -> Option<(String, String, Option<ImageEcran>)> {
+    let moi = std::process::id();
+    let w = xcap::Window::all().ok()?.into_iter().find(|w| {
+        w.pid().map(|p| p != moi).unwrap_or(false)
+            && !w.is_minimized().unwrap_or(true)
+            && w.width().unwrap_or(0) >= 200
+            && w.height().unwrap_or(0) >= 150
+            && !w.title().unwrap_or_default().is_empty()
+    })?;
+    let programme = w.app_name().unwrap_or_default();
+    let titre = w.title().unwrap_or_default();
+    if prive(&programme, &titre) {
+        return Some((programme, String::new(), None));
+    }
+    let image = w
+        .capture_image()
+        .ok()
+        .map(|i| ImageEcran(image::DynamicImage::ImageRgba8(i)));
+    Some((programme, titre, image))
+}
+
+/// Fenêtre sous celles d'Embryon (Windows seulement pour l'instant).
+#[cfg(not(windows))]
+pub fn fenetre_derriere_moi(
+    _prive: &dyn Fn(&str, &str) -> bool,
+) -> Option<(String, String, Option<ImageEcran>)> {
+    None
+}
+
 /// Fenêtre au premier plan (Windows seulement pour l'instant).
 #[cfg(not(windows))]
 pub fn fenetre_active() -> Option<(String, String)> {

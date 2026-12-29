@@ -6,8 +6,11 @@ pub mod contexte;
 pub mod docs;
 pub mod esprit;
 pub mod evolution;
+pub mod illustrations;
 pub mod index;
+pub mod monde;
 pub mod naissance;
+pub mod objectifs;
 pub mod octets;
 pub mod outils;
 pub mod outils_agent;
@@ -29,5 +32,6 @@ pub fn options_chargement(spec: &ModelSpec) -> LoadOptions {
             (false, Some(n)) => ExpertsRam::Couches(n),
             (false, None) => ExpertsRam::Auto,
         },
+        sur_disque: false,
     }
 }

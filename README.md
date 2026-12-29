@@ -55,7 +55,7 @@ Au premier lancement, Embryon crée son **coffre chiffré** et affiche un **code
 | `crates/embryon-voice` | Rust → C++ | voix (sherpa-onnx) : réveil, reconnaissance, synthèse, empreinte |
 | `crates/embryon-naissance` | Rust | premier réveil, vies mises de côté |
 | `crates/embryon-pocket` | Rust | voix « Estelle » (Pocket TTS de Kyutai), sans réseau |
-| `crates/embryon-perception`, `-browser`, `-sandbox`, `-images`, `-medias`, `-avatar` | Rust | capteurs et appareils, navigateur, bac à sable WASM, images et vidéos, lecture de documents, avatar |
+| `crates/embryon-perception`, `-browser`, `-sandbox`, `-images`, `-medias`, `-avatar`, `-bureau` | Rust | capteurs et appareils, navigateur, bac à sable WASM, images et vidéos, lecture de documents, avatar, actions dans les applications du PC |
 | `apps/embryon-ui` | Rust + JS | la fenêtre (`embryon-fenetre`, Tauri 2) et l'avatar |
 | `apps/embryon-voix` | Rust | conversation vocale en console |
 | `apps/embryon` | Rust | l'exécutable `embryon` en ligne de commande |
