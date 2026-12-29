@@ -720,8 +720,12 @@ impl Voix {
             VoiceEvent::StrangerIgnored { .. } => EvVoix::VoixInconnue,
             VoiceEvent::Error(message) => EvVoix::Erreur { message },
             VoiceEvent::Overheard(_) => EvVoix::Endormie,
-            VoiceEvent::Speaking => EvVoix::Parle { oui: true },
+            VoiceEvent::Speaking => {
+                crate::ambiance::elle_joue(true);
+                EvVoix::Parle { oui: true }
+            }
             VoiceEvent::SpokenDone => {
+                crate::ambiance::elle_joue(false);
                 let mut e = self.etat.lock().unwrap();
                 if std::mem::take(&mut e.veille_apres) {
                     if let Some(s) = e.session.clone() {

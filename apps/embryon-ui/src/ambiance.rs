@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use embryon_llm::{ParamType, ToolParam, ToolSpec};
 use embryon_perception::ambiance::{
     empreinte, niveau_db, Detecteur, Familiarite, Repertoire, Segment, Voix, FREQUENCE,
 };
@@ -40,6 +41,11 @@ const MAX_REMARQUES: usize = 10;
 const ENTRE_ANALYSES: Duration = Duration::from_millis(1200);
 /// La sortie du PC est « active » au-dessus de ce niveau (dB).
 const SORTIE_ACTIVE_DB: f32 = -50.0;
+/// Deux signalements à son état d'esprit au moins à cet intervalle : les premiers jours, tout
+/// est nouveau.
+const ENTRE_SIGNAUX: Duration = Duration::from_secs(120);
+/// Après la fin de ses sons, l'écho dans la pièce est encore d'elle.
+const ECHO: Duration = Duration::from_millis(1500);
 
 /// Catégories qui ne disent rien d'un son précis.
 const VAGUES: &[&str] = &[
@@ -89,6 +95,8 @@ struct Etat {
     /// Son durable en cours (musique dans la pièce, aspirateur…) et son début.
     durable: Option<(String, Instant)>,
     repertoire_change: bool,
+    /// Dernier son signalé à son état d'esprit.
+    signale: Option<Instant>,
 }
 
 pub struct Ambiance {
@@ -105,6 +113,47 @@ pub struct Ambiance {
 
 /// L'écoute de la fenêtre (une seule), pour joindre sa note depuis l'écrit comme depuis la voix.
 static ECOUTE: std::sync::OnceLock<Arc<Ambiance>> = std::sync::OnceLock::new();
+
+/// Elle parle ou joue un son ; ou bien l'instant où elle a fini.
+static SES_SONS: Mutex<(bool, Option<Instant>)> = Mutex::new((false, None));
+
+/// Début (`true`) ou fin de ses propres sons : elle ne les prend pas pour un bruit de la pièce.
+pub fn elle_joue(oui: bool) {
+    *SES_SONS.lock().unwrap() = (oui, Some(Instant::now()));
+}
+
+fn vient_d_elle() -> bool {
+    let (joue, quand) = *SES_SONS.lock().unwrap();
+    joue || quand.is_some_and(|t| t.elapsed() < ECHO)
+}
+
+/// Outils : ses sons connus, à nommer ou à oublier.
+pub fn specs() -> Vec<ToolSpec> {
+    let numero = || {
+        ToolParam::required(
+            "numero",
+            ParamType::Integer,
+            "Numéro du son, donné par ton écoute ou par sons_connus",
+        )
+    };
+    vec![
+        ToolSpec::new(
+            "sons_connus",
+            "Les bruits que tu as retenus chez Jérémie, avec leur numéro et leur nom.",
+            vec![],
+        ),
+        ToolSpec::new(
+            "nommer_son",
+            "Donne son nom à un bruit retenu, quand Jérémie te dit ce que c'était ou que tu l'as \
+             compris : tu le reconnaîtras.",
+            vec![
+                numero(),
+                ToolParam::required("nom", ParamType::String, "Ce que c'est, en français"),
+            ],
+        ),
+        ToolSpec::new("oublier_son", "Oublie un bruit retenu.", vec![numero()]),
+    ]
+}
 
 /// Note de l'écoute à joindre au message qui part, s'il y a quelque chose à dire.
 pub fn note() -> Option<String> {
@@ -195,6 +244,7 @@ impl Ambiance {
 
     fn boucle(self: &Arc<Self>) -> anyhow::Result<()> {
         let micro = embryon_voice::micro::open(FREQUENCE as u32)?;
+        elle_joue(false);
         // Ce que joue le PC : la sortie par défaut (musique, vidéos) et, si elle est autre,
         // celle de sa voix et de ses sons (`[voix] output_device`, un casque par exemple).
         let mut sorties = Vec::new();
@@ -273,6 +323,9 @@ impl Ambiance {
             .first()
             .map(|(n, p)| (n.as_str(), *p))
             .unwrap_or(("", 0.0));
+        if vient_d_elle() {
+            return;
+        }
         // Le PC joue du son et ce son lui ressemble : c'est le PC (ou sa propre voix).
         if pc && (peut_venir_du_pc(top) || seg.saillance < 18.0) {
             return;
@@ -333,6 +386,20 @@ impl Ambiance {
         };
         tracing::debug!("ambiance : {:?} en {} ms", r, debut.elapsed().as_millis());
         let _ = self.app.emit("ambiance", &r);
+        if e.signale.is_none_or(|t| t.elapsed() > ENTRE_SIGNAUX) {
+            e.signale = Some(Instant::now());
+            if let Some(a) = self.agent.lock().unwrap().as_ref() {
+                a.send(Request::Facteur {
+                    source: "sons autour de moi".into(),
+                    texte: format!(
+                        "à {}, tu as entendu « {} » (son n° {})",
+                        r.heure, r.quoi, r.id
+                    ),
+                    valable_min: 10,
+                    evenement: true,
+                });
+            }
+        }
         e.remarques.push_back(r);
         while e.remarques.len() > MAX_REMARQUES {
             e.remarques.pop_front();
@@ -406,11 +473,9 @@ impl Ambiance {
         ))
     }
 
-    // Les trois fonctions suivantes sont prêtes pour les outils nommer_son, oublier_son et
-    // sons_connus, que le fil de l'audit branche dans outils.rs.
+    // Outils nommer_son, oublier_son et sons_connus.
 
     /// Donne un nom à un son retenu (ce que Jérémie a dit, ou ce qu'elle a trouvé).
-    #[allow(dead_code)]
     pub fn nommer(&self, id: u32, nom: &str) -> anyhow::Result<String> {
         let ok = self.repertoire.lock().unwrap().nommer(id, nom);
         if !ok {
@@ -425,7 +490,6 @@ impl Ambiance {
     }
 
     /// Oublie un son retenu.
-    #[allow(dead_code)]
     pub fn oublier(&self, id: u32) -> anyhow::Result<String> {
         if !self.repertoire.lock().unwrap().oublier(id) {
             anyhow::bail!("aucun son n° {id} retenu");
@@ -436,7 +500,6 @@ impl Ambiance {
     }
 
     /// Sons retenus, les plus entendus d'abord.
-    #[allow(dead_code)]
     pub fn sons_connus(&self) -> String {
         let r = self.repertoire.lock().unwrap();
         let mut v: Vec<_> = r.sons.iter().collect();
@@ -458,5 +521,20 @@ impl Ambiance {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ses_propres_sons_ne_sont_pas_des_bruits() {
+        elle_joue(true);
+        assert!(vient_d_elle());
+        elle_joue(false);
+        assert!(vient_d_elle(), "l'écho est encore d'elle");
+        std::thread::sleep(ECHO + Duration::from_millis(50));
+        assert!(!vient_d_elle());
     }
 }

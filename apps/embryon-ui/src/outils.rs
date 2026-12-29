@@ -6,7 +6,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use embryon_browser::{Navigateur, PageLue, Shields};
 use embryon_core::{Approbations, BrowserConfig, PerceptionConfig};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
@@ -743,6 +743,25 @@ impl Outils {
                 let intention = call.str("intention").unwrap_or_default();
                 let statut = voix.exprimer(intention, geste, call.str("moment"))?;
                 ToolOutput::ok("un son", json!({"statut": statut}))
+            }
+            "nommer_son" | "oublier_son" | "sons_connus" => {
+                let Some(a) = crate::ambiance::ecoute() else {
+                    return Ok(ToolOutput::erreur("ton écoute n'est pas disponible"));
+                };
+                let numero = || -> Result<u32> {
+                    let n = call.args.get("numero").and_then(|v| v.as_u64());
+                    Ok(u32::try_from(n.context("numéro du son manquant")?)?)
+                };
+                let statut = match call.name.as_str() {
+                    "nommer_son" => {
+                        let nom = call.str("nom").unwrap_or_default().trim();
+                        anyhow::ensure!(!nom.is_empty(), "nom manquant");
+                        a.nommer(numero()?, nom)?
+                    }
+                    "oublier_son" => a.oublier(numero()?)?,
+                    _ => a.sons_connus(),
+                };
+                ToolOutput::ok("bruits retenus", json!({"statut": statut}))
             }
             "se_mettre_en_veille" => {
                 let ecoutait = self
@@ -1647,6 +1666,7 @@ impl ToolBox for Outils {
         ];
         v.extend(crate::appareils::specs());
         v.extend(crate::bureau::specs());
+        v.extend(crate::ambiance::specs());
         v.push(crate::medias::spec());
         if !self.voix_cfg.parole() {
             v.push(crate::langage::outil());

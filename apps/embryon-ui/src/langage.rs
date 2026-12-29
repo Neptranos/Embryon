@@ -166,7 +166,8 @@ pub fn outil() -> ToolSpec {
                 ..ToolParam::optional(
                     "moment",
                     ParamType::String,
-                    "Moment où il partira tout seul",
+                    "À remplir quand ce son est pour un moment précis (« reveil » : quand \
+                     Jérémie t'appelle) ; sinon il n'est joué que maintenant",
                 )
             },
         ],

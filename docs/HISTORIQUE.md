@@ -683,8 +683,9 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
 - **Sons du PC.** La sortie audio par défaut est écoutée en « loopback » : pendant qu'elle joue, ce qui ressemble à
   de la musique ou à de la parole (sa propre voix comprise) est attribué au PC.
 - **Ce qu'elle en fait.** Ce qu'elle a remarqué part avec le message suivant (écrit ou dit), sous forme de note ;
-  elle choisit d'en parler ou non. Fonctions prêtes pour les outils `nommer_son`, `oublier_son`, `sons_connus` et
-  pour signaler un son marquant à son état d'esprit : à brancher par le fil de l'audit (agent.rs, outils.rs).
+  elle choisit d'en parler ou non. Outils `sons_connus`, `nommer_son`, `oublier_son`. Un son remarqué est aussi un
+  facteur de son état d'esprit (`Request::Facteur`, au plus un toutes les 2 min) : elle peut y réagir d'elle-même. Ses
+  propres sons, et leur écho pendant 1,5 s, ne comptent pas comme des bruits.
 
 ## Tour complet avant l'essai au casque (30/12)
 

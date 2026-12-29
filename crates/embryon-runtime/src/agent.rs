@@ -126,6 +126,15 @@ pub enum Request {
     /// Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     SetMeta { key: String, value: String },
+    /// Ce qu'elle vient de percevoir (un bruit autour de Jérémie…) : pris en compte par son
+    /// état d'esprit, qui choisit d'y réagir ou non. Jamais envoyé par l'interface web.
+    #[serde(skip_deserializing)]
+    Facteur {
+        source: String,
+        texte: String,
+        valable_min: i64,
+        evenement: bool,
+    },
     /// Coup d'œil de l'avatar : l'écran (JPEG) et la consigne, lus dans une session à
     /// part (la conversation n'en garde rien). Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
@@ -285,6 +294,7 @@ impl Signaux {
                 | Request::Journal { .. }
                 | Request::Meta { .. }
                 | Request::SetMeta { .. }
+                | Request::Facteur { .. }
                 | Request::CoupDOeil { .. }
                 | Request::Brouillon { .. }
         )
@@ -421,6 +431,7 @@ fn unlock_loop(
                 }),
             Request::Quit => return None,
             Request::Journal { .. }
+            | Request::Facteur { .. }
             | Request::CoupDOeil { .. }
             | Request::Brouillon { .. }
             | Request::Stop => continue,
@@ -2534,6 +2545,20 @@ fn run(
                             memory.set_meta(&key, &value)?
                         }
                         Request::SetMeta { .. } => {}
+                        Request::Facteur {
+                            source,
+                            texte,
+                            valable_min,
+                            evenement,
+                        } => {
+                            embryon_esprit::poser_facteur(
+                                &memory,
+                                &source,
+                                &texte,
+                                Some(valable_min),
+                                evenement,
+                            )?;
+                        }
                         Request::Quit => return Err(anyhow::anyhow!("__quit__")),
                         Request::Unlock { .. }
                         | Request::Create { .. }

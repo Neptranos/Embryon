@@ -211,6 +211,12 @@ pub const GROUPES: &[Groupe] = &[
         ],
     },
     Groupe {
+        nom: "bruits",
+        quoi: "nommer, revoir ou oublier les bruits que tu as retenus chez Jérémie",
+        outils: &["nommer_son", "oublier_son", "sons_connus"],
+        mots: &["bruit", "ce son", "un son", "c'etait", "entendu", "eternu"],
+    },
+    Groupe {
         nom: "apprentissage",
         quoi: "te donner un sujet à apprendre, t'exercer dessus",
         outils: &["apprendre"],
@@ -736,6 +742,14 @@ pub fn borner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn les_bruits_ont_leur_groupe() {
+        for o in ["nommer_son", "oublier_son", "sons_connus"] {
+            let g = GROUPES.iter().find(|g| g.outils.contains(&o));
+            assert_eq!(g.map(|g| g.nom), Some("bruits"));
+        }
+    }
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
