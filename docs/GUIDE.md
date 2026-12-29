@@ -24,7 +24,9 @@ Pour changer de cœur : `coeur = "qwen4"` ou `coeur = "gemma4"` (par défaut) da
 - Documents, programmes, tableaux, images et vidéos s'affichent dans la discussion **et** existent comme vrais
   fichiers dans `<données>\documents` : boutons **Ouvrir** et **Dossier**, **PDF** pour les textes.
 - Un programme ou une page web s'essaie sur place, dans un cadre isolé, sans Internet ni accès à tes fichiers.
-- Une image prend environ une minute, une vidéo 5 à 15. La carte graphique lui est réservée pendant ce temps :
+- Elle illustre ses réponses d'elle-même quand voir aide : une icône tout de suite, ou un dessin qui apparaît trait
+  par trait pendant qu'elle l'écrit. Dis-lui « plus de dessins », « moins », ou « ajoute ceci au dessin ».
+- Une image (photo, réaliste) prend environ une minute, une vidéo 5 à 15. La carte graphique lui est réservée pendant ce temps :
   Embryon reprend ensuite, regarde l'image et la corrige si besoin. Le bouton **Annuler** arrête tout de suite.
 
 ## Ce qu'elle fait seule, ce qu'elle te demande

@@ -455,6 +455,21 @@ main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes model
   mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
 - **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
 
+## Images à la volée (26/12)
+
+Demande de Jérémie : des images à la volée, sur tout sujet (« tu demandes la météo ? une icône de soleil »), comme
+principe et non comme règle. C'est donc elle qui juge quand voir aide, sans table de sujets
+(`embryon-runtime/src/illustrations.rs`).
+
+- **Deux moyens légers, le cœur reste chargé** : `![texte](émoji)` affiché en grand par la police de Windows 11
+  (aucune bibliothèque d'icônes à embarquer, et le modèle connaît déjà tous les symboles), et un bloc `svg` dessiné
+  pendant qu'il s'écrit. `creer_image` reste pour le réaliste : il faut décharger le cœur.
+- **Sûreté** (`ui/dessins.js`) : dessin nettoyé par DOMPurify, puis montré dans une balise `<img>` en `data:`. Le
+  navigateur n'y lance aucun script et n'y charge rien. `<use>` est écarté (imbriqué, il peut figer la page).
+- **Sans clignoter** : la balise `<img>` est gardée d'une mise en forme à l'autre, seule son adresse change.
+- **Voix** : les dessins et les icônes ne se disent pas. Au passage, un bloc de code était lu à voix haute ligne par
+  ligne : le découpage en phrases séparait les ``` du reste. `SentenceSplitter` retient maintenant qu'il y est.
+
 ## Feuille de route (mise à jour du 2026-12-15)
 
 1. Fondations · 2. MVP texte + image + mémoire · 3. Voix · 4. Perception et actions ·
