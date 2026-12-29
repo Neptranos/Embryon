@@ -33,6 +33,9 @@
   Une nouvelle action passe par `garde.rs`, avec un test du refus. Les applications lancées le sont par `explorer.exe` :
   un enfant d'Embryon compterait parmi ses propres fenêtres. Une action partie n'est jamais refaite à la souris (elle
   cliquerait deux fois). Chromium ne construit son contenu accessible qu'à la première lecture : attendre.
+- Chromium et Electron (Claude, Tidal) : fenêtre réduite, aucun contenu accessible ; fenêtre entièrement couverte,
+  contenu périmé. `Montree` (`win/saisie.rs`) la rend visible un instant sans lui donner le clavier, prévient Chromium
+  par `NotifyWinEvent`, puis la remet à sa place. Un simple changement d'empilement ne suffit pas.
 
 ## Points de vigilance CI
 
