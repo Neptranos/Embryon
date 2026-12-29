@@ -10,6 +10,7 @@ use crate::garde::{raccourci, Acte, Element, Garde, Genre, Verdict};
 use crate::mains::{Commande, Continuer, Installee, Mains, Placement, Reprise};
 use crate::texte::{ressemblance, simplifier};
 
+const INCHANGE: &str = "aucun changement visible : vérifie avant de recommencer";
 /// Éléments rendus au modèle par lecture.
 const MAX_ELEMENTS: usize = 80;
 /// Texte rendu au modèle par lecture, en caractères.
@@ -418,7 +419,7 @@ impl<M: Mains> Bureau<M> {
     ) -> Result<Fait> {
         let cle = |e: &Element| (e.nom.clone(), e.genre.nom(), e.etat.clone());
         let connus: HashSet<_> = avant.iter().map(cle).collect();
-        let mut effet = json!("aucun changement visible : vérifie avant de recommencer");
+        let mut effet = json!(INCHANGE);
         for _ in 0..6 {
             self.mains.attendre(150);
             let fenetres = self.mains.fenetres()?;
@@ -661,24 +662,49 @@ impl<M: Mains> Bureau<M> {
         }
         let a = self.installee(application)?;
         self.lancer(&a, accord)?;
+        // Un écran de démarrage n'est pas l'application : la même fenêtre doit tenir une seconde et
+        // montrer de quoi agir. Certaines n'ont rien d'accessible : cinq secondes au plus pour elles.
+        let (mut hwnd, mut tenue) = (0, 0);
         for _ in 0..60 {
             self.mains.attendre(250);
             self.verifier()?;
             let maintenant = self.mains.fenetres()?;
-            if let Some(f) = maintenant
+            let Some(f) = maintenant
                 .iter()
-                .find(|f| !f.a_moi && !toutes.iter().any(|x| x.hwnd == f.hwnd))
-            {
-                return fait(
-                    format!("lance {}", a.nom),
-                    json!({"statut": "lancée", "application": f.programme, "titre": f.titre}),
-                );
+                .rev()
+                .filter(|f| !f.a_moi && !toutes.iter().any(|x| x.hwnd == f.hwnd))
+                .max_by_key(|f| {
+                    ressemblance(&a.nom, &f.programme).max(ressemblance(&a.nom, &f.titre))
+                })
+            else {
+                continue;
+            };
+            tenue = if f.hwnd == hwnd { tenue + 1 } else { 0 };
+            hwnd = f.hwnd;
+            if tenue < 4 || (tenue < 20 && !self.repond(f)) {
+                continue;
             }
+            return fait(
+                format!("lance {}", a.nom),
+                json!({"statut": "lancée", "application": f.programme, "titre": f.titre}),
+            );
         }
         bail!(
             "{} est lancée, mais aucune fenêtre n'est apparue en 15 s",
             a.nom
         )
+    }
+
+    /// Montre-t-elle déjà de quoi agir ? Une fenêtre que les barrières interdisent de lire ne se
+    /// lit pas ici non plus : elle passe pour prête.
+    fn repond(&mut self, f: &Fenetre) -> bool {
+        if let Verdict::Interdit(_) = self.garde.juger(&Acte::Lire, f, None) {
+            return true;
+        }
+        self.mains.elements(f).is_ok_and(|v| {
+            v.iter()
+                .any(|e| e.actif && !matches!(e.genre, Genre::Texte | Genre::Autre))
+        })
     }
 
     fn installee(&mut self, nom: &str) -> Result<Installee> {
@@ -735,8 +761,14 @@ impl<M: Mains> Bureau<M> {
             bail!("aucun lecteur ne répond : dis quelle application utiliser");
         }
         // Pas de lecteur connu de Windows : le bouton de l'application elle-même.
+        let jouaient: Vec<String> = lecteurs
+            .iter()
+            .filter(|l| l.joue)
+            .map(|l| l.id.clone())
+            .collect();
         let toutes = self.mains.fenetres()?;
-        if choisir(&toutes, application).is_none() {
+        let lancee = choisir(&toutes, application).is_none();
+        if lancee {
             if c != Commande::Lecture {
                 bail!("{application} n'est pas ouverte");
             }
@@ -745,6 +777,18 @@ impl<M: Mains> Bureau<M> {
         // Une application qui vient de démarrer met quelques secondes à montrer ses boutons.
         for _ in 0..20 {
             self.verifier()?;
+            // Elle peut reprendre seule, ou se déclarer à Windows en démarrant.
+            if lancee {
+                let lecteurs = self.mains.lecteurs().unwrap_or_default();
+                if let Some(l) = lecteurs
+                    .iter()
+                    .find(|l| ressemblance(application, &l.id) > 0)
+                {
+                    if l.joue || self.par_windows(&l.id, c, &l.titre)? {
+                        return self.confirmee(&l.id);
+                    }
+                }
+            }
             let f = self.fenetre(application)?;
             if let Verdict::Interdit(r) = self.garde.juger(&Acte::Lire, &f, None) {
                 bail!(r);
@@ -763,11 +807,61 @@ impl<M: Mains> Bureau<M> {
                 )?;
                 let k = self.continuer.clone();
                 self.mains.cliquer(&f, &e, false, &k)?;
-                return self.apres(&f, &tous, statut(c).to_owned(), "bouton de l'application");
+                if c != Commande::Lecture {
+                    return self.apres(&f, &tous, statut(c).to_owned(), "bouton de l'application");
+                }
+                if let Some(id) = self.joue_enfin(application, &jouaient, lancee)? {
+                    return self.confirmee(&id);
+                }
+                let mut r = self.apres(
+                    &f,
+                    &tous,
+                    "bouton lecture cliqué".into(),
+                    "bouton de l'application",
+                )?;
+                r.reponse["statut"] = json!("bouton lecture cliqué une fois");
+                if r.reponse["effet"] == INCHANGE {
+                    r.reponse["effet"] = json!("aucun changement visible");
+                }
+                r.reponse["musique"] = json!(
+                    "Windows ne la signale pas encore : l'application démarre peut-être. \
+                     Ne relance rien, dis-le à Jérémie"
+                );
+                return Ok(r);
             }
             self.mains.attendre(500);
         }
         bail!("aucun bouton pour cela dans {application} : lis l'application et clique sur ce qui convient")
+    }
+
+    /// Après un clic sur lecture : le lecteur qui s'est mis à jouer. Une application qui vient de
+    /// démarrer met plusieurs secondes à répondre ; sans cette attente, le modèle recommence.
+    fn joue_enfin(
+        &mut self,
+        application: &str,
+        jouaient: &[String],
+        lancee: bool,
+    ) -> Result<Option<String>> {
+        for _ in 0..if lancee { 50 } else { 10 } {
+            self.verifier()?;
+            let l = self.mains.lecteurs().unwrap_or_default().into_iter();
+            if let Some(l) = l
+                .filter(|l| l.joue)
+                .find(|l| ressemblance(application, &l.id) > 0 || !jouaient.contains(&l.id))
+            {
+                return Ok(Some(l.id));
+            }
+            self.mains.attendre(200);
+        }
+        Ok(None)
+    }
+
+    fn confirmee(&mut self, id: &str) -> Result<Fait> {
+        let titre = self.titre_du(id);
+        fait(
+            format!("musique : {id}"),
+            json!({"statut": statut(Commande::Lecture), "lecteur": id, "morceau": titre}),
+        )
     }
 
     /// Commande par Windows, puis vérifie. Faux si rien n'a changé.
@@ -907,7 +1001,11 @@ mod tests {
         change: bool,
         reprise: bool,
         question: bool,
+        /// Ce qui arrive pendant les attentes : (à la énième, quoi).
+        suite: Suite,
+        attentes: Arc<Mutex<u32>>,
     }
+    type Suite = Arc<Mutex<Vec<(u32, fn(&Faux))>>>;
     impl Faux {
         fn note(&self, g: impl Into<String>) {
             self.gestes.lock().unwrap().push(g.into());
@@ -1026,7 +1124,17 @@ mod tests {
             self.fenetres.lock().unwrap().push(fen(7, &a.nom));
             Ok(())
         }
-        fn attendre(&mut self, _: u64) {}
+        fn attendre(&mut self, _: u64) {
+            let n = {
+                let mut n = self.attentes.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            let quoi: Vec<_> = self.suite.lock().unwrap().clone();
+            for (_, q) in quoi.iter().filter(|(k, _)| *k == n) {
+                q(self);
+            }
+        }
     }
 
     fn fen(hwnd: isize, programme: &str) -> Fenetre {
@@ -1219,6 +1327,41 @@ mod tests {
             .is_err());
         assert!(b.applications().is_err());
         assert_eq!(f.gestes.lock().unwrap().len(), n);
+    }
+
+    /// Le premier démarrage de Tidal sur le PC de Jérémie : un écran de démarrage, puis la vraie
+    /// fenêtre, puis la musique plusieurs secondes après le clic.
+    #[test]
+    fn demarrage_lent_un_seul_clic() {
+        let f = faux(&[], &["Play"]);
+        let vraie: fn(&Faux) = |f| *f.fenetres.lock().unwrap() = vec![fen(8, "TIDAL")];
+        let joue: fn(&Faux) = |f| {
+            f.lecteurs.lock().unwrap().push(Lecteur {
+                id: "com.squirrel.TIDAL.TIDAL".into(),
+                titre: "Feeling Good".into(),
+                joue: true,
+            })
+        };
+        *f.suite.lock().unwrap() = vec![(3, vraie), (40, joue)];
+        let r = bureau(&f).agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert_eq!(r.reponse["statut"], "la musique joue");
+        assert_eq!(r.reponse["morceau"], "Feeling Good");
+        assert_eq!(*f.gestes.lock().unwrap(), ["lance TIDAL", "clic Play"]);
+
+        // Jamais confirmée : elle ne le prétend pas, et n'invite pas à recommencer.
+        let f = faux(&["TIDAL"], &["Play"]);
+        let r = bureau(&f).agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert_eq!(r.reponse["statut"], "bouton lecture cliqué une fois");
+        assert!(r.reponse["musique"]
+            .as_str()
+            .unwrap()
+            .contains("Ne relance rien"));
+
+        // Elle reprend seule en démarrant : aucun clic, qui la couperait.
+        let f = faux(&[], &["Lecture/pause"]);
+        *f.suite.lock().unwrap() = vec![(4, joue)];
+        bureau(&f).agir(&d("tidal", "lecture", ""), JAMAIS).unwrap();
+        assert_eq!(*f.gestes.lock().unwrap(), ["lance TIDAL"]);
     }
 
     #[test]
