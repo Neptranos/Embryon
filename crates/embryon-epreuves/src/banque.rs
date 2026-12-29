@@ -30,6 +30,9 @@ pub enum Famille {
     Francais,
     Outils,
     Images,
+    Photos,
+    Documents,
+    Videos,
 }
 
 /// Ce que mesure une famille. La polyvalence donne le même poids à chaque domaine.
@@ -41,16 +44,20 @@ pub enum Domaine {
     Francais,
     Outils,
     Images,
+    Documents,
+    Videos,
 }
 
 impl Domaine {
-    pub const TOUS: [Domaine; 6] = [
+    pub const TOUS: [Domaine; 8] = [
         Domaine::Code,
         Domaine::Raisonnement,
         Domaine::Sciences,
         Domaine::Francais,
         Domaine::Outils,
         Domaine::Images,
+        Domaine::Documents,
+        Domaine::Videos,
     ];
 
     pub fn nom(self) -> &'static str {
@@ -61,12 +68,14 @@ impl Domaine {
             Domaine::Francais => "français",
             Domaine::Outils => "outils",
             Domaine::Images => "images",
+            Domaine::Documents => "documents",
+            Domaine::Videos => "vidéos",
         }
     }
 }
 
 impl Famille {
-    pub const TOUTES: [Famille; 10] = [
+    pub const TOUTES: [Famille; 13] = [
         Famille::Concours,
         Famille::ExercismPython,
         Famille::ExercismRust,
@@ -77,6 +86,9 @@ impl Famille {
         Famille::Francais,
         Famille::Outils,
         Famille::Images,
+        Famille::Photos,
+        Famille::Documents,
+        Famille::Videos,
     ];
 
     /// Identifiant (ligne de commande, journal).
@@ -92,6 +104,9 @@ impl Famille {
             Famille::Francais => "francais",
             Famille::Outils => "outils",
             Famille::Images => "images",
+            Famille::Photos => "photos",
+            Famille::Documents => "documents",
+            Famille::Videos => "videos",
         }
     }
 
@@ -112,6 +127,11 @@ impl Famille {
             Famille::Francais => "Français : savoirs et langue (MMLU-ProX, questions maison)",
             Famille::Outils => "Choix et appel d'outils (BFCL)",
             Famille::Images => "Lecture d'écran et d'images (MMMU-Pro)",
+            Famille::Photos => "Photos et figures (BLINK, MathVision)",
+            Famille::Documents => {
+                "Documents : scans, graphiques, longs textes (DUDE, ChartQAPro, QuALITY, maison)"
+            }
+            Famille::Videos => "Vidéos (Perception Test)",
         }
     }
 
@@ -125,8 +145,18 @@ impl Famille {
             Famille::Gpqa => Domaine::Sciences,
             Famille::Francais => Domaine::Francais,
             Famille::Outils => Domaine::Outils,
-            Famille::Images => Domaine::Images,
+            Famille::Images | Famille::Photos => Domaine::Images,
+            Famille::Documents => Domaine::Documents,
+            Famille::Videos => Domaine::Videos,
         }
+    }
+
+    /// Demande-t-elle un lecteur d'images ?
+    pub fn visuelle(self) -> bool {
+        matches!(
+            self.domaine(),
+            Domaine::Images | Domaine::Documents | Domaine::Videos
+        )
     }
 
     /// Est-ce du code ?
@@ -143,7 +173,10 @@ impl Famille {
             | Famille::Gpqa
             | Famille::Neufs
             | Famille::Francais
-            | Famille::Images => 1536,
+            | Famille::Images
+            | Famille::Photos
+            | Famille::Documents
+            | Famille::Videos => 1536,
             Famille::Outils => 1024,
         }
     }
@@ -192,6 +225,17 @@ impl Famille {
                 "The image shows a question with its options. Think step by step, concisely. End \
                  with a line of the form: The answer is: X where X is the letter of one option."
             }
+            Famille::Photos | Famille::Documents => {
+                "Answer the question from the images or the text provided. Think step by step, \
+                 concisely. End with a line of the form: The answer is: X where X is only the \
+                 letter of the right option or, if there are no options, only the value asked for, \
+                 as short as possible."
+            }
+            Famille::Videos => {
+                "The images are frames taken at regular intervals from one video, in order, each \
+                 preceded by its time. Think step by step, concisely. End with a line of the form: \
+                 The answer is: X where X is the letter of one option."
+            }
         }
     }
 }
@@ -221,11 +265,22 @@ pub enum Correction {
     Lettre(char),
     /// Réponse courte : l'une de celles-ci, sans tenir compte des majuscules.
     Courte(Vec<String>),
+    /// Nombre, à une tolérance relative près (0 : au centième).
+    Nombre { valeur: f64, tolerance: f64 },
     /// Appels d'outils attendus, dans n'importe quel ordre : nom de l'outil, puis valeurs
     /// admises de chaque paramètre (`""` : peut manquer). Vide : aucun appel ne convient.
     Appels(Vec<BTreeMap<String, BTreeMap<String, Vec<Value>>>>),
     /// Correcteur officiel de reasoning-gym (question complète enregistrée).
     Neuf { jeton: String },
+}
+
+/// Une image jointe à une question.
+#[derive(Debug, Clone)]
+pub struct Image {
+    /// Texte placé juste avant (numéro de page, instant de la vidéo), ou rien.
+    pub legende: String,
+    /// JPEG, en base64.
+    pub jpeg: String,
 }
 
 /// Une épreuve.
@@ -236,8 +291,8 @@ pub struct Epreuve {
     /// Difficulté propre à la famille (cote Codeforces, niveau Exercism…), 0 si inconnue.
     pub niveau: i32,
     pub consigne: String,
-    /// Image jointe à la question (JPEG, en base64).
-    pub image: Option<String>,
+    /// Images jointes à la question, dans l'ordre.
+    pub images: Vec<Image>,
     /// Outils proposés, au format JSON d'OpenAI.
     pub outils: Vec<Value>,
     pub correction: Correction,
@@ -255,7 +310,7 @@ impl Epreuve {
             famille,
             niveau: 0,
             consigne,
-            image: None,
+            images: Vec::new(),
             outils: Vec::new(),
             correction: c,
             solution: String::new(),
@@ -347,6 +402,35 @@ struct LigneImage {
     reponse: char,
 }
 
+/// Ligne des fichiers `photos`, `documents` et `videos` : une image, ou une question qui en
+/// cite par leur clé (plusieurs questions peuvent porter sur le même document).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LigneVisuelle {
+    Image { cle: String, jpeg: String },
+    Question(Box<QuestionVisuelle>),
+}
+
+#[derive(Deserialize)]
+struct QuestionVisuelle {
+    id: String,
+    question: String,
+    images: Vec<String>,
+    #[serde(default)]
+    legendes: Vec<String>,
+    #[serde(default)]
+    choix: Vec<String>,
+    /// Lettre du bon choix, sinon nombre attendu, sinon réponses acceptées.
+    #[serde(default)]
+    reponse: Option<char>,
+    #[serde(default)]
+    nombre: Option<f64>,
+    #[serde(default)]
+    tolerance: f64,
+    #[serde(default)]
+    acceptees: Vec<String>,
+}
+
 /// Lit un fichier `.jsonl.gz`. Absent : liste vide.
 fn lignes<T: for<'a> Deserialize<'a>>(f: &Path) -> Result<Vec<T>> {
     if !f.is_file() {
@@ -379,7 +463,7 @@ fn concours(d: &Path) -> Result<Vec<Epreuve>> {
                     "Python 3 (```python block)"
                 }
             ),
-            image: None,
+            images: Vec::new(),
             outils: Vec::new(),
             correction: Correction::EntreeSortie {
                 rust: l.langage == "rust",
@@ -434,7 +518,7 @@ fn code(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
                 famille,
                 niveau: l.niveau,
                 consigne,
-                image: None,
+                images: Vec::new(),
                 outils: Vec::new(),
                 correction: if famille == Famille::ExercismRust {
                     Correction::TestsRust { tests: l.tests }
@@ -460,15 +544,20 @@ fn bbeh(d: &Path) -> Result<Vec<Epreuve>> {
         .collect())
 }
 
+/// La question, suivie de ses choix.
+fn avec_choix(mut question: String, choix: &[String]) -> String {
+    for (lettre, c) in ('A'..).zip(choix) {
+        question.push_str(if lettre == 'A' { "\n\n" } else { "\n" });
+        question.push_str(&format!("({lettre}) {c}"));
+    }
+    question
+}
+
 fn francais(d: &Path) -> Result<Vec<Epreuve>> {
     Ok(lignes::<LigneFrancais>(&d.join("francais.jsonl.gz"))?
         .into_iter()
         .map(|l| {
-            let mut consigne = l.question;
-            for (lettre, c) in ('A'..).zip(&l.choix) {
-                consigne.push_str(if lettre == 'A' { "\n\n" } else { "\n" });
-                consigne.push_str(&format!("({lettre}) {c}"));
-            }
+            let consigne = avec_choix(l.question, &l.choix);
             let correction = match l.reponse {
                 Some(r) => Correction::Lettre(r),
                 None => Correction::Courte(l.acceptees),
@@ -508,7 +597,10 @@ fn images(d: &Path) -> Result<Vec<Epreuve>> {
     Ok(lignes::<LigneImage>(&d.join("images.jsonl.gz"))?
         .into_iter()
         .map(|l| Epreuve {
-            image: Some(l.image),
+            images: vec![Image {
+                legende: String::new(),
+                jpeg: l.image,
+            }],
             ..Epreuve::nouvelle(
                 l.id,
                 Famille::Images,
@@ -517,6 +609,50 @@ fn images(d: &Path) -> Result<Vec<Epreuve>> {
             )
         })
         .collect())
+}
+
+fn visuelles(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
+    let (mut jpegs, mut questions) = (BTreeMap::new(), Vec::new());
+    for l in lignes::<LigneVisuelle>(&d.join(fichier))? {
+        match l {
+            LigneVisuelle::Image { cle, jpeg } => {
+                jpegs.insert(cle, jpeg);
+            }
+            LigneVisuelle::Question(q) => questions.push(*q),
+        }
+    }
+    questions
+        .into_iter()
+        .map(|q| {
+            let mut legendes = q.legendes.into_iter();
+            let images = q
+                .images
+                .iter()
+                .map(|cle| {
+                    Ok(Image {
+                        legende: legendes.next().unwrap_or_default(),
+                        jpeg: jpegs
+                            .get(cle)
+                            .with_context(|| format!("{} : image {cle} absente", q.id))?
+                            .clone(),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let correction = match (q.reponse, q.nombre) {
+                (Some(l), _) => Correction::Lettre(l),
+                (None, Some(valeur)) => Correction::Nombre {
+                    valeur,
+                    tolerance: q.tolerance,
+                },
+                (None, None) => Correction::Courte(q.acceptees),
+            };
+            let consigne = avec_choix(q.question, &q.choix);
+            Ok(Epreuve {
+                images,
+                ..Epreuve::nouvelle(q.id, famille, consigne, correction)
+            })
+        })
+        .collect()
 }
 
 /// Empreinte stable d'un texte (FNV-1a), pour des mélanges toujours identiques.
@@ -595,6 +731,9 @@ pub fn charger(dossier: &Path, famille: Famille) -> Result<Vec<Epreuve>> {
         Famille::Francais => francais(dossier)?,
         Famille::Outils => outils(dossier)?,
         Famille::Images => images(dossier)?,
+        Famille::Photos => visuelles(dossier, "photos.jsonl.gz", famille)?,
+        Famille::Documents => visuelles(dossier, "documents.jsonl.gz", famille)?,
+        Famille::Videos => visuelles(dossier, "videos.jsonl.gz", famille)?,
     };
     // Par difficulté : un échantillon régulier couvre alors tous les niveaux.
     v.sort_by(|a, b| (a.niveau, &a.id).cmp(&(b.niveau, &b.id)));
