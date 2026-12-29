@@ -473,6 +473,21 @@ pub(crate) fn abimee(question: &str, texte: &str) -> Option<&'static str> {
     if premier.is_lowercase() || ")]},;.".contains(premier) {
         return Some("le début manque");
     }
+    // Gemma réfléchit souvent en anglais : son brouillon ne doit pas devenir la réponse.
+    let compter = |mots: &[&str]| {
+        texte
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|m| mots.contains(&m.to_lowercase().as_str()))
+            .count()
+    };
+    let anglais = compter(&[
+        "the", "is", "of", "and", "let", "we", "this", "check", "wait",
+    ]);
+    if anglais >= 8
+        && anglais > compter(&["le", "la", "les", "de", "des", "est", "et", "un", "une"])
+    {
+        return Some("un brouillon en anglais");
+    }
     if question.contains("fonction Python") && !texte.contains("def ") {
         return Some("le début du programme manque");
     }
@@ -1492,6 +1507,13 @@ mod tests {
         // Vues sur la carte le 29/12.
         assert!(abimee(q, "1) and j < len(liste2):\n    i += 1").is_some());
         assert_eq!(abimee("", "et la suite."), Some("le début manque"));
+        let brouillon =
+            "1, 1, 5, 11, 36, 95, 281...$ Let's check the ratio. Wait, this is the count of \
+                         tilings, and we check the sum of the two. Let me check the recurrence.";
+        assert_eq!(
+            abimee("Résous ce problème", brouillon),
+            Some("un brouillon en anglais")
+        );
         let rond =
             "Donc je recommence la fonction depuis le début, avec les deux listes. ".repeat(12);
         assert_eq!(abimee(q, &rond), Some("elle se répète"));

@@ -1,7 +1,7 @@
 //! Compare trois façons de fermer une réflexion trop longue, avec le vrai modèle.
 //!
 //! Chaque question laisse au modèle trop peu de place pour réfléchir : il est coupé en plein
-//! brouillon de code. Une bonne fermeture donne quand même une réponse entière.
+//! brouillon. Une bonne fermeture donne quand même une réponse entière.
 
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ use crate::journee::{abimee, bouts};
 
 #[derive(clap::Args, Clone)]
 pub struct Args {
-    /// Passages sur les six questions, pour chaque façon de fermer.
+    /// Passages sur les huit questions, pour chaque façon de fermer.
     #[arg(long, default_value_t = 2)]
     fois: usize,
     /// Modèle réflexe (E4B) au lieu du cœur.
@@ -22,12 +22,15 @@ pub struct Args {
     reflex: bool,
 }
 
-const QUESTIONS: [&str; 6] = [
+const QUESTIONS: [&str; 8] = [
     "Écris une fonction Python qui fusionne deux listes triées, avec un exemple.",
     "Écris une fonction Python qui trouve le plus court chemin dans un labyrinthe, avec un exemple.",
     "Écris une fonction Python qui évalue une expression avec des parenthèses, avec un exemple.",
     "Écris une fonction Python qui trie une liste par tas, sans module, avec un exemple.",
     "Écris une fonction Python qui résout un sudoku, avec un exemple.",
+    "Résous ce problème : de combien de façons peut-on paver un rectangle de 4 cases sur 10 avec des \
+     dominos de 2 cases sur 1 ?",
+    "Résous ce problème : combien de nombres de 1 à 1 000 ont une somme de chiffres égale à 15 ?",
     "Écris une fonction Python qui découpe un texte en lignes de 80 lettres au plus, avec un exemple.",
 ];
 /// Budgets de réflexion : la coupure tombe à des endroits différents du brouillon.
@@ -61,7 +64,10 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
     let mut comptes: [Compte; 3] = Default::default();
     let mut details = String::new();
     for n in 0..a.fois * QUESTIONS.len() {
-        let (q, budget) = (QUESTIONS[n % QUESTIONS.len()], BUDGETS[(n + n / 6) % 3]);
+        let (q, budget) = (
+            QUESTIONS[n % QUESTIONS.len()],
+            BUDGETS[(n + n / QUESTIONS.len()) % 3],
+        );
         for (fin, c) in fins.iter().zip(&mut comptes) {
             s.preparer(
                 "Tu es Embryon, l'IA personnelle de Jérémie. Tu réponds en français.",
