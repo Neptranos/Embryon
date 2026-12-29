@@ -83,6 +83,12 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
 - Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les
   noms que les tests importent (défaut trouvé pendant le premier duel, notes Python et Rust de ce jour-là annulées).
+- **Tous les aspects** (demande du 26/12, PR suivante) : photos et figures (BLINK, MathVision), documents (DUDE, ChartQAPro,
+  QuALITY, 20 documents français inventés faute de jeu libre), vidéos (Perception Test, 16 images datées par vidéo).
+- La garde de la carte suspend `llama-server` environ deux secondes quand elle chauffe. Le programme repère ces arrêts
+  (`/health` ne répond plus), les retire de la vitesse et les affiche. Avant cette PR, ils étaient comptés dans `duree`.
+- À 2 048 jetons de réflexion, des réponses étaient coupées : poser à 8 192. `comparer` réunit les deux et garde la plus longue.
+- Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
 

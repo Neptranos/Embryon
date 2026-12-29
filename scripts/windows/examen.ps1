@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Bancs ouverts et reconnus ; provenance et licences : data\examen\SOURCES.md.
-    - CodeContests, Exercism, ClassEval, BBEH, MMLU-ProX, BFCL, MMMU-Pro : déjà dans le dépôt (data\examen), copiés ;
+    - CodeContests, Exercism, ClassEval, BBEH, MMLU-ProX, BFCL, MMMU-Pro, BLINK,
+      MathVision, DUDE, ChartQAPro, QuALITY, Perception Test : déjà dans le dépôt (data\examen), copiés ;
     - GPQA Diamond (CC BY 4.0) : téléchargé, car ses auteurs demandent de ne pas le publier
       en clair ;
     - reasoning-gym (Apache 2.0) : fabrique des énigmes neuves dans le bac à sable ;
