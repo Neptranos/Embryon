@@ -100,6 +100,15 @@ impl VoiceConfig {
         self.expression == "parole"
     }
 
+    /// Modèles absents dont cette façon de s'exprimer a besoin : sans mots, pas de synthèse.
+    pub fn manquants(&self) -> Vec<&'static Download> {
+        let mut m = self.paths().missing();
+        if !self.parole() {
+            m.retain(|d| [VAD_FILE, SPEAKER_FILE, STT_DIR].contains(&d.target));
+        }
+        m
+    }
+
     /// Réglages de sortie de ses sons, fixés par Jérémie.
     pub fn reglages_sons(&self) -> crate::sons::Reglages {
         crate::sons::Reglages {

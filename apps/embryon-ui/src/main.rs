@@ -18,6 +18,7 @@ mod ecran_direct;
 mod essai_nav;
 mod hello;
 mod humeur;
+mod langage;
 mod medias;
 mod outils;
 mod pannes;
@@ -69,6 +70,7 @@ fn agent_send(
     pieces: tauri::State<'_, creation::PiecesPartagees>,
     humeur: tauri::State<'_, Arc<humeur::Humeur>>,
     avatar: tauri::State<'_, Arc<avatar::Avatar>>,
+    voix: tauri::State<'_, Arc<Voix>>,
     request: Request,
     frappe: Option<humeur::Frappe>,
 ) {
@@ -79,6 +81,7 @@ fn agent_send(
             if let Some(i) = &image {
                 pieces.lock().unwrap().image = Some(i.clone());
             }
+            voix.message_recu(&text);
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
             let (note_vision, image) = vision.joindre(&text, image);
             let contexte = humeur::reunir([
@@ -93,7 +96,12 @@ fn agent_send(
                 contexte,
             }
         }
-        r => r,
+        r => {
+            if matches!(r, Request::Reset) {
+                voix.nouvelle_conversation();
+            }
+            r
+        }
     };
     agent.send(request);
 }

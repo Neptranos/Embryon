@@ -73,7 +73,8 @@ fn print_voice_event(e: &VoiceEvent) {
 }
 
 /// Essai sans modèle de langage : réveil, écoute, réponse fixe.
-pub fn ecouter(v: VoiceConfig) -> Result<()> {
+pub fn ecouter(mut v: VoiceConfig) -> Result<()> {
+    v.expression = "parole".into();
     let (tx, rx) = channel();
     ctrl_c(tx.clone());
     let t = tx.clone();
@@ -97,7 +98,9 @@ pub fn ecouter(v: VoiceConfig) -> Result<()> {
 }
 
 /// Conversation complète avec l'agent (mémoire, charte, souvenirs).
-pub fn run(cfg: Config, v: VoiceConfig, a: Args) -> Result<()> {
+pub fn run(cfg: Config, mut v: VoiceConfig, a: Args) -> Result<()> {
+    // Ici, pas d'outil pour inventer des sons : elle parle.
+    v.expression = "parole".into();
     let password = coffre::read_password()?;
     let print: Option<VoicePrint> = {
         let mem = coffre::open(&cfg, &password)?;

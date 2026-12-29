@@ -9,9 +9,10 @@
 //! [`VoiceEvent::Request`] → message à l'agent ; morceaux de réponse →
 //! [`VoiceSession::say`] ; fin de réponse → [`VoiceSession::end_answer`].
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -24,6 +25,7 @@ use crate::dialogue::{Dialogue, Outcome};
 use crate::enrolement::{Enrolement, Lecture, PHRASES};
 use crate::filtered::FilteredResampler as Resampler;
 use crate::listener::{Heard, Listener};
+use crate::sons::{self, Geste, Reglages};
 use crate::text::{clean_for_speech, Groupeur, SentenceSplitter};
 use crate::tts::Synthesizer;
 use crate::voiceprint::VoicePrint;
@@ -77,6 +79,8 @@ pub enum VoiceEvent {
 enum SpeakCmd {
     Begin,
     Piece(String),
+    /// Un geste sonore, joué dès maintenant.
+    Geste(Box<Geste>),
     End,
     Stop,
     Quit,
@@ -98,7 +102,14 @@ pub struct VoiceSession {
     quit: Arc<AtomicBool>,
     turn: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
+    reflexes: Reflexes,
+    /// Elle parle avec des mots ; sinon, seulement par des sons.
+    parole: bool,
 }
+
+/// Gestes qu'elle a inventés pour des moments où il faut réagir tout de suite, sans attendre
+/// le modèle : « reveil », « veille »… Sans geste inventé, elle se tait.
+pub type Reflexes = Arc<Mutex<BTreeMap<String, Geste>>>;
 
 /// Silence numérique au bout duquel le micro est dit muet (s).
 const MUET_S: f32 = 6.0;
@@ -122,7 +133,11 @@ impl VoiceSession {
         let (ecoute_tx, ecoute_rx) = channel::<EcouteCmd>();
 
         // Chargements (erreurs remontées tout de suite).
-        let tts = Synthesizer::load(&cfg)?;
+        // Sans mots, pas de voix à charger : autant de mémoire rendue.
+        let parole = cfg.parole();
+        let tts = parole.then(|| Synthesizer::load(&cfg)).transpose()?;
+        let reglages = cfg.reglages_sons();
+        let reflexes = Reflexes::default();
         let mut listener = Listener::load(&cfg, print)?;
         let has_print = listener.has_voiceprint();
 
@@ -150,7 +165,15 @@ impl VoiceSession {
                         player.sample_rate(),
                         player.control(),
                     )));
-                    speak_loop(&tts, &player, &speak_rx, &turn, &generation, &*emit);
+                    speak_loop(
+                        tts.as_ref(),
+                        reglages,
+                        &player,
+                        &speak_rx,
+                        &turn,
+                        &generation,
+                        &*emit,
+                    );
                 })?;
         }
         let (out_name, out_rate, player_handle) = ready_rx.recv()??;
@@ -163,6 +186,7 @@ impl VoiceSession {
             let turn = turn.clone();
             let generation = generation.clone();
             let speak_tx = speak_tx.clone();
+            let reflexes = reflexes.clone();
             std::thread::Builder::new()
                 .name("embryon-ecoute".into())
                 .spawn(move || {
@@ -192,6 +216,17 @@ impl VoiceSession {
                         player_handle.stop();
                         let _ = speak_tx.send(SpeakCmd::Stop);
                         turn.store(false, Ordering::SeqCst);
+                    };
+                    // Réaction immédiate : des mots, ou le geste qu'elle a inventé pour ce moment.
+                    let reagir = |mots: &str, moment: &str| {
+                        turn.store(true, Ordering::SeqCst);
+                        let _ = speak_tx.send(SpeakCmd::Begin);
+                        if parole {
+                            let _ = speak_tx.send(SpeakCmd::Piece(mots.into()));
+                        } else if let Some(g) = reflexes.lock().unwrap().get(moment) {
+                            let _ = speak_tx.send(SpeakCmd::Geste(Box::new(g.clone())));
+                        }
+                        let _ = speak_tx.send(SpeakCmd::End);
                     };
                     let demander = |e: &Enrolement, retry: bool| {
                         emit(VoiceEvent::Enrolling {
@@ -346,11 +381,7 @@ impl VoiceSession {
                                                 None => {
                                                     let a = ACKS[ack % ACKS.len()];
                                                     ack += 1;
-                                                    turn.store(true, Ordering::SeqCst);
-                                                    let _ = speak_tx.send(SpeakCmd::Begin);
-                                                    let _ =
-                                                        speak_tx.send(SpeakCmd::Piece(a.into()));
-                                                    let _ = speak_tx.send(SpeakCmd::End);
+                                                    reagir(a, "reveil");
                                                 }
                                             }
                                         }
@@ -372,11 +403,7 @@ impl VoiceSession {
                                             }
                                         }
                                         Outcome::Sleep => {
-                                            turn.store(true, Ordering::SeqCst);
-                                            let _ = speak_tx.send(SpeakCmd::Begin);
-                                            let _ = speak_tx
-                                                .send(SpeakCmd::Piece("À plus tard.".into()));
-                                            let _ = speak_tx.send(SpeakCmd::End);
+                                            reagir("À plus tard.", "veille");
                                             emit(VoiceEvent::Asleep);
                                         }
                                     }
@@ -399,6 +426,8 @@ impl VoiceSession {
             quit,
             turn,
             generation,
+            reflexes,
+            parole,
         })
     }
 
@@ -411,6 +440,26 @@ impl VoiceSession {
     /// Morceau de réponse (lu dès qu'une phrase est complète).
     pub fn say(&self, piece: &str) {
         let _ = self.speak_tx.send(SpeakCmd::Piece(piece.to_string()));
+    }
+
+    /// Joue un geste sonore maintenant, pendant une réponse ou en dehors.
+    pub fn jouer(&self, geste: Geste) {
+        let _ = self.speak_tx.send(SpeakCmd::Geste(Box::new(geste)));
+    }
+
+    /// Joue le geste inventé pour ce moment. `false` : elle n'en a pas encore.
+    pub fn jouer_reflexe(&self, moment: &str) -> bool {
+        let geste = self.reflexes.lock().unwrap().get(moment).cloned();
+        let joue = geste.is_some();
+        if let Some(g) = geste {
+            self.jouer(g);
+        }
+        joue
+    }
+
+    /// Remplace les gestes des moments immédiats.
+    pub fn definir_reflexes(&self, reflexes: BTreeMap<String, Geste>) {
+        *self.reflexes.lock().unwrap() = reflexes;
     }
 
     /// Fin de la réponse : le reste est lu, puis [`VoiceEvent::SpokenDone`].
@@ -429,7 +478,11 @@ impl VoiceSession {
     /// ce qu'il disait arrive ensuite.
     pub fn interject(&self, text: &str) {
         let _ = self.ecoute_tx.send(EcouteCmd::Intervenir);
-        self.speak(text);
+        if self.parole {
+            self.speak(text);
+        } else {
+            self.jouer_reflexe("intervention");
+        }
     }
 
     /// Se tait immédiatement.
@@ -469,7 +522,8 @@ impl Drop for VoiceSession {
 }
 
 fn speak_loop(
-    tts: &Synthesizer,
+    tts: Option<&Synthesizer>,
+    reglages: Reglages,
     player: &Player,
     rx: &Receiver<SpeakCmd>,
     turn: &AtomicBool,
@@ -488,6 +542,9 @@ fn speak_loop(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let say = |s: &str, gen: u64| {
+            let Some(tts) = tts else {
+                return;
+            };
             let sortie = player.control();
             let vers = Resampler::new(tts.sample_rate(), player.sample_rate());
             let mut allure = Allureur::new(Allure::actuelle(), tts.sample_rate());
@@ -523,8 +580,37 @@ fn speak_loop(
                 gen = generation.load(Ordering::SeqCst);
                 active = true;
                 ending = false;
-                emit(VoiceEvent::Speaking);
+                // Sans mots, elle ne s'exprime que quand un geste part.
+                if tts.is_some() {
+                    emit(VoiceEvent::Speaking);
+                }
             }
+            Some(SpeakCmd::Geste(g)) => {
+                if !active {
+                    gen = generation.load(Ordering::SeqCst);
+                    active = true;
+                    ending = true;
+                }
+                emit(VoiceEvent::Speaking);
+                let sortie = player.control();
+                let vers = Resampler::new(sons::SAMPLE_RATE, player.sample_rate());
+                // Le volume baisse avec le réglage de sa voix, mais ne dépasse jamais les
+                // plafonds de l'instrument.
+                let volume = Allure::actuelle().volume.min(1.0);
+                let stop = AtomicBool::new(false);
+                sons::rendre_flux(&g, reglages, &stop, &mut |bloc| {
+                    if generation.load(Ordering::SeqCst) != gen {
+                        stop.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    let bloc: Vec<f32> = bloc.iter().map(|x| x * volume).collect();
+                    sortie.enqueue(vers.process(&bloc, false));
+                });
+                if generation.load(Ordering::SeqCst) == gen {
+                    sortie.enqueue(vers.process(&[], true));
+                }
+            }
+            Some(SpeakCmd::Piece(_)) if tts.is_none() => {}
             Some(SpeakCmd::Piece(p)) if active => {
                 for s in splitter.push(&p) {
                     groupe.ajouter(&clean_for_speech(&s));

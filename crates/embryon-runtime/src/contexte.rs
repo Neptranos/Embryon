@@ -478,6 +478,15 @@ pub const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse se
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
 
+/// Ajouté aux messages dits à voix haute quand elle s'exprime par des sons sans mots.
+pub const NOTE_SONS: &str =
+    "Jérémie te parle à voix haute. À l'oral, tu ne prononces pas de mots : \
+    tu t'exprimes par des sons que tu inventes, et ta réponse écrite s'affiche à l'écran. Appelle \
+    d'abord exprimer_son avec un geste inventé pour ce moment, sauf si le silence est plus juste, \
+    puis écris ta réponse, courte s'il n'a pas demandé quelque chose de long. Ses paroles sont \
+    transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
+    voulait dire.";
+
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
 

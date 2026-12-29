@@ -734,6 +734,15 @@ impl Outils {
                     Err(e) => ToolOutput::erreur(format!("{e:#}")),
                 }
             }
+            crate::langage::OUTIL => {
+                let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() else {
+                    return Ok(ToolOutput::erreur("tes sons ne sont pas disponibles"));
+                };
+                let geste = crate::langage::geste(call.args.get("geste"))?;
+                let intention = call.str("intention").unwrap_or_default();
+                let statut = voix.exprimer(intention, geste, call.str("moment"))?;
+                ToolOutput::ok("un son", json!({"statut": statut}))
+            }
             "se_mettre_en_veille" => {
                 let ecoutait = self
                     .app
@@ -1582,6 +1591,9 @@ impl ToolBox for Outils {
         v.extend(crate::appareils::specs());
         v.extend(crate::bureau::specs());
         v.push(crate::medias::spec());
+        if !self.voix_cfg.parole() {
+            v.push(crate::langage::outil());
+        }
         v
     }
 

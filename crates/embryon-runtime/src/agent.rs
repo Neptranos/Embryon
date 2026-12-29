@@ -2028,9 +2028,10 @@ fn run(
                                     }
                                     prompt = format!("{avant}\n{prompt}");
                                 }
-                                let oral = notes
-                                    .as_ref()
-                                    .is_some_and(|n| n.contains(contexte::NOTE_ORALE));
+                                let oral = notes.as_ref().is_some_and(|n| {
+                                    n.contains(contexte::NOTE_ORALE)
+                                        || n.contains(contexte::NOTE_SONS)
+                                });
                                 let reflexion =
                                     contexte::reflexion_pour(&text, oral).min(disc.reflexion);
                                 session.set_direct(reflexion == 0);
@@ -2359,9 +2360,12 @@ fn run(
                                 key,
                             });
                         }
-                        // Seules les habitudes et l'empreinte vocale s'écrivent ainsi.
+                        // Seuls ses habitudes, son empreinte vocale et ce qui touche à la voix
+                        // et aux sons d'Embryon s'écrivent ainsi.
                         Request::SetMeta { key, value }
-                            if key.starts_with("habitudes_") || key == "empreinte_vocale" =>
+                            if key.starts_with("habitudes_")
+                                || key.starts_with("sons_")
+                                || matches!(key.as_str(), "empreinte_vocale" | "voix_allure") =>
                         {
                             memory.set_meta(&key, &value)?
                         }

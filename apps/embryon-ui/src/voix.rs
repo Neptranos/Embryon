@@ -5,6 +5,7 @@
 //! La session démarre quand l'agent est prêt, que l'empreinte vocale a été lue
 //! dans le coffre et que le micro est allumé ; couper le micro l'arrête.
 
+use crate::langage::{self, Carnet};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -180,6 +181,8 @@ struct Etat {
     outil: u64,
     /// L'attente a déjà été dite pendant cette réponse.
     patience_dite: bool,
+    /// Ses sons inventés.
+    carnet: Carnet,
 }
 
 pub struct Voix {
@@ -225,6 +228,46 @@ impl Voix {
 
     fn session(&self) -> Option<Arc<VoiceSession>> {
         self.etat.lock().unwrap().session.clone()
+    }
+
+    /// Joue un son qu'elle vient d'inventer et le range. Rend ce qui s'est passé.
+    pub fn exprimer(
+        &self,
+        intention: &str,
+        geste: embryon_voice::sons::Geste,
+        moment: Option<&str>,
+    ) -> anyhow::Result<&'static str> {
+        let mut e = self.etat.lock().unwrap();
+        e.carnet.ajouter(intention, geste.clone(), moment)?;
+        self.ranger(&e.carnet);
+        let Some(s) = e.session.clone() else {
+            return Ok("gardé dans ton carnet, mais pas joué : ta voix s'arrête avec le micro");
+        };
+        s.definir_reflexes(e.carnet.reflexes.clone());
+        s.jouer(geste);
+        Ok("joué")
+    }
+
+    fn ranger(&self, carnet: &Carnet) {
+        if let (Some(a), Ok(value)) = (self.agent(), serde_json::to_string(carnet)) {
+            a.send(Request::SetMeta {
+                key: langage::CLE.into(),
+                value,
+            });
+        }
+    }
+
+    /// Une autre conversation commence : elle devra relire son carnet.
+    pub fn nouvelle_conversation(&self) {
+        self.etat.lock().unwrap().carnet.oublier_lecture();
+    }
+
+    /// Message de Jérémie : si elle vient de jouer un son, c'est sa réaction.
+    pub fn message_recu(&self, texte: &str) {
+        let mut e = self.etat.lock().unwrap();
+        if e.carnet.reaction(texte) {
+            self.ranger(&e.carnet);
+        }
     }
 
     /// Change son débit et son volume, dès la prochaine phrase. Rend ce qui a vraiment changé.
@@ -284,7 +327,10 @@ impl Voix {
                 s.begin_answer();
                 e.commencee = true;
             }
-            if accord {
+            if !moi.cfg.parole() {
+                e.patience_dite |= !accord;
+                s.jouer_reflexe(if accord { "accord" } else { "attente" });
+            } else if accord {
                 s.say("J'ai besoin de ton accord, dans la fenêtre. ");
             } else {
                 e.patience_dite = true;
@@ -335,6 +381,9 @@ impl Voix {
                     a.send(Request::Meta {
                         key: CLE_ALLURE.into(),
                     });
+                    a.send(Request::Meta {
+                        key: langage::CLE.into(),
+                    });
                 }
             }
             Event::Meta { key, value } if key == CLE_ALLURE => {
@@ -342,6 +391,15 @@ impl Voix {
                 a.unwrap_or_else(Allure::default).appliquer();
                 return false;
             }
+            Event::Meta { key, value } if key == langage::CLE => {
+                let mut e = self.etat.lock().unwrap();
+                e.carnet = Carnet::lire(value.as_deref());
+                if let Some(s) = &e.session {
+                    s.definir_reflexes(e.carnet.reflexes.clone());
+                }
+                return false;
+            }
+            Event::Conversation { .. } => self.nouvelle_conversation(),
             Event::Meta { key, value } if key == CLE_EMPREINTE => {
                 let print = value
                     .as_deref()
@@ -392,6 +450,9 @@ impl Voix {
                     {
                         s.begin_answer();
                         e.commencee = true;
+                        if !self.cfg.parole() {
+                            s.jouer_reflexe("reflexion");
+                        }
                         // L'espace dit que la phrase est finie : elle part tout de suite.
                         s.say(&format!("{texte} "));
                     }
@@ -425,6 +486,9 @@ impl Voix {
                             s.begin_answer();
                             if matches!(ev, Event::Echec { .. }) {
                                 s.say("Désolée, je n'ai pas réussi à répondre.");
+                                if !self.cfg.parole() {
+                                    s.jouer_reflexe("echec");
+                                }
                             }
                         }
                         // Rien à dire : pas de fin de phrase à attendre.
@@ -474,7 +538,7 @@ impl Voix {
             .name("embryon-voix-demarrage".into())
             .spawn(move || {
                 moi.emettre(EvVoix::Demarrage);
-                let manquants = embryon_voice::config::ModelPaths::new(&cfg.models_dir).missing();
+                let manquants = cfg.manquants();
                 let resultat = if !manquants.is_empty() {
                     Err(anyhow::anyhow!(
                         "modèles vocaux absents : lance VOIX.cmd une fois pour les installer"
@@ -492,6 +556,7 @@ impl Voix {
                 match resultat {
                     Ok(s) if moi.capteurs.est_allume(Capteur::Micro) => {
                         e.usage = moi.capteurs.utiliser(Capteur::Micro).ok();
+                        s.definir_reflexes(e.carnet.reflexes.clone());
                         e.session = Some(Arc::new(s));
                     }
                     Ok(_) => {} // micro coupé pendant le chargement
@@ -559,6 +624,13 @@ impl Voix {
                     e.a_dire.insert(id);
                     id
                 };
+                self.message_recu(&texte);
+                let (note, carnet) = if self.cfg.parole() {
+                    (embryon_runtime::contexte::NOTE_ORALE, None)
+                } else {
+                    let relu = self.etat.lock().unwrap().carnet.relire();
+                    (embryon_runtime::contexte::NOTE_SONS, relu)
+                };
                 let indices = self.humeur.indices_voix();
                 let (note_vision, image) = self.vision.joindre(&texte, None);
                 // La page prépare la bulle de ce numéro avant que la réponse n'arrive.
@@ -571,7 +643,8 @@ impl Voix {
                     image,
                     id,
                     contexte: crate::humeur::reunir([
-                        Some(embryon_runtime::contexte::NOTE_ORALE.into()),
+                        Some(note.into()),
+                        carnet,
                         note_vision,
                         crate::humeur::note(&indices),
                     ]),
