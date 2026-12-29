@@ -698,6 +698,7 @@ impl Voix {
                         plusieurs_voix.then(|| NOTE_VOIX.into()),
                         note_vision,
                         crate::humeur::note(&indices),
+                        crate::ambiance::note(),
                     ]),
                 });
                 return;

@@ -19,6 +19,7 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 | `lytwp4` | tour complet avant l'essai au casque : place sur la carte qui s'adapte dans les deux sens, page piégée et souvenirs, mode portable sans `EMBRYON.cmd`, langage sonore branché | testé sur Linux ; à mesurer sur le PC |
 | `rmrbxw` (PR 25, dans `lytwp4`) | langage sonore : elle invente ses sons (`exprimer_son`), les range dans un carnet et les fait évoluer selon ses réactions ; `[voix] expression = "parole"` remet la voix | gestes valides écrits par un petit Gemma ; pas encore entendu |
 | `t7z5f8` (PR 10) | naissance ([NAISSANCE.md](NAISSANCE.md)) : une intelligence neuve qui se découvre | lue en entier avec Gemma 4 E4B ; à accepter par Jérémie, puis à essayer avec le vrai cœur |
+| `claude/ecoute-ambiante-…` | écoute de ce qui l'entoure, micro allumé : fond appris, sons nouveaux ou bizarres retenus par empreinte, voix comptées, sons du PC écartés | compilé et testé sous Linux sur des sons de synthèse ; pas essayé sur le PC |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
