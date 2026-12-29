@@ -583,7 +583,7 @@ pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> Strin
 pub const SYSTEME_RESUME: &str = "Tu es Embryon. Résume le début de ta conversation avec Jérémie \
 pour pouvoir la continuer sans la relire : ce qu'il veut, les faits et chiffres donnés, les \
 décisions prises, ce qui est fait, ce qui reste à faire. Garde les noms, chemins et valeurs \
-exacts. Phrases courtes, 250 mots au plus, sans introduction.";
+exacts. Si une information a changé, écris la valeur actuelle, puis « (avant : …) ». Phrases courtes, 250 mots au plus, sans introduction.";
 
 /// Le fil de la discussion en cours, en clair (sans les notes ajoutées aux messages).
 #[derive(Debug, Default, Clone)]

@@ -91,6 +91,14 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Tests longs de Gemma 4** (26/12) : l'examen sans `--serveur` passe par le vrai moteur d'Embryon, images comprises, à
   température 1 comme dans une vraie discussion (`--temperature` pour changer). La journée pose trois problèmes
   difficiles et refuse toute réponse vide ou coupée.
+- **Journée du 29/12 sur la carte** (9c20f82) : 20 points sur 23. Les faits corrigés revenaient à leur ancienne valeur le
+  lendemain, pour deux raisons. Un souvenir à moins de 0,08 d'un autre passait pour un doublon, or « 5821 euros » et
+  « 7350 euros » n'y sont qu'à 0,064 (bge-m3) : il faut maintenant aussi les mêmes mots. Les souvenirs étaient donnés par
+  pertinence, sans dire lequel est à jour : ils vont du plus ancien au plus récent, et seul le dernier fait foi
+  (Gemma E2B, 6 questions : 5 justes contre 0 à 2). Le rangement
+  au calme garde l'ancienne valeur (« avant : … »). Ne pas demander la même chose à la relecture (« un seul souvenir par
+  information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
+  `journee --court` refait l'essai sans les longs documents.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
