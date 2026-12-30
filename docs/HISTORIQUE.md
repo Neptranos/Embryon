@@ -953,6 +953,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Dosée en permanence, une lecture libre prendrait cinq fois plus longtemps. Elle ne l'est donc qu'après avoir touché 100 °C,
   jusqu'à 5 s après sa fin ; ensuite, pleine vitesse. Le premier dépassement reste. `EMBRYON_CHALEUR_DOSE=2,45` règle la dose
   pour un essai, `0` l'enlève. Le freinage doux (`chaleur_douce`), moins bon sur la carte et plus lent, est retiré.
+- Dès 80 °C au début d'une lecture (choix de Jérémie, 30/12), elle est dosée tout de suite, pour éviter ce premier bond, sauf
+  jusqu'à 100 tokens. Calculé, pas mesuré : environ 5 s de plus pour 2 200 tokens. Carte plus froide : pleine vitesse.
 - `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
   (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence
   empêcherait en revanche le cache d'experts de llama.cpp (`moe_cache`, éteint) : à revoir si on l'essaie.

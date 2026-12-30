@@ -3,6 +3,7 @@
 //!
 //! Une lecture qui a touché ce seuil se finit dosée : un court repos toutes les deux couches du
 //! modèle, au lieu de s'arrêter puis de repartir à fond, ce qui refaisait un pic à chaque fois.
+//! Dès 80 °C, une lecture commence ainsi, sauf très courte (choix de Jérémie, 30/12).
 //!
 //! Rien ne change dans les réponses : mêmes calculs, mêmes mots, un peu plus tard. En dessous
 //! du seuil, rien n'est ralenti. La carte n'est regardée que pendant un calcul.
@@ -54,6 +55,12 @@ fn par_etapes(oui: bool) {
     unsafe { ggml_embryon_par_etapes.store(i32::from(oui), Ordering::SeqCst) };
 }
 
+/// Une lecture qui commence à cette température est dosée dès le début : à fond, elle prendrait
+/// 15 degrés en 0,2 s.
+const DEJA_CHAUDE: i32 = 80;
+/// Une lecture plus courte, un message de quelques phrases, se fait toujours d'une traite.
+const TRES_COURTE: usize = 100;
+
 /// Mesuré le 30/12 sur une lecture entière : pics de 78 à 82 °C, contre 97 à 98 d'une traite.
 const DOSE: &str = "2,45";
 
@@ -83,7 +90,10 @@ fn repos_apres(dose: Dose, couche: u32) -> bool {
 /// Ce que la carte va faire. La lecture calcule bien plus à la fois que l'écriture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Travail {
-    Lecture,
+    /// Premier lot d'une lecture de tant de tokens.
+    Lecture(usize),
+    /// Lot suivant de la même lecture.
+    Suite,
     Ecriture,
 }
 
@@ -132,11 +142,10 @@ impl Regulateur {
         }
     }
 
-    /// Une lecture dosée est encore ralentie, même sans pause.
+    /// Une lecture dosée est ralentie, même sans pause.
     fn doser(&mut self, t: Duration) {
-        if self.ralenti {
-            self.fin = Some(t);
-        }
+        self.fin = Some(t);
+        self.ralenti = true;
     }
 
     fn etat(&self, t: Duration) -> Etat {
@@ -207,6 +216,9 @@ struct Garde {
     dose: Option<Dose>,
     /// La lecture en cours est dosée.
     dosee: AtomicBool,
+    /// Pauses faites depuis le début, et leur nombre quand la lecture en cours a commencé.
+    pauses: AtomicU64,
+    avant: AtomicU64,
 }
 
 /// La garde, si la température se lit. Une seule carte, donc une seule garde.
@@ -269,6 +281,8 @@ pub fn surveiller_avec(
             debut: Instant::now(),
             dose,
             dosee: AtomicBool::new(false),
+            pauses: AtomicU64::new(0),
+            avant: AtomicU64::new(0),
         });
         let g = Arc::clone(&garde);
         std::thread::Builder::new()
@@ -335,7 +349,11 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
             arret += avant.elapsed();
         }
         avant = Instant::now();
-        g.pause.store(r.pause.is_some(), Ordering::SeqCst);
+        if r.pause.is_some() && !g.pause.swap(true, Ordering::SeqCst) {
+            g.pauses.fetch_add(1, Ordering::SeqCst);
+        } else if r.pause.is_none() {
+            g.pause.store(false, Ordering::SeqCst);
+        }
         g.ralenti.store(r.ralenti, Ordering::SeqCst);
         let etat = r.etat(t0.elapsed());
         if etat != dit {
@@ -416,12 +434,24 @@ fn rafraichir(g: &Garde) {
 /// si une lecture se fait d'une traite ou dosée.
 pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
     let Some(Some(g)) = GARDE.get() else { return };
+    if let Travail::Lecture(_) = travail {
+        g.avant
+            .store(g.pauses.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
     attendre(g, stop);
     let Some(dose) = g.dose else { return };
-    let dosee = travail == Travail::Lecture && g.ralenti.load(Ordering::SeqCst);
+    let en_route = || g.pauses.load(Ordering::SeqCst) != g.avant.load(Ordering::SeqCst);
+    let degres = g.degres.load(Ordering::SeqCst);
+    let dosee = match travail {
+        Travail::Lecture(n) => {
+            n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || en_route())
+        }
+        Travail::Suite => g.dosee.load(Ordering::SeqCst) || en_route(),
+        Travail::Ecriture => false,
+    };
     if dosee && !g.dosee.load(Ordering::SeqCst) {
         tracing::info!(
-            "lecture dosée : {} ms de repos toutes les {} couches",
+            "lecture dosée à {degres} °C : {} ms de repos toutes les {} couches",
             dose.repos.as_millis(),
             dose.couches
         );
@@ -543,7 +573,10 @@ mod tests {
         r.noter(Some(70), ms(20_200));
         assert!(!r.ralenti, "finie depuis 5 s");
         r.doser(ms(20_300));
-        assert!(!r.ralenti, "une dose ne ralentit rien d'elle-même");
+        assert!(
+            r.ralenti,
+            "dosée dès le début : elle le dit, même sans pause"
+        );
     }
 
     /// Sans garde, llama.cpp ne s'arrête nulle part, et n'est jamais interrompu.
@@ -603,7 +636,7 @@ mod tests {
     #[test]
     fn souffler_sans_garde_ne_bloque_pas() {
         let t = Instant::now();
-        (0..1000).for_each(|_| souffler(None, Travail::Lecture));
+        (0..1000).for_each(|_| souffler(None, Travail::Lecture(500)));
         assert!(t.elapsed() < ms(500));
     }
 }

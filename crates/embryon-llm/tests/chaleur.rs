@@ -9,8 +9,9 @@ use std::time::Duration;
 use embryon_llm::chaleur::{self, Etat};
 use embryon_llm::{Engine, LoadOptions, SessionOptions};
 
-/// Prochaine température lue, une seule fois ; 80 ensuite.
-static CHAUD: AtomicI32 = AtomicI32::new(80);
+/// Prochaine température lue, une seule fois ; `ENSUITE` après.
+static CHAUD: AtomicI32 = AtomicI32::new(70);
+static ENSUITE: AtomicI32 = AtomicI32::new(70);
 
 #[test]
 fn une_carte_chaude_donne_la_meme_reponse() {
@@ -37,7 +38,11 @@ fn une_carte_chaude_donne_la_meme_reponse() {
 
     let (tx, rx) = channel();
     chaleur::surveiller_avec(
-        || Some(Box::new(|| Some(CHAUD.swap(80, Ordering::SeqCst)))),
+        || {
+            Some(Box::new(|| {
+                Some(CHAUD.swap(ENSUITE.load(Ordering::SeqCst), Ordering::SeqCst))
+            }))
+        },
         "1,20",
         move |e| tx.send(e).unwrap(),
     );
@@ -54,5 +59,19 @@ fn une_carte_chaude_donne_la_meme_reponse() {
         avec > sans + Duration::from_millis(300),
         "elle se repose vraiment : {sans:?} puis {avec:?}"
     );
+    assert_eq!(rx.try_recv(), Ok(Etat::Ralentie), "et le dit");
+
+    // Déjà chaude au début, sans jamais toucher le seuil : dosée aussi, sauf un court message.
+    std::thread::sleep(Duration::from_secs(6));
+    ENSUITE.store(82, Ordering::SeqCst);
+    CHAUD.store(82, Ordering::SeqCst);
+    let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+    s.ask("bonjour", 5, |_| {}).unwrap();
+    let dites: Vec<_> = rx.try_iter().collect();
+    assert_eq!(dites, [Etat::Normale], "un court message n'attend pas");
+    let (obtenu, chaude) = repondre();
+    println!("déjà chaude {chaude:?}");
+    assert_eq!(obtenu, attendu);
+    assert!(chaude > sans + Duration::from_millis(300));
     assert_eq!(rx.try_recv(), Ok(Etat::Ralentie), "et le dit");
 }

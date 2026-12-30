@@ -643,7 +643,7 @@ listen("embryon", ({ payload: ev }) => {
     case "chaleur": // affiché seulement tant que ça dure
       $("bandeau-chaleur").textContent = ev.etat === "illisible"
         ? "🌡️ Je n'arrive plus à lire la température de ta carte graphique : si elle chauffe trop, je ne pourrai pas ralentir."
-        : "🌡️ Ta carte graphique est trop chaude : je ralentis un peu pour la laisser refroidir. Rien n'est perdu.";
+        : "🌡️ Ta carte graphique est chaude : je ralentis un peu pour la laisser refroidir. Rien n'est perdu.";
       $("bandeau-chaleur").hidden = ev.etat === "normale";
       break;
     case "info":

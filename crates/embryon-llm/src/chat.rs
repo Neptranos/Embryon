@@ -956,6 +956,7 @@ impl<'m> ChatSession<'m> {
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
     fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
+        let mut travail = Travail::Lecture(tokens.len());
         for chunk in tokens.chunks(self.n_batch) {
             // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
             if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
@@ -970,7 +971,8 @@ impl<'m> ChatSession<'m> {
             if crate::chaleur::ralentit() {
                 self.ctx.synchronize();
             }
-            crate::chaleur::souffler(self.stop.as_deref(), Travail::Lecture);
+            crate::chaleur::souffler(self.stop.as_deref(), travail);
+            travail = Travail::Suite;
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
