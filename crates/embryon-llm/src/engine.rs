@@ -276,6 +276,12 @@ impl Engine {
             // Même sans aucune couche sur la carte, llama.cpp y réserve de quoi calculer et
             // prend sa RAM au pilote Vulkan : autant de place en moins pour le cœur.
             params = params.with_devices(self.backend, &[])?;
+        } else {
+            // Vers la carte, la lecture ordinaire envoie le modèle par morceaux de 1 Mio, et le
+            // pilote ne rend les ordres d'envoi qu'à la fin : ~13 000 pour 13 Go, et ~720 Mo pris
+            // en trop pendant le chargement (30/12). Par morceaux de 64 Mio, il en faut ~20 fois
+            // moins. Le fichier ne passe plus non plus par le cache de Windows.
+            params = params.with_direct_io();
         }
         let mut params = pin!(params);
         // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
@@ -319,14 +325,14 @@ const ECART_WINDOWS: usize = 256 << 20;
 /// ~900 Mo : les calculs en prennent ~200 de plus par moments, les autres programmes jusqu'à
 /// 400, et une carte pleine fait tomber le pilote. Le contexte passe avant l'assistant
 /// d'écriture : se souvenir de la discussion compte plus que la vitesse. L'agent rend ou
-/// reprend de la place ensuite, selon ce qui est libre. 32K à partir de 1 677 Mo libres a tenu, mais
-/// à 15 690 Mo sur 16 368 (journée du 30/12) : 24K entre les deux, plutôt que la moitié.
+/// reprend de la place ensuite, selon ce qui est libre. Passer de 32K à 24K ne rend
+/// que 90 Mo (mesuré le 30/12) : 32K dès que possible.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_900 * MO => 32_768,
-        Some(l) if l >= 1_600 * MO => 24_576,
+        Some(l) if l >= 1_600 * MO => 32_768,
+        Some(l) if l >= 1_500 * MO => 24_576,
         Some(l) if l >= 1_350 * MO => 16_384,
         _ => 8_192,
     }
@@ -595,10 +601,10 @@ mod tests {
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_400 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
         // Relevés du 30/12, programmes de Jérémie ouverts : tout le contexte.
-        assert_eq!(taille_auto(Some(1_758_863_360)), 24_576);
-        assert_eq!(taille_auto(Some(2_001_674_240)), 32_768);
+        assert_eq!(taille_auto(Some(1_758_863_360)), 32_768);
+        assert_eq!(taille_auto(Some(1_550 << 20)), 24_576);
     }
 }

@@ -580,6 +580,15 @@ impl LlamaModelParams {
         self
     }
 
+    /// Ajout d'Embryon : lit le fichier sans passer par le cache du système
+    /// (`LLAMA_LOAD_MODE_DIRECT_IO`), par morceaux de 64 Mio au lieu de 1. Remplace
+    /// `use_mmap` et `use_mlock` ; llama.cpp revient à la lecture ordinaire si le disque refuse.
+    #[must_use]
+    pub fn with_direct_io(mut self) -> Self {
+        self.params.load_mode = llama_cpp_sys_2::LLAMA_LOAD_MODE_DIRECT_IO;
+        self
+    }
+
     /// sets `use_mlock`
     #[must_use]
     pub fn with_use_mlock(mut self, use_mlock: bool) -> Self {
