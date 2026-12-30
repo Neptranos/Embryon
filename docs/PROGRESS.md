@@ -20,7 +20,7 @@ fermeture, l'éveil qui finit seul et le frein à 100 °C (encore trop faible) ;
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | bandeau de chaleur stable, éveil d'environ 5 minutes, ses sons plus pris pour des paroles sans casque, aucune limite de longueur | testé ici ; tout est à essayer sur la carte et sur de vraies enceintes. Après 100 °C, une lecture se finit dosée au lieu de repartir à fond : à mesurer. Ensuite : moins de watts |
+| `lytwp4` | bandeau de chaleur stable, éveil d'environ 5 minutes, ses sons plus pris pour des paroles sans casque, aucune limite de longueur | testé ici ; tout est à essayer sur la carte et sur de vraies enceintes. Après 100 °C, une lecture se finit dosée : pics plus bas et lecture plus courte, mesuré avec un seuil baissé. Ensuite : moins de watts |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 

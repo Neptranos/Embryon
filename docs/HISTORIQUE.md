@@ -956,7 +956,10 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
   (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence
   empêcherait en revanche le cache d'experts de llama.cpp (`moe_cache`, éteint) : à revoir si on l'essaie.
-- Pas encore mesuré dans Embryon sur la carte. Hors de la garde : images et recherche des souvenirs.
+- Mesuré dans Embryon (a594d60, seuil baissé à 76, 4 086 tokens lus, une passe par réglage) : sans dose 32,7 s et pics à 96 ;
+  « 2,45 » 21,4 s et 84 ; « 2,30 » 25,2 s et 89. « 2,45 » est donc gardé. Le premier bond reste : 92 °C pour un seuil à 76.
+  Sans variable, lecture à 786 t/s environ, pauses de l'essai retirées. Rien n'est mesuré avec le vrai seuil de 100.
+- Hors de la garde : images et recherche des souvenirs.
 - Une température périmée (repos, programme figé) est relue avant de calculer ; l'avertissement reste 5 s pour ne pas clignoter.
 - Journée complète de 6c9a32f : 27 points sur 27, mais avec les pauses de l'essai dès 80 °C ; à 90 °C, elle avait été coupée à
   100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
