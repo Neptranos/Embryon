@@ -243,6 +243,8 @@ pub struct ChatSession<'m> {
     /// Invite et outils déjà lus une fois : les remettre est immédiat, les relire prend des
     /// secondes (nouvelle discussion, résumé, conversation rouverte).
     tete: Option<Tete>,
+    /// [`Self::tete`] vient d'être lue : à garder pour la prochaine fois.
+    tete_neuve: bool,
     /// Travail à part en cours : son invite ne remplace pas [`Self::tete`].
     a_part: bool,
     /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
@@ -309,6 +311,7 @@ impl<'e> Model<'e> {
             fenetre: fenetre_glissante(&self.model),
             recurrent: self.model.is_hybrid() || self.model.is_recurrent(),
             tete: None,
+            tete_neuve: false,
             a_part: false,
             expert: false,
         })
@@ -801,16 +804,73 @@ impl<'m> ChatSession<'m> {
         let text = self.famille.tours(&turns);
         let tokens = self.model.vocab().tokenize(text.as_bytes(), true, true);
         self.check_room(tokens.len())?;
-        self.lire(&tokens)?;
+        self.oublier_avance();
+        // Rien n'est écrit juste après : l'invite seule peut être reprise en entier.
+        let deja = self.lire_tete(&tokens, true)?;
+        self.n_past = deja as i32;
+        self.occupe = deja;
+        self.lire(&tokens[deja..])?;
         self.entre_tours = true;
         Ok(())
+    }
+
+    /// L'invite et les outils tels que le modèle vient de les lire, en octets, pour les
+    /// remettre au prochain lancement ([`Self::rendre_tete`]). `None` : rien de neuf.
+    pub fn tete_a_garder(&mut self) -> Option<Vec<u8>> {
+        if !std::mem::take(&mut self.tete_neuve) {
+            return None;
+        }
+        let t = self.tete.as_ref()?;
+        let mut v = Vec::with_capacity(4 + 4 * t.tokens.len() + t.etat.byte_len());
+        v.extend_from_slice(&(t.tokens.len() as u32).to_le_bytes());
+        for x in &t.tokens {
+            v.extend_from_slice(&x.0.to_le_bytes());
+        }
+        v.extend_from_slice(t.etat.as_bytes());
+        Some(v)
+    }
+
+    /// L'invite et les outils en place sont-ils déjà lus ?
+    pub fn tete_prete(&self) -> bool {
+        let texte = self.texte_de_tete();
+        self.tete
+            .as_ref()
+            .is_some_and(|t| t.tokens == self.model.vocab().tokenize(texte.as_bytes(), true, true))
+    }
+
+    fn texte_de_tete(&self) -> String {
+        self.famille.tours(
+            &self
+                .famille
+                .entete(&self.system, &self.outils, self.reflexion),
+        )
+    }
+
+    /// Rend ce qu'a donné [`Self::tete_a_garder`], avec le même programme et le même modèle.
+    /// Ne sert que si l'invite et les outils sont restés les mêmes, au token près.
+    pub fn rendre_tete(&mut self, octets: &[u8]) -> bool {
+        let Some((n, reste)) = octets.split_first_chunk::<4>() else {
+            return false;
+        };
+        let Some((tokens, etat)) = reste.split_at_checked(u32::from_le_bytes(*n) as usize * 4)
+        else {
+            return false;
+        };
+        self.tete = Some(Tete {
+            tokens: tokens
+                .chunks_exact(4)
+                .map(|c| LlamaToken(i32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+                .collect(),
+            etat: SeqState::from_bytes(etat.to_vec(), LlamaStateSeqFlags::empty()),
+        });
+        true
     }
 
     /// Fait entrer des tokens dans le contexte. Rend l'index du dernier dans son lot.
     fn lire(&mut self, tokens: &[LlamaToken]) -> Result<i32> {
         self.oublier_avance();
         let deja = if self.n_past == 0 {
-            self.lire_tete(tokens)?
+            self.lire_tete(tokens, false)?
         } else {
             0
         };
@@ -824,14 +884,16 @@ impl<'m> ChatSession<'m> {
     }
 
     /// Contexte vide : remet l'invite et les outils tels qu'ils ont déjà été lus, ou les lit et
-    /// en garde une copie. Rend le nombre de tokens faits (il en reste toujours à lire).
-    fn lire_tete(&mut self, tokens: &[LlamaToken]) -> Result<usize> {
+    /// en garde une copie. Rend le nombre de tokens faits ; il en reste toujours à lire, sauf
+    /// avec `seule`.
+    fn lire_tete(&mut self, tokens: &[LlamaToken], seule: bool) -> Result<usize> {
+        let assez = |n: usize| tokens.len() > n || seule && tokens.len() == n;
         if self.expert {
             return Ok(0);
         }
         if let Some(t) = &self.tete {
             let n = t.tokens.len();
-            if tokens.len() > n && tokens.starts_with(&t.tokens) {
+            if assez(n) && tokens.starts_with(&t.tokens) {
                 if self.ctx.state_seq_set(&t.etat, 0).is_ok() {
                     return Ok(n);
                 }
@@ -842,13 +904,10 @@ impl<'m> ChatSession<'m> {
         if self.a_part {
             return Ok(0);
         }
-        let entete = self
-            .famille
-            .entete(&self.system, &self.outils, self.reflexion);
-        let texte = self.famille.tours(&entete);
+        let texte = self.texte_de_tete();
         let tete = self.model.vocab().tokenize(texte.as_bytes(), true, true);
         let n = tete.len();
-        if n < TETE_MIN || tokens.len() <= n || !tokens.starts_with(&tete) {
+        if n < TETE_MIN || !assez(n) || !tokens.starts_with(&tete) {
             return Ok(0);
         }
         self.lire_a(&tete, 0)?;
@@ -857,6 +916,7 @@ impl<'m> ChatSession<'m> {
             .state_seq_get(0, LlamaStateSeqFlags::empty())
             .ok()
             .map(|etat| Tete { tokens: tete, etat });
+        self.tete_neuve = self.tete.is_some();
         Ok(n)
     }
 

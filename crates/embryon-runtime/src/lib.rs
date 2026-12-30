@@ -15,6 +15,7 @@ pub mod objectifs;
 pub mod octets;
 pub mod outils;
 pub mod outils_agent;
+pub mod preparation;
 pub mod projets;
 pub mod scan;
 pub mod scelles;

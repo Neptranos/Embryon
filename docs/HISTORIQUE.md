@@ -824,5 +824,14 @@ Cause probable des 10 s d'attente après un redémarrage, à confirmer sur le PC
 **Le prénom donné juste avant une fermeture.** Elle ne le retenait que dans ses moments calmes : fenêtre
 fermée ou message envoyé trop tôt, elle redemandait « qui es-tu ? ». Elle le cherche maintenant à
 l'ouverture dans ce qu'il a dit, avec la même vérification (un prénom jamais prononcé est refusé). Tant
-que la naissance dure, elle retrouve aussi au réveil leurs dernières paroles. Vérifié avec E2B sur
-processeur (`prenom_garde_apres_une_fermeture`), pas encore avec le 26B.
+que la naissance dure, la discussion reprend avec leurs derniers échanges. Vérifié avec E2B sur
+processeur (`prenom_garde_apres_une_fermeture`).
+
+**Première réponse après l'ouverture (28 s mesurées).** 17 s pour lire l'invite et les outils (8 800
+tokens), puis 11 s d'outils avant un simple bonjour. Ce que le modèle a lu est maintenant gardé dans le
+dossier du coffre (`preparation.scelle`, chiffré par lui) et remis au lancement suivant si le programme,
+le modèle, l'invite et les outils sont les mêmes ; sinon tout est relu et gardé de nouveau. La même copie
+sert à une nouvelle discussion, qui relisait tout. Pendant la naissance, son invite change à chaque
+découverte : elle démarre donc sans les groupes d'outils, qu'elle va chercher elle-même. Elle répond
+d'abord à ce qu'on lui dit, et une perception déjà faite dans la même réponse n'est pas refaite. Le
+journal dit « contexte de départ » avec sa durée. Gain à mesurer sur la carte.

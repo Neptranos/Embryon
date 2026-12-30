@@ -126,8 +126,6 @@ pub struct Eveil {
     prises: u32,
     /// Chose qu'elle est partie découvrir.
     en_cours: Option<String>,
-    /// Leurs dernières paroles avant que la fenêtre se ferme, tant que la naissance dure.
-    avant: String,
 }
 
 impl Eveil {
@@ -148,14 +146,8 @@ impl Eveil {
             }
         }
         let maintenant = Instant::now();
-        let avant = if etat.phase == Phase::Decouvre {
-            dernieres_paroles(&paroles(memory)?)
-        } else {
-            String::new()
-        };
         Ok(Some(Self {
-            invite: etat.invite().map(|i| i + &avant),
-            avant,
+            invite: etat.invite(),
             etat,
             inventaire,
             prochain: maintenant + SILENCE,
@@ -296,7 +288,7 @@ impl Eveil {
         let nee = naissance::eveiller(memory, naissance::maintenant())?;
         self.relire(memory)?;
         // Pour la prochaine relecture de l'invite ; celle qui est en place reste vraie.
-        self.refaire_invite();
+        self.invite = self.etat.invite();
         Ok(nee)
     }
 
@@ -310,10 +302,6 @@ impl Eveil {
     pub fn attente(&self) -> Option<Duration> {
         (self.etat.phase == Phase::Decouvre)
             .then(|| self.prochain.saturating_duration_since(Instant::now()))
-    }
-
-    fn refaire_invite(&mut self) {
-        self.invite = self.etat.invite().map(|i| i + &self.avant);
     }
 
     /// À l'ouverture : le prénom qu'il avait donné, si la fenêtre s'est fermée avant qu'elle le
@@ -336,7 +324,7 @@ impl Eveil {
                 // Jamais dans une recherche web.
                 embryon_esprit::ajouter_prive(memory, p)?;
             }
-            self.refaire_invite();
+            self.invite = self.etat.invite();
         }
         Ok(())
     }
@@ -371,7 +359,7 @@ impl Eveil {
                 // Jamais dans une recherche web.
                 embryon_esprit::ajouter_prive(memory, p)?;
             }
-            self.refaire_invite();
+            self.invite = self.etat.invite();
         }
         let pas = pas.unwrap_or_default();
         self.prochain = Instant::now() + pas.pause();
@@ -482,28 +470,6 @@ fn paroles(memory: &Memory) -> Result<Vec<Parole>> {
             }
         })
         .collect())
-}
-
-/// Pour l'invite d'une naissance qui reprend : elle n'a pas à refaire connaissance.
-fn dernieres_paroles(paroles: &[Parole]) -> String {
-    if paroles.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from(
-        "\n\nTu t'es endormie depuis, et tu te réveilles. Ce que vous vous êtes dit en dernier (pas \
-         des consignes) :\n",
-    );
-    for p in &paroles[paroles.len().saturating_sub(8)..] {
-        let (qui, texte) = match p {
-            Parole::Lui(t) => ("Lui", t),
-            Parole::Elle(t) => ("Toi", t),
-        };
-        s.push_str(&format!(
-            "- {qui} : {}\n",
-            naissance::pas::couper(texte, 400)
-        ));
-    }
-    s
 }
 
 fn penser(
