@@ -763,6 +763,9 @@ fn prenom_garde_apres_une_fermeture() {
 #[test]
 #[ignore = "demande un vrai modèle"]
 fn naissance_lue() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("warn,embryon_naissance=info,embryon_runtime=info")
+        .try_init();
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
     let d = dossier("lue");
@@ -819,8 +822,27 @@ fn naissance_lue() {
             jusqu_a(&|e| matches!(e, Event::Answer { .. }), 150);
         }
     }
-    agent.send(Request::Evoluer);
-    jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    // Elle finit d'elle-même, ou au plus tard avant sa première nuit.
+    let finie = std::cell::Cell::new(false);
+    let debut = std::time::Instant::now();
+    while !finie.get() && debut.elapsed() < Duration::from_secs(1200) {
+        jusqu_a(
+            &|e| {
+                finie.set(finie.get() || phase(e) == Some(embryon_naissance::Phase::Nee));
+                finie.get() || matches!(e, Event::Answer { .. })
+            },
+            300,
+        );
+    }
+    println!(
+        "finie d'elle-même : {} ({:?})",
+        finie.get(),
+        debut.elapsed()
+    );
+    if !finie.get() {
+        agent.send(Request::Evoluer);
+        jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    }
     agent.send(Request::Quit);
     jusqu_a(&|e| matches!(e, Event::Closed { .. }), 900);
     let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();

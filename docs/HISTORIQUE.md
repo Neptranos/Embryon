@@ -873,3 +873,14 @@ n'enchaîne pas, elle note cet échange en une ligne dans le contexte déjà lu,
 l'interrompt. Contexte plein, les notes remplacent les vieux échanges, dans l'ordre et sans être réécrites ; celles qui
 manquent sont écrites à ce moment-là, et une vieille discussion rouverte garde le résumé. À comparer au résumé : détails
 rendus, date corrigée, attente, chaleur.
+
+**Naissance d'essai du 30/12, défauts corrigés.** La veille automatique (3 min) coupait l'écoute pendant l'éveil ; une fin
+choisie était ignorée si elle avait encore une envie ; aucune sauvegarde entre le réveil et la fermeture ; elle commentait le
+silence ; un capteur coupé était quand même proposé, parce que le refus de l'outil le conseillait. Détail : NAISSANCE.md.
+Avec Gemma E2B sur processeur, elle ne parle plus du silence et s'espace, mais n'ose pas dire qui elle est : d'où un nombre
+maximal de points. À relire avec le vrai cœur.
+
+**« Allergique » ne retrouvait pas « allergie ».** Un fait gardé n'a pas été rendu le lendemain (5 sur 6). La recherche par les
+mots ne retirait que deux lettres aux mots longs (cause possible, pas prouvée : la recherche par le sens a pu le trouver, et 60 rappels
+sur 60 ont réussi ensuite) ; elle en retire maintenant quatre à partir de neuf lettres, en gardant au
+moins six. Le journal donne les numéros des souvenirs fournis à chaque message, jamais leur contenu.

@@ -163,10 +163,14 @@ const AVANT_NOTE: Duration = Duration::from_secs(4);
 /// La seconde copie peut viser un disque en ligne qui ne répond plus : la fermeture n'attend pas
 /// davantage. Une copie coupée n'est jamais prise pour bonne ; elle est refaite à l'ouverture.
 const COPIE_MAX: Duration = Duration::from_secs(10);
+/// Entre deux copies pendant la naissance.
+const COPIE_EVEIL: Duration = Duration::from_secs(5 * 60);
 
 /// Copie du coffre s'il a changé depuis la dernière : à la fermeture et à la fin de la naissance.
 /// Sans cela, la copie du premier jour daterait d'avant le premier message.
-fn sauvegarder_changements(cfg: &Config, memory: &Memory) {
+fn sauvegarder_changements(cfg: &Config, memory: &Memory, attendre: Duration) {
+    // Une seule deuxième copie à la fois : la précédente finit peut-être derrière.
+    static COPIE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let debut = Instant::now();
     match memory.sauvegarder_si_change(&cfg.vault_dir()) {
         Ok(None) => return,
@@ -180,12 +184,16 @@ fn sauvegarder_changements(cfg: &Config, memory: &Memory) {
         let coffre = cfg.vault_dir();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(embryon_memory::sauvegarde::copier(&coffre, &d));
+            let _une = COPIE.lock().unwrap_or_else(|e| e.into_inner());
+            let r = embryon_memory::sauvegarde::copier(&coffre, &d);
+            if let Err(e) = &r {
+                tracing::warn!("deuxième copie du coffre : {e:#}");
+            }
+            let _ = tx.send(());
+            drop(r);
         });
-        match rx.recv_timeout(COPIE_MAX) {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => tracing::warn!("deuxième copie du coffre : {e:#}"),
-            Err(_) => tracing::warn!("deuxième copie du coffre : trop longue, remise à plus tard"),
+        if !attendre.is_zero() && rx.recv_timeout(attendre).is_err() {
+            tracing::warn!("deuxième copie du coffre : trop longue, remise à plus tard");
         }
     }
     tracing::info!(
@@ -465,6 +473,7 @@ fn run(
             let mut depuis_ouverture = 0u32;
             let mut urgence = false;
             let minute = Duration::from_secs(60);
+            let mut copie_eveil = Instant::now();
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
             let mut carte_vide = 0;
@@ -717,25 +726,29 @@ fn run(
                                 continue;
                             }
                         }
+                        // Ses premiers instants ne se revivront pas : une copie régulière.
+                        if envie.is_some() && !urgence && copie_eveil.elapsed() >= COPIE_EVEIL {
+                            sauvegarder_changements(cfg, &memory, Duration::ZERO);
+                            copie_eveil = Instant::now();
+                        }
                         if let Some(e) = disc
                             .eveil
                             .as_mut()
                             .filter(|e| !urgence && e.attente().is_some_and(|a| a.is_zero()))
                         {
                             // Sa naissance : personne ne parle, elle choisit la suite.
-                            let choix =
-                                e.choisir(&mut session, &memory, &disc.charte, &signaux.arret)?;
+                            let choix = e.choisir(
+                                &mut session,
+                                &memory,
+                                tools.as_deref(),
+                                &disc.charte,
+                                &signaux.arret,
+                            )?;
                             // Il a écrit pendant qu'elle y pensait : lui d'abord.
                             if signaux.en_attente() && !choix.prenom_appris && !choix.pas.finie {
                                 continue;
                             }
-                            if choix.pas.actif() && !signaux.en_attente() {
-                                suites.push_back(crate::outils::Suite {
-                                    note: choix.pas.note(),
-                                    reagir: true,
-                                    ..Default::default()
-                                });
-                            } else if choix.pas.finie {
+                            if choix.pas.finie {
                                 finir_naissance(
                                     &mut disc,
                                     &mut session,
@@ -745,6 +758,13 @@ fn run(
                                     signaux,
                                     emit,
                                 );
+                            }
+                            if choix.pas.actif() && !signaux.en_attente() {
+                                suites.push_back(crate::outils::Suite {
+                                    note: choix.pas.note(),
+                                    reagir: true,
+                                    ..Default::default()
+                                });
                             }
                             if choix.prenom_appris || session.ctx_used() == 0 {
                                 disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
@@ -1166,6 +1186,9 @@ fn run(
                             }
                             let sens = sens(embedder.as_mut(), &text)?;
                             let found = souvenirs::recall(cfg, &memory, sens.as_deref(), &text)?;
+                            // Leurs numéros, jamais leur contenu.
+                            let numeros: Vec<i64> = found.iter().map(|m| m.id).collect();
+                            tracing::info!("{} souvenirs fournis : {numeros:?}", found.len());
                             let extracts = docs::recall(
                                 &memory,
                                 sens.as_deref(),
@@ -1865,7 +1888,7 @@ fn run(
             continue;
         }
         if travaux.is_empty() {
-            sauvegarder_changements(cfg, &memory);
+            sauvegarder_changements(cfg, &memory, COPIE_MAX);
             emit(Event::Closed { retained });
             return Ok(());
         }

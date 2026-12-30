@@ -2,7 +2,7 @@
 //! quand personne ne parle (crate `embryon-naissance`, docs/NAISSANCE.md).
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use embryon_core::Config;
 use embryon_llm::{ChatSession, ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
 use embryon_naissance::{
-    self as naissance, vies, Acces, Inventaire, Naissance, Nature, Parole, Pas, Phase,
+    self as naissance, vies, Acces, Autour, Inventaire, Naissance, Nature, Parole, Pas, Phase,
 };
 use serde_json::Value;
 
@@ -19,6 +19,8 @@ use crate::outils::{ToolBox, ToolOutput};
 
 /// Silence avant qu'elle se demande ce qu'elle a envie de faire.
 const SILENCE: Duration = Duration::from_secs(20);
+/// Entre deux bilans.
+const ENTRE_BILANS: Duration = Duration::from_secs(3 * 60);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
 const RYTHME: u64 = 14;
 
@@ -126,6 +128,12 @@ pub struct Eveil {
     prises: u32,
     /// Chose qu'elle est partie découvrir.
     en_cours: Option<String>,
+    /// Dernier bilan.
+    bilan: Option<Instant>,
+    /// Bilans déjà faits.
+    bilans: naissance::Bilans,
+    /// Ce qu'elle a dit ignorer encore.
+    ignore: Vec<&'static str>,
 }
 
 impl Eveil {
@@ -154,7 +162,43 @@ impl Eveil {
             silence: maintenant,
             prises: 0,
             en_cours: None,
+            bilan: None,
+            bilans: (0, 0),
+            ignore: Vec::new(),
         }))
+    }
+
+    /// L'inventaire, avec les interrupteurs tels qu'ils sont maintenant.
+    fn autour_maintenant(&self, tools: &dyn ToolBox) -> Inventaire {
+        let mut v = self.inventaire.clone();
+        for c in tools.environnement() {
+            match v.choses.iter_mut().find(|d| d.nom == c.nom) {
+                Some(d) => d.acces = c.acces,
+                None => v.ajouter(&c.nom, c.nature, &c.quoi, c.acces),
+            }
+        }
+        v
+    }
+
+    /// Ce qu'elle n'a pas encore exploré, et ce qui est éteint.
+    fn autour(&self, tools: Option<&dyn ToolBox>) -> Autour {
+        let v = tools.map_or_else(|| self.inventaire.clone(), |t| self.autour_maintenant(t));
+        let (eteints, perceptibles): (Vec<_>, Vec<_>) =
+            v.choses.into_iter().partition(|c| c.acces == Acces::Eteint);
+        let vu = |nom: &str| {
+            let nom = nom.to_lowercase();
+            self.etat.decouvertes.iter().any(|d| {
+                let d = d.chose.to_lowercase();
+                d.chars().count() >= 3 && (d.contains(&nom) || nom.contains(&d))
+            })
+        };
+        Autour {
+            reste: (perceptibles.into_iter().map(|c| c.nom))
+                .filter(|n| !vu(n))
+                .collect(),
+            eteints: eteints.into_iter().map(|c| c.nom).collect(),
+            ignore: self.ignore.clone(),
+        }
     }
 
     /// Où elle en est.
@@ -190,7 +234,7 @@ impl Eveil {
             return None;
         }
         // Mesuré maintenant : la machine et ce qui est ouvert changent.
-        let mut autour = self.inventaire.clone();
+        let mut autour = self.autour_maintenant(tools);
         let mesures = embryon_esprit::machine(&cfg.home).join(" ; ");
         let mesures: Vec<&str> = (mesures.split(" ; "))
             .filter(|m| !m.starts_with("temps disponible"))
@@ -341,6 +385,7 @@ impl Eveil {
         &mut self,
         session: &mut ChatSession<'_>,
         memory: &Memory,
+        tools: Option<&dyn ToolBox>,
         charte: &str,
         arret: &Arc<AtomicBool>,
     ) -> Result<Choix> {
@@ -348,8 +393,9 @@ impl Eveil {
         let charte = &self.charte(charte);
         let silence = (self.silence.elapsed().as_secs(), self.prises);
         let avant = self.etat.prenom.clone();
-        let pas = naissance::prochain_pas(memory, &paroles, silence, &mut |invite, max| {
-            penser(session, charte, invite, max, arret)
+        let autour = self.autour(tools);
+        let pas = naissance::prochain_pas(memory, &paroles, silence, &autour, &mut |i, max| {
+            penser(session, charte, i, max, arret)
         })?;
         self.relire(memory)?;
         // Son nom change l'invite : à relire une fois.
@@ -361,8 +407,33 @@ impl Eveil {
             }
             self.invite = self.etat.invite();
         }
-        let pas = pas.unwrap_or_default();
-        self.prochain = Instant::now() + pas.pause();
+        let mut pas = pas.unwrap_or_default();
+        // Son mot en passant ne suffit pas, et son oubli ne doit pas la retenir : on lui demande.
+        let a_faire = self.connait_son_prenom()
+            && self.etat.decouvertes.len() >= naissance::ASSEZ_VU
+            && (self.bilan).is_none_or(|quand| quand.elapsed() >= ENTRE_BILANS);
+        if (pas.finie || a_faire) && !arret.load(Ordering::SeqCst) {
+            let dit = pas.finie;
+            let (finie, ignore) = naissance::faire_le_point(
+                memory,
+                &paroles,
+                &mut self.bilans,
+                dit,
+                &mut |i, max| penser(session, charte, i, max, arret),
+            )?;
+            pas.finie = finie;
+            // Sans réponse (il a parlé), ce sera redemandé au prochain calme.
+            if let Some(i) = ignore {
+                self.ignore = i;
+                self.bilan = Some(Instant::now());
+            }
+        }
+        let repos = if autour.nouveau(&pas) {
+            Duration::ZERO
+        } else {
+            naissance::pas::repos(self.prises)
+        };
+        self.prochain = Instant::now() + pas.pause().max(repos);
         if pas.actif() {
             self.prises += 1;
             self.en_cours = Some(if pas.chose.is_empty() {

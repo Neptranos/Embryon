@@ -2352,6 +2352,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

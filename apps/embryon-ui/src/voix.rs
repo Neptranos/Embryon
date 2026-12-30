@@ -462,6 +462,7 @@ impl Voix {
                 e.naissance = Some(*phase);
                 if let Some(s) = &e.session {
                     s.premier_reveil(*phase == Phase::ANaitre);
+                    s.sans_veille(*phase == Phase::Decouvre);
                 }
             }
             // Pendant sa naissance, ce qu'elle dit d'elle-même se dit aussi à voix haute, si
@@ -623,6 +624,7 @@ impl Voix {
                         e.usage = moi.capteurs.utiliser(Capteur::Micro).ok();
                         s.definir_reflexes(e.carnet.reflexes.clone());
                         s.premier_reveil(e.naissance == Some(Phase::ANaitre));
+                        s.sans_veille(e.naissance == Some(Phase::Decouvre));
                         e.session = Some(Arc::new(s));
                     }
                     Ok(_) => {} // micro coupé pendant le chargement
@@ -670,6 +672,7 @@ impl Voix {
                 return;
             }
             VoiceEvent::Unfinished(texte) => {
+                let texte = embryon_naissance::prenom_transcrit(&texte);
                 let ferme = self
                     .app
                     .try_state::<Arc<crate::verrou::Verrou>>()
@@ -682,6 +685,7 @@ impl Voix {
                 return;
             }
             VoiceEvent::Request(texte) => {
+                let texte = embryon_naissance::prenom_transcrit(&texte);
                 // Verrouillée, elle n'écoute que la voix de Jérémie, si elle la connaît.
                 if let Some(v) = self.app.try_state::<Arc<crate::verrou::Verrou>>() {
                     let connue = matches!(self.etat.lock().unwrap().empreinte, Some(Some(_)));

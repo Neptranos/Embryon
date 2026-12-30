@@ -441,8 +441,9 @@ impl Outils {
         }
         if matches!(c, Capteur::Ecran | Capteur::Camera) && !self.provenance.demande_a_voir() {
             return Err(anyhow!(
-                "le capteur {} est coupé et Jérémie ne t'a pas demandé de regarder : réponds sans. \
-                 Si voir t'aiderait vraiment, propose-le-lui en une phrase",
+                "le capteur {} est coupé et Jérémie ne t'a pas demandé de regarder : réponds sans, \
+                 et ne propose pas de regarder, tu ne le peux pas. Si ce qu'il demande exige \
+                 vraiment de voir, dis-lui que c'est à lui d'allumer ce capteur",
                 c.nom()
             ));
         }

@@ -28,7 +28,7 @@ use embryon_memory::{Memory, MemoryKind};
 use serde::{Deserialize, Serialize};
 
 pub use inventaire::{Acces, Chose, Inventaire, Nature};
-pub use pas::Pas;
+pub use pas::{Autour, Pas};
 
 /// Clé de l'état dans la table `meta` du coffre.
 pub const CLE: &str = "naissance";
@@ -36,6 +36,17 @@ pub const CLE: &str = "naissance";
 pub const JOURNAL: &str = "naissance";
 /// Jetons au plus pour choisir un pas.
 pub const PAS_JETONS: usize = 400;
+/// Jetons au plus pour faire le point.
+pub const BILAN_JETONS: usize = 300;
+/// Choses explorées avant de lui demander si elle sait l'essentiel.
+pub const ASSEZ_VU: usize = 4;
+/// Bilans complets après lesquels une question restante ne retient plus la naissance.
+const BILANS_MAX: u32 = 3;
+/// Bilans en tout, même incomplets : elle n'ose pas toujours dire qu'elle sait, et elle
+/// continuera d'apprendre une fois née.
+const BILANS_EN_TOUT: u32 = 6;
+/// Bilans déjà faits : (complets, en tout).
+pub type Bilans = (u32, u32);
 /// Jetons au plus pour retrouver un prénom.
 pub const PRENOM_JETONS: usize = 40;
 /// Jetons au plus pour le premier souvenir.
@@ -252,13 +263,14 @@ pub fn prochain_pas(
     m: &Memory,
     paroles: &[Parole],
     silence: (u64, u32),
+    autour: &Autour,
     penser: &mut Penser<'_>,
 ) -> Result<Option<Pas>> {
     let Some(n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
         return Ok(None);
     };
     let recentes = &paroles[paroles.len().saturating_sub(6)..];
-    let invite = pas::invite(&n.situation(), recentes, silence);
+    let invite = pas::invite(&n.situation(), recentes, silence, autour);
     let Some(p) = pas::lire(&penser(&invite, PAS_JETONS)?) else {
         tracing::warn!("naissance : pas illisible, elle attend");
         return Ok(None);
@@ -273,6 +285,85 @@ pub fn prochain_pas(
         }
     }
     Ok(Some(p))
+}
+
+/// Sait-elle l'essentiel ? Une question à part, plus sûre que son seul mot en passant.
+/// `bilans` : ceux qui n'ont pas suffi ; `elle_le_dit` : elle
+/// vient d'estimer que c'est fini. Rend vrai si la naissance peut se terminer, et ce qu'elle dit
+/// ignorer encore (`None` : pas de réponse, interrompue ou illisible).
+pub fn faire_le_point(
+    m: &Memory,
+    paroles: &[Parole],
+    bilans: &mut Bilans,
+    elle_le_dit: bool,
+    penser: &mut Penser<'_>,
+) -> Result<(bool, Option<Vec<&'static str>>)> {
+    let Some(n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
+        return Ok((false, None));
+    };
+    let recentes = &paroles[paroles.len().saturating_sub(20)..];
+    let r = penser(&pas::invite_bilan(&n.situation(), recentes), BILAN_JETONS)?;
+    let Some(b) = pas::Bilan::lire(&r) else {
+        return Ok((false, None));
+    };
+    let ignore = b.ignore();
+    let complet = ignore.is_empty();
+    bilans.0 += u32::from(complet);
+    bilans.1 += 1;
+    let fini = bilans.1 >= BILANS_EN_TOUT
+        || complet && (elle_le_dit || b.manque.trim().is_empty() || bilans.0 >= BILANS_MAX);
+    // Jamais ses mots : le journal de l'application n'est pas chiffré.
+    tracing::info!(
+        "naissance, le point : ignore {ignore:?}, question ouverte {}, elle le dit {elle_le_dit}, \
+         finie {fini}",
+        !b.manque.trim().is_empty()
+    );
+    Ok((fini, Some(ignore)))
+}
+
+/// Écrit comme il faut son prénom dans une phrase transcrite : la reconnaissance vocale en
+/// choisit une orthographe au hasard. À n'appliquer qu'à la voix ; ce qu'il écrit est juste.
+pub fn prenom_transcrit(texte: &str) -> String {
+    let voulu = sonne(PRENOM_ECRIT);
+    let mut s = String::with_capacity(texte.len());
+    let mut mot = String::new();
+    for c in texte.chars().map(Some).chain([None]) {
+        if let Some(c) = c.filter(|c| c.is_alphabetic()) {
+            mot.push(c);
+            continue;
+        }
+        if !mot.is_empty() && sonne(&mot) == voulu {
+            s.push_str(PRENOM_ECRIT);
+        } else {
+            s.push_str(&mot);
+        }
+        mot.clear();
+        s.extend(c);
+    }
+    s
+}
+
+/// Comment un mot se prononce, à peu près : sans accents, ni lettres muettes ou doublées.
+fn sonne(mot: &str) -> String {
+    let mut v: Vec<char> = Vec::new();
+    for c in mot.to_lowercase().chars() {
+        let c = match c {
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'y' => 'i',
+            'h' => continue,
+            c => c,
+        };
+        if v.last() != Some(&c) {
+            v.push(c);
+        }
+    }
+    while v.len() > 3 && matches!(v.last(), Some('e' | 's' | 't')) {
+        v.pop();
+    }
+    if v.first() == Some(&'g') && matches!(v.get(1), Some('e' | 'i')) {
+        v[0] = 'j';
+    }
+    v.into_iter().collect()
 }
 
 /// Retrouve dans ce qu'il a dit le prénom qu'il a donné, si elle ne l'a pas encore retenu : la
@@ -413,7 +504,10 @@ mod tests {
         assert!(a_naitre(&m));
         // Tant qu'il ne l'a pas réveillée, rien ne se passe.
         let mut jamais = |_: &str, _: usize| -> Result<String> { panic!("elle dort") };
-        assert_eq!(prochain_pas(&m, &[], (0, 0), &mut jamais).unwrap(), None);
+        assert_eq!(
+            prochain_pas(&m, &[], (0, 0), &Autour::default(), &mut jamais).unwrap(),
+            None
+        );
         let n = || etat(&m).unwrap().unwrap();
         let s = n().invite().unwrap();
         assert!(s.contains("Tu dors encore"));
@@ -449,7 +543,7 @@ mod tests {
             assert!(invite.contains("Toi : Je m'éveille") && invite.contains("2 min"));
             Ok(r#"{"envie":"savoir où je suis","chose":"navigateur","prenom":"Jérémie"}"#.into())
         };
-        let p = prochain_pas(&m, &dit, (120, 1), &mut choisit)
+        let p = prochain_pas(&m, &dit, (120, 1), &Autour::default(), &mut choisit)
             .unwrap()
             .unwrap();
         assert_eq!(p.chose, "navigateur");
@@ -490,6 +584,54 @@ mod tests {
     }
 
     #[test]
+    fn la_naissance_finit_quand_elle_sait_l_essentiel() {
+        let (_d, m) = neuf();
+        annoncer(&m).unwrap();
+        eveiller(&m, t(10, 0)).unwrap();
+        let mut bilans = (0, 0);
+        let mut point = |r: &str, dit: bool| {
+            faire_le_point(&m, &[], &mut bilans, dit, &mut |_, _| Ok(r.into()))
+                .unwrap()
+                .0
+        };
+        let sait = r#"{"qui":"moi","ou":"ici","avec_qui":"lui","pourquoi":"vivre","manque":"X"}"#;
+        let ignore = r#"{"qui":"moi","ou":"ici","avec_qui":"","pourquoi":"je ne sais pas"}"#;
+        assert!(!point("", true), "interrompue");
+        assert!(!point(ignore, true), "dire que c'est fini ne suffit pas");
+        assert!(!point(sait, false));
+        assert!(point(sait, true));
+        assert!(
+            point(sait, false),
+            "une question ouverte ne retient pas sans fin"
+        );
+        assert!(point(&sait.replace('X', ""), false));
+        assert_eq!(bilans, (4, 5));
+        let mut jamais_sure = |_: &str, _: usize| -> Result<String> { Ok(ignore.into()) };
+        let mut n = (0, 0);
+        let mut faire = || faire_le_point(&m, &[], &mut n, false, &mut jamais_sure).unwrap();
+        for _ in 1..BILANS_EN_TOUT {
+            assert_eq!(
+                faire(),
+                (false, Some(vec!["avec qui", "pourquoi tu es là"]))
+            );
+        }
+        assert!(faire().0, "elle n'attend pas d'être sûre de tout");
+    }
+
+    #[test]
+    fn le_prenom_dicte_s_ecrit_bien() {
+        for dit in ["Jérémy", "Jeremy", "Gérémie", "Jérémi", "jérémie"] {
+            assert_eq!(
+                prenom_transcrit(&format!("Moi, c'est {dit}. Et toi ?")),
+                "Moi, c'est Jérémie. Et toi ?"
+            );
+        }
+        for autre in ["Germain gère mille choses.", "Rémi, Jérôme", ""] {
+            assert_eq!(prenom_transcrit(autre), autre);
+        }
+    }
+
+    #[test]
     fn un_prenom_invente_est_ignore() {
         let (_d, m) = neuf();
         annoncer(&m).unwrap();
@@ -497,7 +639,9 @@ mod tests {
         let mut invente = |_: &str, _: usize| -> Result<String> {
             Ok(r#"{"envie":"lui parler","prenom":"Paul"}"#.into())
         };
-        prochain_pas(&m, &[Parole::Lui("Salut !".into())], (9, 0), &mut invente).unwrap();
+        let autour = Autour::default();
+        let dit = [Parole::Lui("Salut !".into())];
+        prochain_pas(&m, &dit, (9, 0), &autour, &mut invente).unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().prenom, None);
     }
 

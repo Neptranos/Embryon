@@ -37,7 +37,14 @@ ni pourquoi, ni avec qui, et veut le comprendre.
 5. **Elle apprend sa voix** pendant qu'il lui parle, sans phrases à lire : environ 20 secondes de parole en
    6 extraits. Si deux voix se mêlent, elle demande au lieu de deviner.
 6. **Elle décide quand c'est fini**, au plus tard avant sa première nuit, et écrit elle-même son
-   premier souvenir. Sa charte reprend alors sa place.
+   premier souvenir. Sa charte reprend alors sa place. Son seul mot en passant ne suffisait pas : quand elle
+   connaît le prénom et quatre choses, elle fait le point (qui, où, avec qui, pourquoi). Si elle a une réponse à
+   tout, c'est fini ; une question ouverte la retient deux fois, pas plus, et le sixième point est le dernier. Ce qu'elle ignore guide la suite.
+
+Pendant l'éveil, un long silence n'endort pas son écoute (la veille demandée marche toujours), et le coffre est
+sauvegardé toutes les cinq minutes s'il a changé. Après deux prises de parole sans réponse, elle s'espace (1, 2,
+4 minutes…, 30 au plus), sauf pour explorer du neuf. Ses invites ne contiennent pas le mot « silence » : nommé, il
+devenait son sujet. Son prénom à lui, dicté, est écrit avec la bonne orthographe.
 
 **Les premiers jours**, elle regarde et écoute surtout, curieuse et parfois prudente. Ce n'est écrit dans aucune
 règle : son état d'esprit reçoit des faits (née il y a deux jours, 4 souvenirs, 9 messages, le reste deviné), et

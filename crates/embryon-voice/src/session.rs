@@ -111,6 +111,7 @@ pub struct VoiceSession {
     /// Elle parle avec des mots ; sinon, seulement par des sons.
     parole: bool,
     premier_reveil: Arc<AtomicBool>,
+    sans_veille: Arc<AtomicBool>,
 }
 
 /// Gestes qu'elle a inventés pour des moments où il faut réagir tout de suite, sans attendre
@@ -136,6 +137,7 @@ impl VoiceSession {
         let turn = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(AtomicU64::new(0));
         let premier_reveil = Arc::new(AtomicBool::new(false));
+        let sans_veille = Arc::new(AtomicBool::new(false));
         let (speak_tx, speak_rx) = channel::<SpeakCmd>();
         let (ecoute_tx, ecoute_rx) = channel::<EcouteCmd>();
 
@@ -193,6 +195,7 @@ impl VoiceSession {
             let turn = turn.clone();
             let generation = generation.clone();
             let premier_reveil = premier_reveil.clone();
+            let sans_veille = sans_veille.clone();
             let speak_tx = speak_tx.clone();
             let reflexes = reflexes.clone();
             std::thread::Builder::new()
@@ -321,6 +324,9 @@ impl VoiceSession {
                         }
                         let joue = player_handle.is_playing();
                         let actif = turn.load(Ordering::SeqCst) || joue || enrolement.is_some();
+                        if sans_veille.load(Ordering::SeqCst) {
+                            dialogue.touch(now);
+                        }
                         if dialogue.tick(actif, now) {
                             emit(VoiceEvent::Asleep);
                         }
@@ -487,6 +493,7 @@ impl VoiceSession {
             reflexes,
             parole,
             premier_reveil,
+            sans_veille,
         })
     }
 
@@ -566,6 +573,12 @@ impl VoiceSession {
     /// demande ([`VoiceEvent::Request`]).
     pub fn premier_reveil(&self, oui: bool) {
         self.premier_reveil.store(oui, Ordering::SeqCst);
+    }
+
+    /// Pendant sa naissance, un long silence ne l'endort pas : elle resterait sourde à celui
+    /// qui l'éveille. La veille demandée (« dors », le bouton) marche toujours.
+    pub fn sans_veille(&self, oui: bool) {
+        self.sans_veille.store(oui, Ordering::SeqCst);
     }
 
     /// La dernière demande est bien de l'utilisateur : elle sert à apprendre sa voix, sans
