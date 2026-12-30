@@ -263,6 +263,36 @@ fn la_demande_survit_a_une_relance_en_contexte_plein() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// La lecture de l'invite est faite une fois : le lancement suivant la reprend.
+#[test]
+fn la_preparation_sert_au_lancement_suivant() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("preparation");
+    let cfg = config(&d, "bref.gguf");
+    let gardee = cfg.vault_dir().join("preparation.scelle");
+    let lancer = |nouveau: bool| {
+        let e = Essai::ouvrir(cfg.clone(), nouveau);
+        e.envoyer(1, "Bonjour.");
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+        for _ in 0..100 {
+            if gardee.is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        e.fermer();
+        v.iter()
+            .any(|e| matches!(e, Event::Progress { message } if message.contains("prépare")))
+    };
+    assert!(lancer(true), "la première fois, il faut la lire");
+    assert!(!lancer(false), "la deuxième fois, elle est prête");
+    // Abîmée : elle est relue, sans gêner.
+    std::fs::write(&gardee, b"EMBSCEL1abime").unwrap();
+    assert!(lancer(false));
+    std::fs::remove_dir_all(d).ok();
+}
+
 #[test]
 fn apres_une_panne_la_discussion_reprend() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());

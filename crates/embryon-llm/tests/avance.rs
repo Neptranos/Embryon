@@ -79,6 +79,54 @@ fn lire_d_avance_ne_change_pas_la_reponse() {
     }
 }
 
+/// L'invite gardée en octets sert à une autre session, même avec un autre contexte.
+#[test]
+fn invite_gardee_d_un_lancement_a_l_autre() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for nom in ["glissant", "qwen4"] {
+        let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../embryon-runtime/tests/donnees/{nom}.gguf"));
+        let engine = Engine::new(false).unwrap();
+        let options = LoadOptions {
+            n_gpu_layers: 0,
+            ..Default::default()
+        };
+        let model = engine.load(&modele, &options).unwrap();
+        let opts = |n_ctx| SessionOptions {
+            n_ctx,
+            ..Default::default()
+        };
+        let invite: String = (0..220)
+            .map(|i| format!("r{} ", i * i * 7919 % 9973))
+            .collect();
+        let question = "je raconte une longue histoire de bateau et de vent";
+        let mut s = model.chat(&opts(8192), &invite, 0.0).unwrap();
+        s.prechauffer().unwrap();
+        let octets = s.tete_a_garder().expect("l'invite vient d'être lue");
+        assert!(s.tete_a_garder().is_none(), "une seule fois");
+        let attendu = s.ask(question, 40, |_| {}).unwrap().0;
+        drop(s);
+
+        let mut s = model.chat(&opts(4096), &invite, 0.0).unwrap();
+        assert!(!s.rendre_tete(&octets[..3]) && !s.tete_prete());
+        assert!(s.rendre_tete(&octets) && s.tete_prete());
+        s.prechauffer().unwrap();
+        assert!(s.tete_a_garder().is_none(), "{nom} : elle a été relue");
+        assert_eq!(s.ask(question, 40, |_| {}).unwrap().0, attendu, "{nom}");
+        drop(s);
+
+        // Octets abîmés : relue, sans erreur.
+        let mut s = model.chat(&opts(4096), &invite, 0.0).unwrap();
+        s.rendre_tete(&octets[..octets.len() / 2]);
+        s.prechauffer().unwrap();
+        assert_eq!(s.ask(question, 40, |_| {}).unwrap().0, attendu, "{nom}");
+        // Autre invite : elle ne sert pas.
+        let mut s = model.chat(&opts(4096), &invite[4..], 0.0).unwrap();
+        s.rendre_tete(&octets);
+        assert!(!s.tete_prete());
+    }
+}
+
 /// L'invite remise en place d'un coup donne la même réponse que l'invite relue.
 #[test]
 fn invite_gardee_meme_reponse() {

@@ -899,6 +899,8 @@ impl Discussion {
         let mut rates: Vec<(String, serde_json::Map<String, serde_json::Value>)> = Vec::new();
         // Dernier appel réussi, son résultat, et combien de fois de suite il n'a rien changé.
         let mut pareil: Option<(embryon_llm::ToolCall, serde_json::Value, usize)> = None;
+        // Ce qu'elle a déjà perçu pour cette réponse : regarder encore n'apprend rien de plus.
+        let mut percus: Vec<embryon_llm::ToolCall> = Vec::new();
         // Trop d'étapes : elle a reçu l'ordre de répondre, plus aucun outil ne part.
         let mut conclure = false;
         let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
@@ -1128,6 +1130,13 @@ impl Discussion {
                              d'approche, ou dis ce qui bloque",
                         )
                     }
+                    _ if percus.contains(&call) => ToolOutput::ok(
+                        "déjà perçu",
+                        serde_json::json!({
+                            "resultat": "tu viens de le percevoir, à l'instant : réponds avec ce \
+                                         que tu en sais"
+                        }),
+                    ),
                     _ if pareil
                         .as_ref()
                         .is_some_and(|(c, _, n)| *n >= 3 && *c == call) =>
@@ -1187,6 +1196,9 @@ impl Discussion {
                 );
                 if out.ok {
                     rates.clear();
+                    if [crate::naissance::OUTIL_REGARD, "ecouter_sons"].contains(&&*call.name) {
+                        percus.push(call.clone());
+                    }
                     let fois = match &pareil {
                         Some((c, r, n)) if *c == call && *r == out.response => n + 1,
                         _ => 1,
@@ -1476,6 +1488,9 @@ fn run(
     };
     if coupee.is_some() {
         disc.fil.tours = tours(&memory.messages(conversation)?);
+    } else if disc.eveil.as_ref().is_some_and(|e| e.invite().is_some()) {
+        // Sa naissance reprend là où ils en étaient : elle n'a pas à refaire connaissance.
+        disc.fil.tours = derniers_tours(&memory)?;
     }
     let mut etat: Option<embryon_llm::EtatSession> = None;
     // Documents scannés en cours de lecture, une page à la fois entre deux messages.
@@ -1616,7 +1631,9 @@ fn run(
             if contexte_entier(spec.n_ctx, ctx_max) {
                 brancher_assistant(&engine, cfg, spec, &mut session);
             }
-            if disc.fil.vide() {
+            // Pendant la naissance, elle va chercher elle-même ce qu'elle sait faire.
+            let nait = disc.eveil.as_ref().is_some_and(|e| e.invite().is_some());
+            if disc.fil.vide() && !nait {
                 disc.groupes = contexte::groupes_de_depart(ctx_max as usize);
             }
             session.set_stop(Some(Arc::clone(&signaux.stop)));
@@ -1627,7 +1644,6 @@ fn run(
                 }
             }
             disc.declarer(&mut session, tools.as_deref());
-            let restauree = etat.is_some();
             if let Some(e) = etat.take() {
                 if let Err(err) = session.restaurer(&e) {
                     tracing::warn!("conversation à relire : {err:#}");
@@ -1637,11 +1653,32 @@ fn run(
                         prechauffer(&mut session);
                     }
                 }
+            } else {
+                if !disc.fil.vide() {
+                    disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                }
+                let coffre = cfg.vault_dir();
+                let prevenir = || {
+                    emit(Event::Progress {
+                        message: "Je me prépare : ma première réponse peut prendre quelques \
+                                  secondes de plus."
+                            .into(),
+                    })
+                };
+                let r =
+                    crate::preparation::ouvrir(&mut session, &memory, &coffre, &path, &prevenir);
+                match r {
+                    Ok(()) => {
+                        crate::preparation::garder(&mut session, &memory, &coffre, &path);
+                    }
+                    Err(e) => {
+                        tracing::warn!("invite non lue d'avance : {e:#}");
+                        session.reset();
+                    }
+                }
             }
+            // Vide seulement après un état remis : sans effet si le contexte est commencé.
             if disc.fil.vide() {
-                prechauffer(&mut session);
-            } else if !restauree {
-                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
                 prechauffer(&mut session);
             }
             let mut vision: Option<Vision> = None;
@@ -3164,6 +3201,21 @@ fn finir_naissance(
     if finie || (session.ctx_used() == 0 && !disc.fil.vide()) {
         disc.reconstruire(session, tools, &|_| {});
     }
+}
+
+/// Leurs derniers échanges, toutes conversations confondues.
+fn derniers_tours(memory: &Memory) -> Result<Vec<(String, String)>> {
+    let mut messages = Vec::new();
+    for c in memory.messages_depuis(0)?.into_iter().rev().take(12).rev() {
+        if messages.last() != Some(&c.1) {
+            messages.push(c.1);
+        }
+    }
+    let mut v = Vec::new();
+    for c in messages {
+        v.extend(tours(&memory.messages(c)?));
+    }
+    Ok(v.split_off(v.len().saturating_sub(6)))
 }
 
 /// Échanges (Jérémie, Embryon) d'une conversation enregistrée.
