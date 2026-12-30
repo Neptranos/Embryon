@@ -1467,7 +1467,11 @@ fn run(
                                 conversation,
                                 std::mem::take(&mut disc.poses),
                             )?;
-                            tracing::info!("dernière étape : {}", compte(&stats));
+                            tracing::info!(
+                                "dernière étape : {}, {}",
+                                compte(&stats),
+                                session.devinettes()
+                            );
                             // Trop peu de tokens écrits ne mesure rien.
                             if stats.gen_tokens >= 32 {
                                 vitesse = stats.gen_tps;

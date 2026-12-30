@@ -406,6 +406,15 @@ impl<'m> ChatSession<'m> {
         self.predicteur.is_some()
     }
 
+    /// Devinettes de la dernière réponse, pour le journal : justes, faites, et si l'assistant a
+    /// cessé de deviner parce qu'il se trompait trop.
+    pub fn devinettes(&self) -> String {
+        match &self.predicteur {
+            Some(p) => p.compte(),
+            None => "sans assistant".into(),
+        }
+    }
+
     /// Part des devinettes justes de la dernière réponse.
     pub fn devinettes_justes(&self) -> Option<f32> {
         self.predicteur.as_ref().and_then(Predicteur::reussite)
@@ -956,6 +965,9 @@ impl<'m> ChatSession<'m> {
             for (i, &tok) in chunk.iter().enumerate() {
                 batch.add(tok, pos, &[0], i == last)?;
                 pos += 1;
+            }
+            if crate::chaleur::ralentit() {
+                self.ctx.synchronize();
             }
             crate::chaleur::souffler(self.stop.as_deref());
             self.ctx.decode(&mut batch).context("lecture du message")?;

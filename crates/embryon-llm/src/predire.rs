@@ -122,8 +122,7 @@ impl<'m> Predicteur<'m> {
             return Ok(1);
         }
         self.retirer(ctx, pos)?;
-        // Deviner coûte presque une demi-lecture : au-dessous de deux sur cinq, on y perd.
-        let rentable = self.proposes < ESSAI || self.justes * 5 >= self.proposes * 2;
+        let rentable = self.rentable();
         let devine = if self.pret && place && rentable {
             match self.mtp.draft(pos, tok) {
                 Ok(d) => d.first().copied(),
@@ -143,8 +142,29 @@ impl<'m> Predicteur<'m> {
         }
         self.devine = devine;
         ctx.decode(batch).context("génération")?;
-        self.pret = self.mtp.process(batch).is_ok();
+        let suivi = self.mtp.process(batch);
+        if let Err(e) = &suivi {
+            if self.pret {
+                tracing::warn!("l'assistant ne suit plus la conversation à {pos} : {e}");
+            }
+        }
+        self.pret = suivi.is_ok();
         Ok(0)
+    }
+
+    /// Deviner coûte presque une demi-lecture : au-dessous de deux sur cinq, on y perd.
+    fn rentable(&self) -> bool {
+        self.proposes < ESSAI || self.justes * 5 >= self.proposes * 2
+    }
+
+    /// Pour le journal.
+    pub(crate) fn compte(&self) -> String {
+        format!(
+            "{} devinettes justes sur {}{}",
+            self.justes,
+            self.proposes,
+            if self.rentable() { "" } else { ", arrêtées" }
+        )
     }
 
     /// Part des devinettes justes de la dernière réponse.
