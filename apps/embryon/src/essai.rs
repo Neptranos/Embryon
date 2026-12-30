@@ -134,15 +134,16 @@ const PAIRES: &[(&str, &str)] = &[
 ];
 
 pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("embryon-essai-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
+    // Dans le dossier d'Embryon, jamais sur un autre disque ; effacé en sortant.
+    let dossier = crate::epreuves::Temporaire::nouveau(cfg, "essai")?;
+    let tmp = dossier.0.clone();
     let resultat = (|| {
         let mut verdicts = Vec::new();
         verdicts.push(("mémoire par le sens", essai_memoire(cfg, &tmp, verbose)?));
         verdicts.extend(essai_agent(cfg, &tmp, &args)?);
         Ok::<_, anyhow::Error>(verdicts)
     })();
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(dossier);
     let verdicts = resultat?;
 
     println!("\n=== Bilan de l'essai ===");

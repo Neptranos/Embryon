@@ -242,10 +242,11 @@ pub(crate) struct Temporaire(pub PathBuf);
 
 impl Temporaire {
     pub fn nouveau(cfg: &Config, nom: &str) -> Result<Self> {
-        let d = cfg
-            .home
-            .join("essais")
-            .join(format!("{nom}-{}", std::process::id()));
+        let d = cfg.home.join("essais").join(format!(
+            "{nom}-{}-{}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S%3f"),
+            std::process::id()
+        ));
         std::fs::create_dir_all(&d).with_context(|| format!("création de {}", d.display()))?;
         Ok(Self(d))
     }
