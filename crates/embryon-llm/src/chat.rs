@@ -30,6 +30,7 @@ use llama_cpp_2::mtmd::{
     mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
 };
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::LlamaToken;
 use serde::Serialize;
 
@@ -155,6 +156,23 @@ pub enum FinReflexion {
     /// À la fin de la ligne, après une phrase qui annonce la réponse.
     #[default]
     Phrase,
+}
+
+/// Part d'un mot face à l'autre dans ce que le modèle s'apprête à écrire. `None` si les deux lui
+/// viennent à peine à l'esprit : son avis ne voudrait rien dire.
+fn part(candidats: &[LlamaTokenData], un: &[LlamaToken], autre: &[LlamaToken]) -> Option<f32> {
+    let max = (candidats.iter().map(LlamaTokenData::logit)).fold(f32::NEG_INFINITY, f32::max);
+    let (mut tout, mut o, mut n) = (0.0, 0.0, 0.0);
+    for c in candidats {
+        let p = (c.logit() - max).exp();
+        tout += p;
+        if un.contains(&c.id()) {
+            o += p;
+        } else if autre.contains(&c.id()) {
+            n += p;
+        }
+    }
+    (o + n > 0.05 * tout).then_some(o / (o + n))
 }
 
 /// Dernière phrase d'une réflexion arrêtée : la réponse repart du début.
@@ -1004,6 +1022,55 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         stop: &AtomicBool,
     ) -> Result<Option<String>> {
+        self.sonder_avec(debut, consigne, max_tokens, stop, |s, question| {
+            s.avis(question, max_tokens, stop)
+        })
+    }
+
+    /// Lit `message` d'avance et demande au modèle, par `consigne`, de choisir entre deux mots.
+    /// Rend la part du premier face au second (0 à 1) sans rien écrire : un seul calcul. Comme
+    /// avec [`sonder`](Self::sonder), la conversation n'en garde rien et le message reste lu.
+    ///
+    /// `None` : interrompu, plus assez de place, ou le modèle ne pense à aucun des deux.
+    pub fn juger(
+        &mut self,
+        message: &str,
+        consigne: &str,
+        mots: (&str, &str),
+        stop: &AtomicBool,
+    ) -> Result<Option<f32>> {
+        self.sonder_avec(message, consigne, 1, stop, |s, question| {
+            let idx = s.lire_a(question, s.n_past + s.avance.len() as i32)?;
+            let vocab = s.model.vocab();
+            // Avec ou sans majuscule.
+            let premiers = |mot: &str| -> Vec<LlamaToken> {
+                let mut c = mot.chars();
+                let grand: String = c
+                    .next()
+                    .map(|c| c.to_uppercase())
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                [mot.to_owned(), grand + c.as_str()]
+                    .iter()
+                    .filter_map(|m| vocab.tokenize(m.as_bytes(), false, false).first().copied())
+                    .collect()
+            };
+            let v: Vec<_> = s.ctx.candidates_ith(idx).collect();
+            Ok(part(&v, &premiers(mots.0), &premiers(mots.1)))
+        })
+    }
+
+    /// Le travail commun de [`sonder`](Self::sonder) et [`juger`](Self::juger) : `lire` reçoit
+    /// la question à lire après l'avance.
+    fn sonder_avec<T>(
+        &mut self,
+        debut: &str,
+        consigne: &str,
+        max_tokens: usize,
+        stop: &AtomicBool,
+        lire: impl FnOnce(&mut Self, &[LlamaToken]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         if self.n_past == 0 {
             self.prechauffer()?;
         }
@@ -1070,7 +1137,7 @@ impl<'m> ChatSession<'m> {
         } else {
             None
         };
-        let r = self.avis(&tout[n..], max_tokens, stop);
+        let r = lire(self, &tout[n..]);
         self.reculer(self.avance.len());
         r
     }

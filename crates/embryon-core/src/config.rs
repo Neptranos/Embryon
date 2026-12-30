@@ -75,6 +75,11 @@ pub struct ModelSpec {
     pub n_ctx: u32,
     /// Réflexion avant de répondre aux demandes difficiles : tokens au plus (0 = jamais).
     pub reflexion: u32,
+    /// Elle juge elle-même si une demande mérite de réfléchir, au lieu de se fier à des mots clés.
+    /// À l'essai : éteint tant que l'examen n'a pas montré un gain.
+    pub reflexion_jugee: bool,
+    /// Réflexion visée au plus, en secondes, à la vitesse du moment (0 = seulement `reflexion`).
+    pub reflexion_secondes: u32,
     /// Garder tous les poids des experts MoE en RAM plutôt qu'en VRAM.
     pub moe_on_cpu: bool,
     /// Nombre de couches dont les experts restent en RAM ; absent : choisi selon la place
@@ -94,6 +99,8 @@ impl Default for ModelSpec {
             n_gpu_layers: 999,
             n_ctx: 0,
             reflexion: 2048,
+            reflexion_jugee: false,
+            reflexion_secondes: 0,
             moe_on_cpu: false,
             moe_couches_ram: None,
             mmproj: None,

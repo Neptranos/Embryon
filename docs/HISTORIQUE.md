@@ -840,3 +840,15 @@ copie coupée en route garde un nom en `.partiel`, jamais proposée, effacée à
 le disque avant de prendre leur nom définitif. Deuxième copie : une par jour, remplacée à chaque sauvegarde jusqu'à
 10 Mo ; elle ne retarde pas la fermeture de plus de 10 s. Le test de la longue conversation restaure la dernière copie
 et y retrouve les 80 messages.
+
+**Réfléchir quand il le faut.** Les mots clés de `reflexion_pour` donnaient 2 048 tokens à « ouvre la calculatrice » et
+aucun à un problème de trains : les fausses alertes sont corrigées. Choix de Jérémie : elle décide seule, au plus vite,
+sans perdre une bonne réponse. Écrit, éteint : `core.reflexion_jugee` lit le message, puis la part de « hard » face à
+« easy » dans ce qu'elle s'apprête à écrire (un seul calcul, le message n'est pas relu) ; sans avis net, les mots clés
+servent encore. `core.reflexion_secondes` plafonne en secondes, à la vitesse de la dernière réponse. Essai avec Gemma E2B
+sur 21 messages : par oui ou non, il répondait au message au lieu de le classer. Le seuil de 0,5 n'est pas réglé avec le
+26B ; à comparer à l'examen (toujours, mots clés, jugement à 2 048 tokens, 20 s, 10 s) avant de l'allumer.
+
+**Attention des couches globales.** Mesuré sur la carte (cache q8_0, 4 couches en RAM, lots de 256) : à 16K, 970 ms sur
+1 270 par lot vont aux 5 couches globales, têtes de 512 ; les couches glissantes et les experts ne grandissent pas. Sans
+attention rapide, la lecture va plus vite mais l'écriture tombe de moitié : écarté. Réglages du shader à comparer.

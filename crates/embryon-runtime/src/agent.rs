@@ -288,6 +288,8 @@ fn run(
     // Travaux terminés dont Embryon n'a pas encore parlé.
     let mut suites: VecDeque<crate::outils::Suite> = VecDeque::new();
     let mut reactions = 0;
+    // Sa vitesse d'écriture à la dernière réponse, en tokens par seconde (0 : inconnue).
+    let mut vitesse = 0.0;
     let mut reactions_de_suite = 0;
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
@@ -1289,8 +1291,15 @@ fn run(
                                     n.contains(contexte::NOTE_ORALE)
                                         || n.contains(contexte::NOTE_SONS)
                                 });
-                                let reflexion =
-                                    contexte::reflexion_pour(&text, oral).min(disc.reflexion);
+                                let reflexion = crate::reflexion::choisir(
+                                    &mut session,
+                                    spec,
+                                    &prompt,
+                                    &text,
+                                    oral,
+                                    vitesse,
+                                    &signaux.arret,
+                                )?;
                                 session.set_direct(reflexion == 0);
                                 session.plafonner_reflexion(reflexion);
                                 if reflexion > 0 {
@@ -1313,6 +1322,10 @@ fn run(
                                 std::mem::take(&mut disc.poses),
                             )?;
                             tracing::info!("dernière étape : {}", compte(&stats));
+                            // Trop peu de tokens écrits ne mesure rien.
+                            if stats.gen_tokens >= 32 {
+                                vitesse = stats.gen_tps;
+                            }
                             memory.add_message(conversation, "user", &said)?;
                             let garde = if stats.interrompue {
                                 let note = disc.consigne("[réponse arrêtée par Jérémie]");
