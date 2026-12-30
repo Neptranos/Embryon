@@ -1,11 +1,16 @@
-//! Freiner une carte chaude ne change pas les réponses : le calcul s'arrête entre deux couches,
-//! puis reprend. Thermomètre simulé, modèle de scripts/dev/modele-minuscule.py.
+//! Freiner une carte chaude ne change pas les réponses : le calcul se repose toutes les
+//! quelques couches. Thermomètre simulé, modèle de scripts/dev/modele-minuscule.py.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use embryon_llm::chaleur::{self, Etat};
 use embryon_llm::{Engine, LoadOptions, SessionOptions};
+
+/// Prochaine température lue, une seule fois ; 80 ensuite.
+static CHAUD: AtomicI32 = AtomicI32::new(80);
 
 #[test]
 fn une_carte_chaude_donne_la_meme_reponse() {
@@ -32,17 +37,22 @@ fn une_carte_chaude_donne_la_meme_reponse() {
 
     let (tx, rx) = channel();
     chaleur::surveiller_avec(
-        || Some(Box::new(|| Some(94))),
-        90,
+        || Some(Box::new(|| Some(CHAUD.swap(80, Ordering::SeqCst)))),
+        "1,20",
         move |e| tx.send(e).unwrap(),
     );
     assert!(chaleur::lisible());
+    let (obtenu, froide) = repondre();
+    assert_eq!(obtenu, attendu);
+    assert!(rx.try_recv().is_err(), "rien à dire sous le seuil");
+
+    CHAUD.store(101, Ordering::SeqCst);
     let (obtenu, avec) = repondre();
-    println!("sans frein {sans:?}, avec {avec:?}");
+    println!("sans garde {sans:?}, sous le seuil {froide:?}, dosée {avec:?}");
     assert_eq!(obtenu, attendu, "mêmes calculs, mêmes mots");
     assert!(
-        avec > 2 * sans,
-        "elle souffle vraiment : {sans:?} puis {avec:?}"
+        avec > sans + Duration::from_millis(300),
+        "elle se repose vraiment : {sans:?} puis {avec:?}"
     );
     assert_eq!(rx.try_recv(), Ok(Etat::Ralentie), "et le dit");
 }

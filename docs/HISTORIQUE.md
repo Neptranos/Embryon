@@ -939,9 +939,24 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   reprise repart à 2 450 MHz : un frein qui suit le thermomètre arrive toujours trop tard. La simulation supposait une montée
   bien plus lente que la vraie.
 - Une part de cette lenteur venait de l'outil lui-même : dès que `cb_eval` existe, même sans rien demander, llama.cpp attend la
-  carte après chaque morceau de calcul. Il n'est plus installé que pour l'essai.
-- Ce calcul par couches ne sert donc qu'avec `[core] chaleur_douce`, éteint, gardé pour les essais (`EMBRYON_CHALEUR_DOUCE`).
-  Le frein à 100 °C reste entre les lots. Hors de la garde : images et recherche des souvenirs.
+  carte après chaque morceau de calcul.
+- Ce qui marche : un repos régulier, sans thermomètre. Lecture de 4 000 tokens après 2 000 écrits, trois passes, banc du PC :
+
+  | Repos | Pics (°C) | Durée | Pauses de l'essai (90 °C) |
+  |---|---|---|---|
+  | aucun | 97 à 98 | 26 à 27,5 s, dont 2,9 de calcul | 11 ou 12 |
+  | 45 ms toutes les 2 couches | 78 à 82 | 15,1 s | 0 |
+  | 15 ms toutes les 2 couches | 91 à 95 | 12,6 à 16,7 s | 2 à 4 |
+  | 108 ms toutes les 5 couches | 83 à 90 | 13,9 à 16 s | 0 ou 1 |
+  | 36 ms toutes les 5 couches | 96 à 98 | 22 à 24 s | 7 ou 8 |
+
+- Dosée en permanence, une lecture libre prendrait cinq fois plus longtemps. Elle ne l'est donc qu'après avoir touché 100 °C,
+  jusqu'à 5 s après sa fin ; ensuite, pleine vitesse. Le premier dépassement reste. `EMBRYON_CHALEUR_DOSE=2,45` règle la dose
+  pour un essai, `0` l'enlève. Le freinage doux (`chaleur_douce`), moins bon sur la carte et plus lent, est retiré.
+- `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
+  (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence
+  empêcherait en revanche le cache d'experts de llama.cpp (`moe_cache`, éteint) : à revoir si on l'essaie.
+- Pas encore mesuré dans Embryon sur la carte. Hors de la garde : images et recherche des souvenirs.
 - Une température périmée (repos, programme figé) est relue avant de calculer ; l'avertissement reste 5 s pour ne pas clignoter.
 - Journée complète de 6c9a32f : 27 points sur 27, mais avec les pauses de l'essai dès 80 °C ; à 90 °C, elle avait été coupée à
   100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.

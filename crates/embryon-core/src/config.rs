@@ -93,9 +93,6 @@ pub struct ModelSpec {
     /// Quand des experts vont déjà en RAM, en mettre un peu plus pour que l'assistant garde sa
     /// place. À l'essai : chaque couche en RAM ralentit aussi l'écriture.
     pub place_assistant: bool,
-    /// Freinage doux : la carte souffle entre deux lots pour ne pas dépasser cette température,
-    /// au lieu d'attendre 100 °C. 0 = éteint.
-    pub chaleur_douce: i32,
 }
 
 impl Default for ModelSpec {
@@ -112,7 +109,6 @@ impl Default for ModelSpec {
             mmproj: None,
             assistant: None,
             place_assistant: false,
-            chaleur_douce: 0,
         }
     }
 }

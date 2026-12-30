@@ -1,9 +1,13 @@
 //! Dernier recours contre la chaleur : à 100 °C de point chaud, le calcul souffle un instant
 //! entre deux lots, et la fenêtre le dit (demande de Jérémie, 30/12).
 //!
+//! Une lecture qui a touché ce seuil se finit dosée : un court repos toutes les deux couches du
+//! modèle, au lieu de s'arrêter puis de repartir à fond, ce qui refaisait un pic à chaque fois.
+//!
 //! Rien ne change dans les réponses : mêmes calculs, mêmes mots, un peu plus tard. En dessous
 //! du seuil, rien n'est ralenti. La carte n'est regardée que pendant un calcul.
 
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,31 +39,52 @@ const REPOS: Duration = Duration::from_secs(1);
 /// Lecture perdue depuis ce temps : le dire, et rouvrir le thermomètre (le pilote a pu repartir).
 const PERDUE: Duration = Duration::from_secs(2);
 
-/// Le seuil doux freine peu à peu sur ces derniers degrés, au lieu d'arrêter puis de reprendre.
-const BANDE: f32 = 4.0;
-/// Attente par durée de travail, une fois le seuil doux atteint.
-const FREIN: f32 = 2.0;
-/// Les pensées de fond n'ont personne qui attend : elles freinent plus tôt.
-const FOND: i32 = 10;
-/// Attente douce qui vaut d'être dite à l'écran, si elle se répète sans retour au calme.
-const SENSIBLE: Duration = Duration::from_secs(1);
-/// À moins de tant de degrés du seuil doux, une lecture se calcule couche par couche : elle peut
-/// s'arrêter en une dizaine de millisecondes, au lieu d'attendre la fin du lot. Seulement avec
-/// le seuil doux : au PC (30/12), la puce chauffe de 30 degrés en 0,16 s, plus vite que son
-/// thermomètre ne le montre, et la lecture y perdait sans que le pic baisse.
-const PROCHE: i32 = 20;
+/// À partir d'ici, la carte est chaude : la regarder plus souvent.
+const CHAUDE: i32 = 60;
+
+// Interrupteur ajouté à llama.cpp (vendor/llama-cpp-sys-2/build.rs) : à 1, il rend la main entre
+// deux couches ; à 0, il calcule d'une traite, comme si de rien n'était.
+unsafe extern "C" {
+    static ggml_embryon_par_etapes: AtomicI32;
+}
+const _: () = assert!(size_of::<c_int>() == size_of::<AtomicI32>());
+
+fn par_etapes(oui: bool) {
+    // SAFETY: entier de 32 bits aligné, défini par llama.cpp, seulement lu là-bas.
+    unsafe { ggml_embryon_par_etapes.store(i32::from(oui), Ordering::SeqCst) };
+}
+
+/// Mesuré le 30/12 sur une lecture entière : pics de 78 à 82 °C, contre 97 à 98 d'une traite.
+const DOSE: &str = "2,45";
+
+/// Une lecture dosée : un repos toutes les quelques couches du modèle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dose {
+    couches: u32,
+    repos: Duration,
+}
+
+/// « 2,45 » : 45 ms de repos toutes les 2 couches.
+fn lire_dose(s: &str) -> Option<Dose> {
+    let (couches, ms) = s.split_once(',')?;
+    let couches: u32 = couches.trim().parse().ok()?;
+    let ms: u64 = ms.trim().parse().ok()?;
+    ((1..=30).contains(&couches) && ms <= 200).then(|| Dose {
+        couches,
+        repos: Duration::from_millis(ms),
+    })
+}
+
+/// Fin de la couche `couche`, comptée depuis 0 : faut-il s'y reposer ?
+fn repos_apres(dose: Dose, couche: u32) -> bool {
+    (couche + 1) % dose.couches == 0
+}
 
 /// Ce que la carte va faire. La lecture calcule bien plus à la fois que l'écriture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Travail {
     Lecture,
     Ecriture,
-}
-
-/// Attente après `travail`, à `d` degrés, pour rester sous `cible`.
-fn attente_douce(cible: i32, d: i32, travail: Duration) -> Duration {
-    let trop = (d as f32 - (cible as f32 - BANDE)) / BANDE;
-    travail.mul_f32(trop.clamp(0.0, 2.0) * FREIN)
 }
 
 /// Ce que la fenêtre doit montrer.
@@ -91,8 +116,6 @@ struct Regulateur {
     ralenti: bool,
     /// Première lecture manquée de la série en cours.
     sans: Option<Duration>,
-    /// Attente douce de la série en cours.
-    doux: Duration,
 }
 
 impl Regulateur {
@@ -106,18 +129,14 @@ impl Regulateur {
             avance: 0,
             ralenti: false,
             sans: None,
-            doux: Duration::ZERO,
         }
     }
 
-    /// Compte une attente douce : sensible, elle se dit comme une pause.
-    fn souffle(&mut self, us: i32, t: Duration) {
-        if us <= 0 {
-            return;
+    /// Une lecture dosée est encore ralentie, même sans pause.
+    fn doser(&mut self, t: Duration) {
+        if self.ralenti {
+            self.fin = Some(t);
         }
-        self.doux += Duration::from_micros(us as u64);
-        self.fin = Some(t);
-        self.ralenti |= self.doux >= SENSIBLE;
     }
 
     fn etat(&self, t: Duration) -> Etat {
@@ -160,7 +179,6 @@ impl Regulateur {
             self.ralenti = false;
             self.avance = 0;
             self.sommet = 0;
-            self.doux = Duration::ZERO;
         }
     }
 
@@ -185,17 +203,10 @@ struct Garde {
     degres: AtomicI32,
     lue: AtomicU64,
     debut: Instant,
-    /// Seuil doux, 0 s'il est éteint.
-    doux: i32,
-    /// À partir d'ici, une lecture se calcule par tranches.
-    proche: i32,
-    /// Le lot en cours est une lecture ; une pensée de fond.
-    lecture: AtomicBool,
-    fond: AtomicBool,
-    /// Début du calcul en cours.
-    travail: Mutex<Instant>,
-    /// Attente douce pas encore comptée, en microsecondes.
-    souffle: AtomicI32,
+    /// Comment finir une lecture qui a trop chauffé ; rien : seulement des pauses entre les lots.
+    dose: Option<Dose>,
+    /// La lecture en cours est dosée.
+    dosee: AtomicBool,
 }
 
 /// La garde, si la température se lit. Une seule carte, donc une seule garde.
@@ -209,34 +220,26 @@ fn seuil() -> i32 {
         .map_or(SEUIL, |s| s.clamp(50, SEUIL))
 }
 
-/// Seuil doux. `EMBRYON_CHALEUR_DOUCE` le remplace pour un essai.
-fn seuil_doux(regle: i32) -> Option<i32> {
-    let s = std::env::var("EMBRYON_CHALEUR_DOUCE")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(regle);
-    (s > 0).then(|| s.clamp(70, SEUIL))
-}
-
 /// La température de la carte se lit, et le calcul ralentira si besoin.
 pub fn lisible() -> bool {
     matches!(GARDE.get(), Some(Some(_)))
 }
 
-/// Un seuil doux est allumé : les lectures doivent pouvoir s'arrêter entre deux couches.
+/// Les lectures pourront s'arrêter entre deux couches.
 pub(crate) fn par_couches() -> bool {
-    matches!(GARDE.get(), Some(Some(g)) if g.doux > 0)
+    matches!(GARDE.get(), Some(Some(g)) if g.dose.is_some())
 }
 
 /// Commence à surveiller la carte, si sa température se lit. `avertir` reçoit chaque changement.
-/// `doux` : seuil du freinage doux, 0 pour l'éteindre.
-pub fn surveiller(doux: i32, avertir: impl Fn(Etat) + Send + 'static) {
+/// `EMBRYON_CHALEUR_DOSE` change la dose pour un essai (« couches,millisecondes », 0 : aucune).
+pub fn surveiller(avertir: impl Fn(Etat) + Send + 'static) {
+    let dose = std::env::var("EMBRYON_CHALEUR_DOSE").unwrap_or_else(|_| DOSE.into());
     surveiller_avec(
         || {
             let carte = PointChaud::ouvrir()?;
             Some(Box::new(move || carte.lire()) as Thermometre)
         },
-        doux,
+        &dose,
         avertir,
     );
 }
@@ -249,10 +252,10 @@ pub type Thermometre = Box<dyn Fn() -> Option<i32>>;
 #[doc(hidden)]
 pub fn surveiller_avec(
     ouvrir: fn() -> Option<Thermometre>,
-    doux: i32,
+    dose: &str,
     avertir: impl Fn(Etat) + Send + 'static,
 ) {
-    let doux = seuil_doux(doux);
+    let dose = lire_dose(dose);
     let garde = GARDE.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let garde = Arc::new(Garde {
@@ -264,12 +267,8 @@ pub fn surveiller_avec(
             degres: AtomicI32::new(0),
             lue: AtomicU64::new(0),
             debut: Instant::now(),
-            doux: doux.unwrap_or(0),
-            proche: doux.unwrap_or_else(seuil) - PROCHE,
-            lecture: AtomicBool::new(false),
-            fond: AtomicBool::new(false),
-            travail: Mutex::new(Instant::now()),
-            souffle: AtomicI32::new(0),
+            dose,
+            dosee: AtomicBool::new(false),
         });
         let g = Arc::clone(&garde);
         std::thread::Builder::new()
@@ -286,7 +285,7 @@ pub fn surveiller_avec(
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Some(d)) => {
                 tracing::info!(
-                    "point chaud de la carte : {d} °C, pause à {} °C, freinage doux : {doux:?}",
+                    "point chaud de la carte : {d} °C, pause à {} °C, puis lecture dosée : {dose:?}",
                     seuil()
                 );
                 Some(garde)
@@ -324,11 +323,13 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
                 essai = Instant::now();
             }
             pic = pic.max(d.unwrap_or(0));
+            if g.dosee.load(Ordering::SeqCst) {
+                r.doser(t0.elapsed());
+            }
             r.noter(d, t0.elapsed());
             g.degres.store(d.unwrap_or(0), Ordering::SeqCst);
             g.lue
                 .store(g.debut.elapsed().as_millis() as u64, Ordering::SeqCst);
-            r.souffle(g.souffle.swap(0, Ordering::SeqCst), t0.elapsed());
         }
         if g.pause.load(Ordering::SeqCst) {
             arret += avant.elapsed();
@@ -361,7 +362,7 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
             avant = Instant::now();
             pic = 0;
         } else {
-            let chaud = g.degres.load(Ordering::SeqCst) >= g.proche - PROCHE;
+            let chaud = g.degres.load(Ordering::SeqCst) >= CHAUDE;
             std::thread::sleep(if chaud { PAS_CHAUD } else { PAS });
         }
     }
@@ -372,17 +373,19 @@ pub(crate) fn ralentit() -> bool {
     matches!(GARDE.get(), Some(Some(g)) if g.ralenti.load(Ordering::SeqCst))
 }
 
-/// llama.cpp demande, avant chaque nœud d'un calcul (`avant`), s'il doit s'y arrêter, puis rend
-/// la main une fois la carte arrivée là. Mêmes calculs, mêmes résultats.
-pub(crate) fn tranche(nom: impl FnOnce() -> bool, avant: bool) -> bool {
+/// Pendant une lecture dosée, llama.cpp demande avant chaque nœud (`avant`) s'il doit s'y arrêter,
+/// puis rend la main une fois la carte arrivée là. `couche` : numéro de la couche que ce nœud finit.
+pub(crate) fn tranche(couche: impl FnOnce() -> Option<u32>, avant: bool) -> bool {
     let Some(Some(g)) = GARDE.get() else {
         return !avant;
     };
+    let Some(dose) = g.dose.filter(|_| g.dosee.load(Ordering::Relaxed)) else {
+        return !avant;
+    };
     if avant {
-        return g.lecture.load(Ordering::Relaxed)
-            && g.degres.load(Ordering::Relaxed) >= g.proche
-            && nom();
+        return couche().is_some_and(|c| repos_apres(dose, c));
     }
+    std::thread::sleep(dose.repos);
     attendre(g, None);
     true
 }
@@ -409,28 +412,27 @@ fn rafraichir(g: &Garde) {
     }
 }
 
-/// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`.
-pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail, fond: bool) {
+/// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`, et choisit
+/// si une lecture se fait d'une traite ou dosée.
+pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
     let Some(Some(g)) = GARDE.get() else { return };
-    g.lecture
-        .store(travail == Travail::Lecture, Ordering::Relaxed);
-    g.fond.store(fond, Ordering::Relaxed);
     attendre(g, stop);
+    let Some(dose) = g.dose else { return };
+    let dosee = travail == Travail::Lecture && g.ralenti.load(Ordering::SeqCst);
+    if dosee && !g.dosee.load(Ordering::SeqCst) {
+        tracing::info!(
+            "lecture dosée : {} ms de repos toutes les {} couches",
+            dose.repos.as_millis(),
+            dose.couches
+        );
+    }
+    g.dosee.store(dosee, Ordering::SeqCst);
+    par_etapes(dosee);
 }
 
 fn attendre(g: &Garde, stop: Option<&AtomicBool>) {
     rafraichir(g);
     let debut = Instant::now();
-    let verrou = || g.travail.lock().unwrap_or_else(|e| e.into_inner());
-    // Un long repos avant ce calcul n'est pas du travail à compenser.
-    let fait = verrou().elapsed().min(Duration::from_millis(100));
-    let fond = g.fond.load(Ordering::Relaxed);
-    let d = g.degres.load(Ordering::SeqCst);
-    let douce = if g.doux > 0 && d > 0 {
-        attente_douce(g.doux - if fond { FOND } else { 0 }, d, fait)
-    } else {
-        Duration::ZERO
-    };
     loop {
         {
             let mut a = g.actif.lock().unwrap_or_else(|e| e.into_inner());
@@ -442,22 +444,11 @@ fn attendre(g: &Garde, stop: Option<&AtomicBool>) {
         }
         // Un pilote figé ne doit pas figer la réponse avec lui.
         let pause = g.pause.load(Ordering::SeqCst) && debut.elapsed() < PAUSE_MAX + REPRISE;
-        let reste = douce.saturating_sub(debut.elapsed());
-        if !(pause || reste > Duration::ZERO) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+        if !pause || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
             break;
         }
-        std::thread::sleep(if pause {
-            Duration::from_millis(10)
-        } else {
-            reste
-        });
+        std::thread::sleep(Duration::from_millis(10));
     }
-    // Une pensée de fond qui attend ne fait attendre personne : rien à dire.
-    if !fond && !douce.is_zero() {
-        g.souffle
-            .fetch_add(douce.as_micros() as i32, Ordering::SeqCst);
-    }
-    *verrou() = Instant::now();
 }
 
 #[cfg(test)]
@@ -527,82 +518,39 @@ mod tests {
         assert!(sommets[1..].iter().all(|s| *s < 91.0), "{sommets:?}");
     }
 
-    /// Carte simulée par pas de 5 ms, thermomètre lu toutes les 50 ms : 85 °C après une longue
-    /// écriture, puis une longue lecture calculée par tranches de `tranche` ms. Rend le pic et la
-    /// part du temps au travail.
-    fn longue_lecture(seuil: i32, doux: Option<i32>, tranche: u64) -> (f32, f32) {
-        let mut r = Regulateur::new(seuil);
-        let (mut radiateur, mut puce, mut lu) = (67.0_f32, 18.0_f32, 85);
-        let (mut haut, mut travail) = (0.0_f32, 0);
-        let (mut reste, mut attente) = (0_i64, 0_i64);
-        for i in 0..4000u64 {
-            if i % 10 == 0 {
-                lu = (radiateur + puce) as i32;
-                r.noter(Some(lu), ms(5 * i));
-            }
-            if reste <= 0 && attente <= 0 && r.pause.is_none() {
-                reste = tranche as i64;
-            }
-            let actif = reste > 0;
-            attente -= 5;
-            if actif {
-                travail += 1;
-                reste -= 5;
-                if reste <= 0 {
-                    attente =
-                        doux.map_or(0, |c| attente_douce(c, lu, ms(tranche)).as_millis() as i64);
-                }
-            }
-            puce += (if actif { 35.0 } else { 0.0 } - puce) * 0.033;
-            radiateur += (if actif { 85.0 } else { 45.0 } - radiateur) * 0.0004;
-            haut = haut.max(radiateur + puce);
-        }
-        (haut, travail as f32 / 4000.0)
+    #[test]
+    fn la_dose_se_lit_et_se_place() {
+        let d = lire_dose(DOSE).unwrap();
+        assert_eq!((d.couches, d.repos), (2, ms(45)));
+        let repos: Vec<u32> = (0..6).filter(|c| repos_apres(d, *c)).collect();
+        assert_eq!(repos, [1, 3, 5]);
+        assert!(["0", "", "0,45", "2", "2,9000", "a,b"]
+            .iter()
+            .all(|s| lire_dose(s).is_none()));
     }
 
+    /// Une longue lecture dosée ne repasse pas à fond en route, et l'avertissement ne clignote pas.
     #[test]
-    fn par_tranches_le_pic_est_tenu() {
-        let (lot, part_lot) = longue_lecture(88, None, 300);
-        let (fin, part_fin) = longue_lecture(88, None, 10);
-        println!("lot entier : {lot:.0} °C, {part_lot:.2} ; tranches : {fin:.0} °C, {part_fin:.2}");
-        // Mesuré au PC, seuil baissé à 88 : des pics à 97 par lots entiers.
-        assert!(lot > 95.0 && fin < 92.0);
-        for doux in [90, 95] {
-            let (pic, part) = longue_lecture(100, Some(doux), 10);
-            println!("seuil doux {doux} : {pic:.0} °C, {part:.2}");
-            assert!(pic < doux as f32 + 3.0 && part > 0.5);
+    fn dosee_jusqu_au_bout() {
+        let mut r = Regulateur::new(100);
+        r.noter(Some(101), ms(0));
+        r.noter(Some(93), ms(200));
+        for i in 0..300 {
+            r.doser(ms(200 + 50 * i));
+            r.noter(Some(80), ms(200 + 50 * i));
+            assert!(r.ralenti && r.pause.is_none());
         }
-    }
-
-    #[test]
-    fn le_frein_doux_est_progressif() {
-        let t = ms(10);
-        assert_eq!(attente_douce(90, 86, t), Duration::ZERO, "rien avant");
-        assert_eq!(attente_douce(90, 88, t), ms(10));
-        assert_eq!(attente_douce(90, 90, t), ms(20));
-        assert_eq!(
-            attente_douce(90, 120, t),
-            ms(40),
-            "borné : elle avance toujours"
-        );
+        r.noter(Some(70), ms(20_200));
+        assert!(!r.ralenti, "finie depuis 5 s");
+        r.doser(ms(20_300));
+        assert!(!r.ralenti, "une dose ne ralentit rien d'elle-même");
     }
 
     /// Sans garde, llama.cpp ne s'arrête nulle part, et n'est jamais interrompu.
     #[test]
     fn sans_garde_aucune_tranche() {
-        assert!(!tranche(|| true, true));
-        assert!(tranche(|| true, false));
-    }
-
-    #[test]
-    fn un_souffle_sensible_se_dit_puis_s_efface() {
-        let mut r = Regulateur::new(100);
-        r.souffle(300_000, ms(0));
-        assert_eq!(r.etat(ms(0)), Etat::Normale, "imperceptible");
-        r.souffle(800_000, ms(500));
-        assert_eq!(r.etat(ms(500)), Etat::Ralentie);
-        r.noter(Some(70), ms(5600));
-        assert_eq!(r.etat(ms(5600)), Etat::Normale);
+        assert!(!tranche(|| Some(1), true));
+        assert!(tranche(|| Some(1), false));
     }
 
     /// Un jeu chauffe la carte : attendre n'y change rien, la réponse avance quand même.
@@ -655,7 +603,7 @@ mod tests {
     #[test]
     fn souffler_sans_garde_ne_bloque_pas() {
         let t = Instant::now();
-        (0..1000).for_each(|_| souffler(None, Travail::Lecture, false));
+        (0..1000).for_each(|_| souffler(None, Travail::Lecture));
         assert!(t.elapsed() < ms(500));
     }
 }

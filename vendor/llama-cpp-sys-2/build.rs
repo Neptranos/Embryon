@@ -434,6 +434,32 @@ fn regler_attention_rdna2(llama_src: &Path) {
     }
 }
 
+/// Embryon : un contexte avec un rappel d'évaluation attend la carte après chaque morceau de
+/// calcul, même quand le rappel ne demande rien, et cela ralentit tout. Cet interrupteur le laisse
+/// installé sans rien coûter : il ne sert que pour une lecture dosée (docs/HISTORIQUE.md).
+fn calcul_par_etapes(llama_src: &Path) {
+    const AVANT: &str = "        if (!sched->callback_eval) {\n";
+    const APRES: &str = "        if (!sched->callback_eval || !ggml_embryon_par_etapes) {\n";
+    const FONCTION: &str =
+        "static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {";
+    let fichier = llama_src.join("ggml/src/ggml-backend.cpp");
+    let source = std::fs::read_to_string(&fichier)
+        .expect("ggml-backend.cpp illisible")
+        .replace("\r\n", "\n");
+    if source.contains(APRES) {
+        return;
+    }
+    assert!(
+        source.matches(AVANT).count() == 1 && source.matches(FONCTION).count() == 1,
+        "llama.cpp a changé : revoir calcul_par_etapes (vendor/llama-cpp-sys-2/build.rs)"
+    );
+    let neuf = source.replace(AVANT, APRES).replace(
+        FONCTION,
+        &format!("extern \"C\" {{ volatile int ggml_embryon_par_etapes = 0; }}\n\n{FONCTION}"),
+    );
+    std::fs::write(&fichier, neuf).expect("calcul par étapes non écrit");
+}
+
 /// Embryon : télécharge llama.cpp (sous-module, version figée par le dépôt) s'il manque,
 /// pour qu'un simple « git clone » puis « cargo build » suffise.
 fn recuperer_llama_cpp(crate_dir: &Path, llama_src: &Path) {
@@ -565,6 +591,7 @@ fn main() {
     // Embryon : sources absentes (dépôt cloné sans sous-modules) → on les récupère.
     recuperer_llama_cpp(Path::new(&manifest_dir), &llama_src);
     regler_attention_rdna2(&llama_src);
+    calcul_par_etapes(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");
 
     let build_shared_libs = std::env::var("LLAMA_BUILD_SHARED_LIBS")
