@@ -324,17 +324,14 @@ fn echantillonneur(temperature: f32, famille: Famille) -> LlamaSampler {
             LlamaSampler::top_k(famille.top_k()),
             LlamaSampler::top_p(0.95, 1),
             LlamaSampler::temp(temperature),
-            LlamaSampler::dist(seed()),
+            LlamaSampler::dist(AU_HASARD),
         ])
     }
 }
 
-fn seed() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(42)
-}
+/// `LLAMA_DEFAULT_SEED` : llama.cpp tire une graine neuve, aussi à chaque remise à zéro. Une
+/// graine fixe y revenait au départ : la même question donnait toujours la même réponse.
+const AU_HASARD: u32 = u32::MAX;
 
 impl<'m> ChatSession<'m> {
     /// Branche l'assistant du modèle, qui devine les tokens pour écrire plus vite.
@@ -1608,6 +1605,32 @@ mod tests {
     /// Couches récurrentes de Qwen4 : lire un message pendant qu'il s'écrit ne doit laisser
     /// aucune trace. Le modèle minuscule écrit presque toujours pareil : on compare donc les
     /// scores de tous les mots, plus sensibles que le texte.
+    /// Une conversation neuve ne rejoue pas le tirage de la précédente.
+    #[test]
+    fn le_tirage_change_a_chaque_conversation() {
+        let modele = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../embryon-runtime/tests/donnees/qwen4.gguf"
+        );
+        let engine = crate::Engine::new(false).unwrap();
+        let options = crate::LoadOptions {
+            n_gpu_layers: 0,
+            ..Default::default()
+        };
+        let model = engine.load(modele.as_ref(), &options).unwrap();
+        let opts = SessionOptions {
+            n_ctx: 1024,
+            ..Default::default()
+        };
+        let mut s = model.chat(&opts, "Tu es Embryon.", 1.0).unwrap();
+        let mut dire = || {
+            s.reset();
+            s.ask("Bonjour", 24, |_| {}).unwrap().0
+        };
+        let v = [dire(), dire(), dire()];
+        assert!(v[0] != v[1] || v[1] != v[2], "{v:?}");
+    }
+
     #[test]
     fn lecture_d_avance_sans_trace_avec_qwen4() {
         let modele = concat!(

@@ -37,6 +37,11 @@ const QUESTIONS: [&str; 8] = [
 const BUDGETS: [usize; 3] = [192, 320, 512];
 const MAX: usize = 2560;
 
+/// Chaque question passe par les trois budgets en trois passages.
+fn budget(n: usize) -> usize {
+    BUDGETS[(n + 2 * (n / QUESTIONS.len())) % BUDGETS.len()]
+}
+
 #[derive(Default)]
 struct Compte {
     coupees: usize,
@@ -64,10 +69,7 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
     let mut comptes: [Compte; 3] = Default::default();
     let mut details = String::new();
     for n in 0..a.fois * QUESTIONS.len() {
-        let (q, budget) = (
-            QUESTIONS[n % QUESTIONS.len()],
-            BUDGETS[(n + n / QUESTIONS.len()) % 3],
-        );
+        let (q, budget) = (QUESTIONS[n % QUESTIONS.len()], budget(n));
         for (fin, c) in fins.iter().zip(&mut comptes) {
             s.preparer(
                 "Tu es Embryon, l'IA personnelle de Jérémie. Tu réponds en français.",
@@ -117,4 +119,18 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
         t.push_str(&format!("\n## Réponses abîmées\n\n{details}"));
     }
     enregistrer(cfg, "reflexion", &t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaque_question_passe_par_tous_les_budgets() {
+        for q in 0..QUESTIONS.len() {
+            let mut v: Vec<usize> = (0..3).map(|f| budget(q + f * QUESTIONS.len())).collect();
+            v.sort_unstable();
+            assert_eq!(v, BUDGETS);
+        }
+    }
 }
