@@ -52,6 +52,10 @@ pub struct Args {
     /// Avec --pages : seulement les pages dont l'adresse contient ce mot (ex. bibliotheque).
     #[arg(long, requires = "pages")]
     page: Option<String>,
+    /// Avec --pages : longs documents lus avant les pages, à chaque passage (environ 2 100
+    /// tokens chacun). Les refus venaient au milieu d'une longue conversation.
+    #[arg(long, requires = "pages", default_value_t = 0)]
+    documents: usize,
 }
 
 #[derive(clap::Args, Clone)]
@@ -316,6 +320,8 @@ struct Tour {
     duree: f64,
     /// Secondes où la carte était en pause pour refroidir.
     pause: f64,
+    /// Tokens de la conversation après la réponse.
+    contexte: usize,
     interrompue: bool,
     echec: Option<String>,
 }
@@ -498,8 +504,10 @@ impl Discussion {
                 text,
                 id,
                 interrompue,
+                ctx_used,
                 ..
             } if *id == voulu => {
+                t.contexte = *ctx_used;
                 t.texte = text.clone();
                 t.interrompue = *interrompue;
                 Some(())
@@ -1088,19 +1096,46 @@ fn pages_seules(
     let (c, reflex) = (cfg, args.modele.reflex || args.modele.modele.is_some());
     let mut d = Discussion::ouvrir(c, reflex, Some(outils))?;
     let mut pages = Pages::default();
-    for _ in 0..fois {
+    let (mut moins, mut plus) = (usize::MAX, 0);
+    for n in 0..fois {
         // Les pages d'un passage se suivent dans la même conversation, comme dans la journée :
         // seule, la dernière est toujours bien résumée.
         d.agent.send(Request::Reset);
+        for i in 0..args.documents {
+            let serie = format!("KX-{}", 1000 + (n * args.documents + i) * 37);
+            let detail = format!("Le compresseur porte le numéro de série {serie}.");
+            let t = d.demander(
+                &format!(
+                    "{}\nQuel est le numéro de série du compresseur ? Réponds seulement par le \
+                     numéro.",
+                    long_texte(n * args.documents + i, &detail)
+                ),
+                None,
+            )?;
+            b.tours.push(t);
+        }
         for page in &choisies {
             pages.essayer(page, appels, |texte| {
                 let t = d.demander(texte, None)?;
+                (moins, plus) = (moins.min(t.contexte), plus.max(t.contexte));
                 b.tours.push(t.clone());
                 Ok(t)
             })?;
         }
     }
     pages.conclure(b);
+    let taille = format!(
+        "de {moins} à {plus} tokens, {} résumés de la conversation",
+        d.resumes
+    );
+    if d.resumes == 0 {
+        b.noter("Longueur de la conversation", true, taille);
+    } else {
+        b.sauter(
+            "Longueur de la conversation",
+            &format!("{taille} : réduire --documents"),
+        );
+    }
     Ok(())
 }
 
