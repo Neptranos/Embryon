@@ -622,7 +622,7 @@ mod tests {
         };
         let cle = empreinte(&g);
         assert!(resume(std::slice::from_ref(&c), 1).contains(&cle));
-        assert_eq!(retrouver(&[c.clone()], &cle), Some(&g));
+        assert_eq!(retrouver(std::slice::from_ref(&c), &cle), Some(&g));
         assert_eq!(
             retrouver(&[c], &cle.to_uppercase().replace('#', "")),
             Some(&g)
