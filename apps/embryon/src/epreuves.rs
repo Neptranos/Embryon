@@ -399,6 +399,21 @@ impl Salle {
 
     fn passer(&self, cfg: &Config, m: &mut dyn Modele, limite: Option<Instant>) -> Result<Examen> {
         let f = self.journal(cfg, m)?;
+        let rapport = f.with_extension("md");
+        // Récrit après chaque question : un arrêt forcé laisse un rapport à jour.
+        let tenir = || -> Result<(Examen, String)> {
+            let e = Examen::lire(&f)?;
+            let mut absences = self.absences.clone();
+            if e.resultats.len() < self.epreuves.len() {
+                absences.push(format!(
+                    "{} questions pas encore posées : relance la même commande pour continuer",
+                    self.epreuves.len() - e.resultats.len()
+                ));
+            }
+            let t = rapport::rediger(&e, &absences);
+            std::fs::write(&rapport, format!("{t}{}", rapport::questions(&e)))?;
+            Ok((e, t))
+        };
         eprintln!("=== Examen de {} ===", m.nom());
         let e = examen::passer(
             m,
@@ -408,24 +423,30 @@ impl Salle {
             &self.composition,
             &f,
             limite,
-            &mut |faites, total, reussies, reste| {
-                if faites % 5 == 0 || faites == total {
+            &mut |faites, total, _, reste| match tenir() {
+                Ok((e, _)) if faites % 5 == 0 || faites == total => {
+                    let n = |v| e.resultats.iter().filter(|r| r.reussi == v).count();
+                    let attente = match n(None) {
+                        0 => String::new(),
+                        k => format!(", {k} énigmes notées plus tard"),
+                    };
                     eprintln!(
-                        "  {faites} / {total}, {reussies} réussies cette fois, encore {:.0} min environ",
+                        "  {faites} / {total} : {} justes, {} ratées{attente} ; encore {:.0} min environ",
+                        n(Some(true)),
+                        n(Some(false)),
                         reste / 60.0
                     );
                 }
+                Ok(_) => {}
+                Err(x) => eprintln!("  rapport non écrit : {x:#}"),
             },
         )?;
-        let mut absences = self.absences.clone();
-        if e.resultats.len() < self.epreuves.len() {
-            absences.push(format!(
-                "{} questions pas encore posées : relance la même commande pour continuer",
-                self.epreuves.len() - e.resultats.len()
-            ));
-        }
-        enregistrer(cfg, "examen", &rapport::rediger(&e, &absences))?;
-        println!("Réponses : {}", f.display());
+        let (_, t) = tenir()?;
+        println!(
+            "\n{t}\nRapport, question par question : {}\nRéponses : {}",
+            rapport.display(),
+            f.display()
+        );
         Ok(e)
     }
 }

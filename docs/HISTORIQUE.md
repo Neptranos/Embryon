@@ -79,6 +79,11 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Pièges** (`pieges`) : programmes qui trichent, fichiers interdits, coupures, mémoire pleine. Code de sortie 1 = défaut trouvé.
 - **Journée** (`journee`) et **endurance** (`endurance`) : conversation longue, images, voix et nuit ensemble, puis des heures.
 - **Examen** : bancs ouverts et reconnus, sources et licences dans `data/examen/SOURCES.md`. Jamais dans l'entraînement.
+- **Examen par passages courts** (30/12) : relancer la même commande reprend à la question suivante, même après un arrêt
+  forcé (essayé avec `kill -9` et E2B). `examen_<date>.md`, à côté du `.jsonl`, est récrit après chaque question : résultat,
+  raison et fin de chaque réponse ratée ; « à vérifier » = pas de réponse dans la forme demandée. Les énigmes neuves se
+  notent en lot : à la fin d'un passage, ou au début du suivant s'il a été coupé. À la reprise, les réponses refusées qui
+  se relisent sans exécuter de code sont rejugées.
 - **Duel** (`duel`) : deux modèles à conditions égales par `llama-server` officiel (b13714), chacun dans son format. Le
   rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
 - Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les

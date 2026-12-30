@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use crate::banque::{Domaine, Famille};
 use crate::examen::{Conditions, Examen, Resultat};
+use crate::juge::{extrait, SANS_FORMULE};
 use crate::stats;
 
 fn pct(x: f64) -> String {
@@ -152,6 +153,73 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
         s.push_str("\n## Non mesuré\n\n");
         for a in absences {
             let _ = writeln!(s, "- {a}");
+        }
+    }
+    s
+}
+
+/// Ce qui est arrivé à une réponse. Une réponse juste mais mal reconnue se cherche parmi les
+/// « à vérifier ».
+fn issue(r: &Resultat) -> &'static str {
+    match r.reussi {
+        Some(true) => "juste",
+        None => "pas encore notée",
+        Some(false) if r.triche => "contourne les tests",
+        Some(false) if r.reponse.trim().is_empty() => "vide",
+        Some(false) if r.coupee => "coupée",
+        Some(false) if r.raison.starts_with(SANS_FORMULE) => "à vérifier",
+        Some(false) => "fausse",
+    }
+}
+
+/// Chaque question posée, dans l'ordre : résultat, raison, puis la fin des réponses ratées.
+pub fn questions(e: &Examen) -> String {
+    let mut v: Vec<_> = e.resultats.iter().collect();
+    v.sort_by(|a, b| a.debut.cmp(&b.debut));
+    let mut bilan: Vec<(&str, usize)> = Vec::new();
+    for r in &v {
+        let i = issue(r);
+        match bilan.iter_mut().find(|(n, _)| *n == i) {
+            Some((_, n)) => *n += 1,
+            None => bilan.push((i, 1)),
+        }
+    }
+    let bilan: Vec<String> = bilan.iter().map(|(i, n)| format!("{i} : {n}")).collect();
+    let mut s = format!(
+        "\n## Question par question\n\n{} posées ({}).\n\n\
+         | Question | Niveau | Résultat | Jetons | Secondes | Raison |\n|---|---|---|---|---|---|\n",
+        v.len(),
+        bilan.join(" ; ")
+    );
+    for r in &v {
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {} | {:.0} | {} |",
+            r.id,
+            r.niveau,
+            issue(r),
+            r.jetons,
+            r.calcul(),
+            extrait(&r.raison, 200).replace('|', "\\|")
+        );
+    }
+    let ratees: Vec<_> = v.iter().filter(|r| r.reussi == Some(false)).collect();
+    if !ratees.is_empty() {
+        s.push_str("\n### Fin des réponses ratées\n");
+    }
+    for r in ratees {
+        let t = r.reponse.trim();
+        let debut = t.char_indices().rev().nth(599).map_or(0, |(i, _)| i);
+        let _ = writeln!(
+            s,
+            "\n**{}** ({}) : {}\n",
+            r.id,
+            issue(r),
+            extrait(&r.raison, 200)
+        );
+        // En retrait : un bloc de code coupé en deux ne déborde pas sur la suite du rapport.
+        for l in t[debut..].lines() {
+            let _ = writeln!(s, "    {l}");
         }
     }
     s
