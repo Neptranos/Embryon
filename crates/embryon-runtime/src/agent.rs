@@ -1177,6 +1177,9 @@ fn run(
                         if e.il_parle(&memory, message)? {
                             emit(Event::Naissance { phase: e.phase() });
                         }
+                        if let Request::Send { text, .. } = &req {
+                            e.il_dit(&memory, text)?;
+                        }
                     }
                 }
                 if matches!(req, Request::Evoluer) {

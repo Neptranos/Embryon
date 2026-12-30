@@ -1000,6 +1000,15 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   phrases entendues sur 96, comme avant. Une voix trois fois plus faible sur des enceintes fortes : 39 sur 48, contre 44.
 - Pas essayé sur de vraies enceintes. Refaire : `cargo run --release -p embryon-voice --example echo -- <modèles de voix>`.
 
+### Un prénom dit pendant l'éveil pouvait se perdre (30/12)
+
+- Vu une fois sur le PC (506ab19) : prénom bien transcrit, puis redemandé après la naissance. Seul le modèle le relisait, avec du
+  hasard dans sa réponse ; la réponse fautive n'était pas journalisée, donc la cause exacte reste supposée.
+- « Je m'appelle… », « moi c'est… » et les tournures proches sont maintenant gardés dans le coffre dès la phrase, sans modèle. Les
+  autres façons de le dire ont deux lectures : la question faite exprès, sans hasard, et le bilan. Le journal note le résultat,
+  jamais le prénom.
+- Ce qu'elle a compris (qui, où, avec qui, pourquoi) devient un souvenir à la fin de l'éveil ; avant, seul le récit restait.
+
 ### La naissance finit toujours (30/12)
 
 - Troisième cause d'un éveil sans fin : le prénom, dit dans un échange coupé, n'était pas retenu, et le bilan l'exigeait.

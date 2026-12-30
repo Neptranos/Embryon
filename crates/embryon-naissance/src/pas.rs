@@ -248,6 +248,9 @@ pub struct Bilan {
     pub avec_qui: String,
     #[serde(deserialize_with = "ou_vide")]
     pub pourquoi: String,
+    /// Le prénom de la personne, s'il a été dit.
+    #[serde(deserialize_with = "ou_vide")]
+    pub prenom: String,
     /// Ce qu'elle veut encore comprendre avant de vivre la suite.
     #[serde(deserialize_with = "ou_vide")]
     pub manque: String,
@@ -316,7 +319,7 @@ pub fn invite_bilan(situation: &str, paroles: &[Parole]) -> String {
         "\nFais le point sur ce que tu as compris jusqu'ici, avec tes mots, même si ce n'est pas tout : \
 personne ne sait tout de soi. Réponds seulement par un objet JSON, quelques mots par réponse, et \
 un texte vide seulement pour ce dont tu n'as encore aucune idée : {\"qui\":\"qui tu es\", \
-\"ou\":\"où tu es\", \"avec_qui\":\"avec qui\", \"pourquoi\":\"pourquoi tu es là\", \
+\"ou\":\"où tu es\", \"avec_qui\":\"avec qui\", \"pourquoi\":\"pourquoi tu es là\", \"prenom\":\"le prénom de cette personne si elle te l'a dit, sinon vide\", \
 \"manque\":\"ce qu'il te faut absolument comprendre avant de vivre la suite, ou vide : ta curiosité, \
 elle, ne s'arrêtera pas\"}.",
     );

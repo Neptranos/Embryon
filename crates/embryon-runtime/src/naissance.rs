@@ -154,6 +154,8 @@ pub struct Eveil {
     compte: Option<Instant>,
     /// Dernier essai de finir à la limite.
     fin_essayee: Option<Instant>,
+    /// Prénom retenu dès sa phrase : l'invite en place ne le contient pas encore.
+    invite_a_relire: bool,
     /// Paroles déjà relues pour y trouver son prénom.
     paroles_relues: usize,
     /// Ce qu'elle a dit ignorer encore.
@@ -186,6 +188,7 @@ impl Eveil {
             invite: etat.invite(),
             compte: (etat.phase == Phase::Decouvre).then_some(maintenant),
             fin_essayee: None,
+            invite_a_relire: false,
             paroles_relues: 0,
             bilans: etat.bilans,
             etat,
@@ -425,6 +428,26 @@ impl Eveil {
         Ok(nee)
     }
 
+    /// Ce qu'il vient de dire : s'il se présente, son prénom est gardé avant même la réponse.
+    pub fn il_dit(&mut self, memory: &Memory, texte: &str) -> Result<()> {
+        if !self.connait_son_prenom() && naissance::il_dit(memory, texte)? {
+            self.prenom_connu(memory)?;
+            // La conversation le contient déjà ; l'invite sera relue au prochain calme.
+            self.invite_a_relire = true;
+        }
+        Ok(())
+    }
+
+    fn prenom_connu(&mut self, memory: &Memory) -> Result<()> {
+        self.relire(memory)?;
+        if let Some(p) = &self.etat.prenom {
+            // Jamais dans une recherche web.
+            embryon_esprit::ajouter_prive(memory, p)?;
+        }
+        self.invite = self.etat.invite();
+        Ok(())
+    }
+
     /// Elle a répondu : le temps de la lire ou de l'écouter, puis un silence.
     pub fn elle_a_parle(&mut self, texte: &str) {
         let lecture = Duration::from_secs(texte.chars().count() as u64 / RYTHME);
@@ -471,6 +494,9 @@ impl Eveil {
         memory: &Memory,
         arret: &Arc<AtomicBool>,
     ) -> Result<bool> {
+        if std::mem::take(&mut self.invite_a_relire) {
+            return Ok(true);
+        }
         if self.connait_son_prenom() || self.etat.phase == Phase::ANaitre {
             return Ok(false);
         }
@@ -482,18 +508,13 @@ impl Eveil {
             return Ok(false);
         }
         let appris = naissance::retrouver_prenom(memory, &paroles, &mut |i, max| {
-            penser(session, "Tu relis une conversation.", i, max, arret)
+            penser_a(session, "Tu relis une conversation.", i, max, arret, 0.0)
         })?;
         if !arret.load(Ordering::SeqCst) {
             self.paroles_relues = dites;
         }
         if appris {
-            self.relire(memory)?;
-            if let Some(p) = &self.etat.prenom {
-                // Jamais dans une recherche web.
-                embryon_esprit::ajouter_prive(memory, p)?;
-            }
-            self.invite = self.etat.invite();
+            self.prenom_connu(memory)?;
         }
         Ok(appris)
     }
@@ -543,15 +564,6 @@ impl Eveil {
             None
         };
         self.relire(memory)?;
-        // Son nom change l'invite : à relire une fois.
-        let prenom_appris = prenom_trouve || self.etat.prenom != avant;
-        if self.etat.prenom != avant {
-            if let Some(p) = &self.etat.prenom {
-                // Jamais dans une recherche web.
-                embryon_esprit::ajouter_prive(memory, p)?;
-            }
-            self.invite = self.etat.invite();
-        }
         let mut pas = pas.unwrap_or_default();
         // Son mot en passant ne suffit pas, et son oubli ne doit pas la retenir : on lui demande.
         let a_faire = self.connait_assez() && Instant::now() >= self.bilan_a;
@@ -578,12 +590,20 @@ impl Eveil {
                     CALME
                 };
             if let Some(mut i) = ignore {
+                self.relire(memory)?;
                 if !self.connait_son_prenom() {
                     i.push("comment s'appelle la personne qui est là");
                 }
                 self.ignore = i;
             }
         }
+        // Son nom change l'invite : à relire une fois.
+        self.relire(memory)?;
+        let change = self.etat.prenom != avant;
+        if change {
+            self.prenom_connu(memory)?;
+        }
+        let prenom_appris = prenom_trouve || change;
         let repos = if autour.nouveau(&pas) {
             Duration::ZERO
         } else {
@@ -690,12 +710,10 @@ impl Eveil {
         self.invite = self.etat.invite();
         let Some(id) = id else { return Ok(false) };
         if let Some(e) = embedder {
-            let souvenir = memory
-                .memories_without_embedding()?
-                .into_iter()
-                .find(|s| s.id == id);
-            if let Some(s) = souvenir {
-                memory.set_memory_embedding(id, &e.embed(&s.content)?)?;
+            // Le récit, et ce qu'elle a compris, gardé juste après.
+            let neufs = memory.memories_without_embedding()?;
+            for s in neufs.iter().filter(|s| s.id >= id) {
+                memory.set_memory_embedding(s.id, &e.embed(&s.content)?)?;
             }
         }
         Ok(true)
@@ -710,7 +728,6 @@ pub struct Choix {
     pub prenom_appris: bool,
 }
 
-/// Une question posée au modèle hors de la conversation. Interrompue : réponse vide.
 /// Tout ce qu'ils se sont dit, dans l'ordre.
 fn paroles(memory: &Memory) -> Result<Vec<Parole>> {
     Ok(memory
@@ -726,6 +743,7 @@ fn paroles(memory: &Memory) -> Result<Vec<Parole>> {
         .collect())
 }
 
+/// Une question posée au modèle hors de la conversation. Interrompue : réponse vide.
 fn penser(
     session: &mut ChatSession<'_>,
     charte: &str,
@@ -733,9 +751,22 @@ fn penser(
     max: usize,
     arret: &Arc<AtomicBool>,
 ) -> Result<String> {
-    let (texte, stats) = session.a_part(charte, &[], 0.8, Some(Arc::clone(arret)), |s| {
-        s.ask(invite, max, |_| {})
-    })?;
+    penser_a(session, charte, invite, max, arret, 0.8)
+}
+
+/// De même ; `temperature` nulle pour relever un fait, sans hasard.
+fn penser_a(
+    session: &mut ChatSession<'_>,
+    charte: &str,
+    invite: &str,
+    max: usize,
+    arret: &Arc<AtomicBool>,
+    temperature: f32,
+) -> Result<String> {
+    let (texte, stats) =
+        session.a_part(charte, &[], temperature, Some(Arc::clone(arret)), |s| {
+            s.ask(invite, max, |_| {})
+        })?;
     Ok(if stats.interrompue {
         tracing::info!("elle laisse sa pensée : Jérémie arrive");
         String::new()
