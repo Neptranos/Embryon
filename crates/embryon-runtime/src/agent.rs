@@ -505,9 +505,9 @@ const PLACE_JUSTE: usize = 900 << 20;
 /// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
 /// sur le processeur (30/12).
 const PLACE_IMAGE: usize = 1_100 << 20;
-/// Pour doubler le contexte (~250 Mo), en restant loin de `PLACE_SERREE`.
-const PLACE_CONTEXTE: usize = 1_200 << 20;
-/// En dessous, passer de 32K à 16K.
+/// Pour un palier de contexte en plus (~130 Mo), en restant loin de `PLACE_SERREE`.
+const PLACE_CONTEXTE: usize = 1_100 << 20;
+/// En dessous, passer de 32K à 24K, puis à 16K.
 const PLACE_SERREE: usize = 700 << 20;
 /// En dessous, passer aussi à 8K (~120 Mo de plus seulement).
 const PLACE_FAIBLE: usize = 450 << 20;
@@ -517,14 +517,17 @@ const PLACE_CRITIQUE: usize = 300 << 20;
 const MINUTES_ASSISTANT: u32 = 3;
 const MINUTES_REPRISE: u32 = 10;
 
+/// Tailles du contexte, d'un palier à l'autre : rien n'est coupé en deux d'un coup.
+const PALIERS: [u32; 4] = [8_192, 16_384, 24_576, 32_768];
+
 /// Taille du contexte selon la place libre du moment (`None` : garder celle-ci). `pleine` et
 /// `aise` : minutes de suite passées avec trop peu, ou assez de place.
 fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> {
     let trop_long = (n > 16_384 && libre < PLACE_SERREE) || (n > 8_192 && libre < PLACE_FAIBLE);
     if trop_long && pleine >= 2 {
-        Some(n / 2)
+        PALIERS.into_iter().rev().find(|p| *p < n)
     } else if (8_192..32_768).contains(&n) && libre >= PLACE_CONTEXTE && aise >= MINUTES_REPRISE {
-        Some(n * 2)
+        PALIERS.into_iter().find(|p| *p > n)
     } else {
         None
     }
@@ -3142,7 +3145,8 @@ mod tests {
         const MO: usize = 1 << 20;
         // Une pointe d'une minute ne change rien ; deux minutes de suite, si.
         assert_eq!(contexte_adapte(32_768, 600 * MO, 1, 0), None);
-        assert_eq!(contexte_adapte(32_768, 600 * MO, 2, 0), Some(16_384));
+        assert_eq!(contexte_adapte(32_768, 600 * MO, 2, 0), Some(24_576));
+        assert_eq!(contexte_adapte(24_576, 600 * MO, 2, 0), Some(16_384));
         // 8K ne rend presque rien : seulement si la carte est vraiment pleine.
         assert_eq!(contexte_adapte(16_384, 600 * MO, 5, 0), None);
         assert_eq!(contexte_adapte(16_384, 400 * MO, 2, 0), Some(8_192));
@@ -3150,13 +3154,14 @@ mod tests {
         // La place revient : il reprend sa taille, par paliers.
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 9), None);
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 10), Some(16_384));
-        assert_eq!(contexte_adapte(16_384, 1_300 * MO, 0, 10), Some(32_768));
+        assert_eq!(contexte_adapte(16_384, 1_300 * MO, 0, 10), Some(24_576));
+        assert_eq!(contexte_adapte(24_576, 1_300 * MO, 0, 10), Some(32_768));
         assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
         // L'assistant attend le contexte entier, et ne repart pas dès qu'une image arrive.
         assert!(!contexte_entier(0, 16_384) && contexte_entier(0, 32_768));
         const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
-        // Doubler le contexte (~250 Mo) ne le fait pas raccourcir ensuite.
-        const { assert!(PLACE_CONTEXTE - (250 << 20) > PLACE_SERREE) };
+        // Un palier de plus (~130 Mo) ne le fait pas raccourcir ensuite.
+        const { assert!(PLACE_CONTEXTE - (130 << 20) > PLACE_SERREE) };
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 1_000 * MO, 9, 0), None);
     }

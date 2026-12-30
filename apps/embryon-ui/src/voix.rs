@@ -259,6 +259,23 @@ impl Voix {
         Ok("joué")
     }
 
+    /// Rejoue à l'identique un son du carnet, par son empreinte (« #a1b2c3 »).
+    pub fn rejouer(
+        &self,
+        cle: &str,
+        intention: &str,
+        moment: Option<&str>,
+    ) -> anyhow::Result<&'static str> {
+        let geste = {
+            let e = self.etat.lock().unwrap();
+            e.carnet.retrouver(cle).cloned()
+        };
+        let geste = geste.ok_or_else(|| {
+            anyhow::anyhow!("aucun son « {cle} » dans ton carnet : reprends son # tel quel")
+        })?;
+        self.exprimer(intention, geste, moment)
+    }
+
     fn ranger(&self, carnet: &Carnet) {
         if let (Some(a), Ok(value)) = (self.agent(), serde_json::to_string(carnet)) {
             a.send(Request::SetMeta {

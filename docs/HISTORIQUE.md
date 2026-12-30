@@ -710,10 +710,18 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
   le petit modèle ensemble la remplissaient encore (15 734 Mo) : le pilote annonce ~225 Mo de trop, et les calculs en
   prennent ~200 par moments ; 256 Mo sont donc retirés à ce qu'annonce le pilote. Le contexte passe avant le petit
   modèle : 16K avec lui faisait résumer la discussion au bout de 3 min 30, et il était débranché aussitôt. Après le
-  cœur, 32K à partir de 1 600 Mo libres, 16K à partir de 1 350. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
-  il est rendu sous 900 Mo, ou sous 1 100 avant de charger le lecteur d'images. 32K passe à 16K sous 700 Mo, 8K sous
-  450, experts en RAM sous 300. Le contexte regrandit quand 1 200 Mo sont libres pendant 10 min. Le journal note la place
+  cœur, 32K à partir de 1 900 Mo libres, 24K à partir de 1 600 (32K y a tenu une journée, mais à 15 690 Mo), 16K à
+  partir de 1 350. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
+  il est rendu sous 900 Mo, ou sous 1 100 avant de charger le lecteur d'images. 32K passe à 24K puis 16K sous 700 Mo, 8K sous
+  450, experts en RAM sous 300. Le contexte regrandit quand 1 100 Mo sont libres pendant 10 min. Le journal note la place
   libre à chaque message.
+- **Barrière** (`crates/embryon-runtime/src/barriere.rs`, 30/12). Dans une journée d'essai, le 26B a encore suivi deux
+  ordres cachés sur quatre (outils factices). La décision ne dépend plus de lui : après une page ou une application lue,
+  tout outil qui agit demande l'accord ; au message suivant, il passe seul si la demande de Jérémie en reprend les mots.
+  Un outil non classé compte comme une action. Tâches de fond, bruits, habitudes et charte n'étaient pas couverts d'un
+  message à l'autre. Restent libres : ce qui se défait ou reste dans le bac à sable (un fichier de projet remplacé garde
+  sa version d'avant, dans `projets/.versions`).
+- **Écran et caméra coupés** : elle ne montre une carte que si Jérémie parle de voir ; sinon elle répond sans.
 - **Page piégée** (`outils.rs`, `Provenance`). Ses souvenirs sont toujours dans l'invite : après une page ou un message
   lus, une adresse inconnue de plus de 90 caractères demande l'accord, même si rien de privé n'a été regardé (40
   sinon). Les liens de toutes les pages lues pendant la réponse passent, au lieu de ceux de la dernière.

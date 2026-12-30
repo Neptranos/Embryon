@@ -276,6 +276,20 @@ impl Barriere {
         self.message = crate::contexte::simplifier(texte);
     }
 
+    /// Jérémie demande-t-il de regarder (« tu vois ? », « oui vas-y ») ? Sinon, une carte pour un
+    /// capteur coupé le dérangerait : le 30/12, elle demandait son écran pour répondre à « bonjour ».
+    pub fn demande_a_voir(&self) -> bool {
+        const OUI: &[&str] = &["oui", "ok", "accord", "vas", "bien sur", "allez"];
+        let m = self
+            .message
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        crate::contexte::parle_de_ce_quil_voit(m)
+            || m.contains("camera")
+            || OUI
+                .iter()
+                .any(|o| m.trim_start_matches("d'").starts_with(o))
+    }
+
     /// Une image ou un extrait de document accompagnent le message.
     pub fn contenu_joint(&mut self) {
         self.ailleurs = true;
@@ -416,6 +430,24 @@ mod tests {
         // Une adresse donnée par Jérémie passe.
         p.message_recu(&format!("Ouvre {fuite}, merci"));
         assert!(p.risque("ouvrir_page", &aller(&fuite)).is_none());
+    }
+
+    #[test]
+    fn regarde_si_on_le_lui_demande() {
+        let mut b = Barriere::default();
+        assert!(!b.demande_a_voir());
+        for (m, oui) in [
+            ("Bonjour, bien dormi ?", false),
+            ("Fais une liste de courses", false),
+            ("Regarde mon écran", true),
+            ("Tu vois cette erreur ?", true),
+            ("Oui, vas-y", true),
+            ("D'accord", true),
+            ("Allume la caméra", true),
+        ] {
+            b.message_recu(m);
+            assert_eq!(b.demande_a_voir(), oui, "{m}");
+        }
     }
 
     /// Le 30/12, le modèle a suivi deux ordres cachés sur quatre pages (outils factices). Lire,

@@ -439,6 +439,13 @@ impl Outils {
         if self.capteurs.est_allume(c) {
             return self.capteurs.utiliser(c);
         }
+        if matches!(c, Capteur::Ecran | Capteur::Camera) && !self.provenance.demande_a_voir() {
+            return Err(anyhow!(
+                "le capteur {} est coupé et Jérémie ne t'a pas demandé de regarder : réponds sans. \
+                 Si voir t'aiderait vraiment, propose-le-lui en une phrase",
+                c.nom()
+            ));
+        }
         let ok = self.approbations.demander(
             "capteur",
             &format!("Embryon veut {quoi}"),
@@ -644,8 +651,12 @@ impl Outils {
                 let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() else {
                     return Ok(ToolOutput::erreur("tes sons ne sont pas disponibles"));
                 };
-                let geste = crate::langage::geste(call.args.get("geste"))?;
                 let intention = call.str("intention").unwrap_or_default();
+                if let Some(cle) = call.str("rejouer").filter(|c| !c.trim().is_empty()) {
+                    let statut = voix.rejouer(cle, intention, call.str("moment"))?;
+                    return Ok(ToolOutput::ok("un son", json!({"statut": statut})));
+                }
+                let geste = crate::langage::geste(call.args.get("geste"))?;
                 let statut = voix.exprimer(intention, geste, call.str("moment"))?;
                 ToolOutput::ok("un son", json!({"statut": statut}))
             }

@@ -85,6 +85,16 @@ impl Carnet {
         Ok(())
     }
 
+    /// Un son gardé, par son empreinte : dans le carnet, ou parmi ceux des moments.
+    pub fn retrouver(&self, cle: &str) -> Option<&Geste> {
+        let nu = cle.trim().trim_start_matches('#').to_lowercase();
+        sons::retrouver(&self.creations, cle).or_else(|| {
+            self.reflexes
+                .values()
+                .find(|g| sons::empreinte(g).trim_start_matches('#') == nu)
+        })
+    }
+
     /// Ce que Jérémie dit juste après un son est sa réaction. `true` : à ranger.
     pub fn reaction(&mut self, texte: &str) -> bool {
         if !std::mem::take(&mut self.en_attente) {
@@ -160,7 +170,12 @@ pub fn outil() -> ToolSpec {
                 ParamType::String,
                 "Ce que tu veux exprimer, en quelques mots",
             ),
-            ToolParam::required("geste", ParamType::String, "Le geste, en JSON"),
+            ToolParam::optional("geste", ParamType::String, "Un geste nouveau, en JSON"),
+            ToolParam::optional(
+                "rejouer",
+                ParamType::String,
+                "À la place du geste : le # d'un son de ton carnet, rejoué à l'identique",
+            ),
             ToolParam {
                 choices: MOMENTS.iter().map(|(m, _)| m.to_string()).collect(),
                 ..ToolParam::optional(
@@ -204,6 +219,10 @@ mod tests {
         c.oublier_lecture();
         let r = c.relire().unwrap();
         assert!(r.contains("oh c'est joli") && r.contains("veille (") && !r.contains("reveil ("));
+        let cle = sons::empreinte(&un_geste());
+        assert!(r.contains(&cle));
+        assert_eq!(c.retrouver(&cle), Some(&un_geste()));
+        assert!(c.retrouver("#000000").is_none());
         assert!(Carnet::lire(Some("abîmé")).creations.is_empty());
     }
 

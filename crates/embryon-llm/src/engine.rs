@@ -319,12 +319,14 @@ const ECART_WINDOWS: usize = 256 << 20;
 /// ~900 Mo : les calculs en prennent ~200 de plus par moments, les autres programmes jusqu'à
 /// 400, et une carte pleine fait tomber le pilote. Le contexte passe avant l'assistant
 /// d'écriture : se souvenir de la discussion compte plus que la vitesse. L'agent rend ou
-/// reprend de la place ensuite, selon ce qui est libre.
+/// reprend de la place ensuite, selon ce qui est libre. 32K à partir de 1 677 Mo libres a tenu, mais
+/// à 15 690 Mo sur 16 368 (journée du 30/12) : 24K entre les deux, plutôt que la moitié.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_600 * MO => 32_768,
+        Some(l) if l >= 1_900 * MO => 32_768,
+        Some(l) if l >= 1_600 * MO => 24_576,
         Some(l) if l >= 1_350 * MO => 16_384,
         _ => 8_192,
     }
@@ -596,6 +598,7 @@ mod tests {
         assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
         // Relevés du 30/12, programmes de Jérémie ouverts : tout le contexte.
-        assert_eq!(taille_auto(Some(1_758_863_360)), 32_768);
+        assert_eq!(taille_auto(Some(1_758_863_360)), 24_576);
+        assert_eq!(taille_auto(Some(2_001_674_240)), 32_768);
     }
 }
