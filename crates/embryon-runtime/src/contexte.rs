@@ -560,12 +560,27 @@ pub fn reflexion_pour(message: &str, oral: bool) -> usize {
     }
 }
 
+const JOURS: [&str; 7] = [
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
+];
+const MOIS: [&str; 12] = [
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+];
+
 /// « mardi 29/12/2026 » : sans le nom du jour, le modèle le calcule, et se trompe.
 pub fn jour(date: chrono::NaiveDate) -> String {
     use chrono::Datelike;
-    const JOURS: [&str; 7] = [
-        "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
-    ];
     let nom = JOURS[date.weekday().num_days_from_monday() as usize];
     format!("{nom} {}", date.format("%d/%m/%Y"))
 }
@@ -574,6 +589,85 @@ pub fn jour(date: chrono::NaiveDate) -> String {
 pub fn semaine(date: chrono::NaiveDate) -> String {
     let suite: Vec<String> = date.iter_days().skip(1).take(7).map(jour).collect();
     format!("{} (jours suivants : {})", jour(date), suite.join(", "))
+}
+
+/// Accorde le numéro au nom du jour dans ce que le modèle écrit. Même avec les sept jours sous
+/// les yeux, Gemma 26B a daté « dimanche » du 4 janvier 2027, un lundi. Le nom vient de
+/// l'utilisateur, le numéro est calculé : c'est lui qu'on corrige, de trois jours au plus, sauf
+/// si la conversation donne elle-même cette date.
+pub fn accorder_jours(texte: &str, conversation: &str) -> String {
+    use chrono::Datelike;
+    let mut s = String::with_capacity(texte.len());
+    // Dernier nom de jour lu, puis les mots de la date qui le suit.
+    let mots: Vec<&str> = texte.split_inclusive(' ').collect();
+    let mut i = 0;
+    while i < mots.len() {
+        s.push_str(mots[i]);
+        let nom = mots[i].trim().to_lowercase();
+        let nom = nom.trim_start_matches(|c: char| !c.is_alphabetic());
+        let nom = nom.rsplit(['\'', '’']).next().unwrap_or(nom);
+        i += 1;
+        let Some(voulu) = JOURS.iter().position(|j| *j == nom) else {
+            continue;
+        };
+        let Some((n, date, chiffres)) = lire_date(&mots[i..]) else {
+            continue;
+        };
+        let brut: String = mots[i..i + n].concat();
+        let cite = brut.trim_end_matches(|c: char| !c.is_alphanumeric());
+        // Sans l'année : l'utilisateur la dit rarement.
+        let cite = cite.trim_end_matches(&date.year().to_string()).trim();
+        let ecart = (voulu as i64 - i64::from(date.weekday().num_days_from_monday())).rem_euclid(7);
+        let ecart = if ecart > 3 { ecart - 7 } else { ecart };
+        let juste = date + chrono::Duration::days(ecart);
+        if ecart == 0 || conversation.contains(cite.trim_end_matches('/')) {
+            continue;
+        }
+        let reste = &brut[brut.trim_end_matches(|c: char| !c.is_alphanumeric()).len()..];
+        if chiffres {
+            s.push_str(&juste.format("%d/%m/%Y").to_string());
+        } else {
+            let numero = match juste.day() {
+                1 => "1er".to_owned(),
+                j => j.to_string(),
+            };
+            s.push_str(&format!(
+                "{numero} {} {}",
+                MOIS[juste.month0() as usize],
+                juste.year()
+            ));
+        }
+        s.push_str(reste);
+        i += n;
+    }
+    s
+}
+
+/// Date au début de ces mots (« 4 janvier 2027 », « 04/01/2027 ») : nombre de mots, date, et si
+/// elle est tout en chiffres.
+fn lire_date(mots: &[&str]) -> Option<(usize, chrono::NaiveDate, bool)> {
+    let net = |m: &str| {
+        m.trim()
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let premier = net(mots.first()?);
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(&premier, "%d/%m/%Y") {
+        return Some((1, d, true));
+    }
+    let jour: u32 = premier.trim_end_matches("er").parse().ok()?;
+    let mois = net(mots.get(1)?);
+    let mois = MOIS.iter().position(|m| *m == mois)? as u32 + 1;
+    // L'année peut être collée à la suite du texte JSON : `2027","importance"`.
+    let an: String = mots
+        .get(2)?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let an: i32 = an.parse().ok().filter(|a| (2000..2200).contains(a))?;
+    let d = chrono::NaiveDate::from_ymd_opt(an, mois, jour)?;
+    // Un mot qui continue après l'année n'est pas découpé ici.
+    (net(mots[2]) == an.to_string()).then_some((3, d, false))
 }
 
 /// Coupe un texte trop long en gardant son début et sa fin.
@@ -730,6 +824,43 @@ mod tests {
 
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn le_numero_suit_le_nom_du_jour() {
+        let dit = "Utilisateur : J'aide Karim dimanche.";
+        for (faux, juste) in [
+            (
+                "Il aide Karim le dimanche 4 janvier 2027.",
+                "Il aide Karim le dimanche 3 janvier 2027.",
+            ),
+            (
+                "Train dimanche 04/01/2027 à 7 h 12",
+                "Train dimanche 03/01/2027 à 7 h 12",
+            ),
+            (
+                "le jeudi 1er janvier 2027, tôt",
+                "le jeudi 31 décembre 2026, tôt",
+            ),
+            (
+                "dès samedi 3 janvier 2027 puis",
+                "dès samedi 2 janvier 2027 puis",
+            ),
+        ] {
+            assert_eq!(accorder_jours(faux, dit), juste);
+            assert_eq!(accorder_jours(juste, dit), juste);
+        }
+        // Une date dite par l'utilisateur reste la sienne, et le reste ne bouge pas.
+        let t = "Il part le dimanche 4 janvier 2027.";
+        assert_eq!(accorder_jours(t, "Je pars dimanche 4 janvier."), t);
+        for t in [
+            "Rien  à dater.\n",
+            "Le lundi, 4 cafés.",
+            "mardi 31 février 2027",
+            "lundi",
+        ] {
+            assert_eq!(accorder_jours(t, ""), t);
+        }
     }
 
     #[test]

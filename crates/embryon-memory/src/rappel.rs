@@ -274,6 +274,10 @@ impl Memory {
             if m.kind == MemoryKind::Humeur && age_jours(&m.created_at) > 7 {
                 note *= 0.4;
             }
+            // Un rendez-vous passé laisse la place, mais répond encore à une question sur lui.
+            if m.passe() {
+                note *= 0.4;
+            }
             v.push((note, m));
         }
         v.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -346,6 +350,15 @@ impl Memory {
         Ok(())
     }
 
+    /// Dernier jour utile d'un souvenir, ou aucun.
+    pub fn valable_jusqua(&self, id: i64, jour: Option<chrono::NaiveDate>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE souvenirs SET jusqua = ?2 WHERE id = ?1",
+            params![id, jour.map(|j| j.to_string())],
+        )?;
+        Ok(())
+    }
+
     /// Range un souvenir dépassé dans les archives : il n'est plus rappelé, mais rien
     /// n'est perdu.
     pub fn archiver(&self, id: i64, raison: &str) -> Result<()> {
@@ -404,6 +417,27 @@ mod tests {
 
     fn textes(v: Vec<MemoryItem>) -> Vec<String> {
         v.into_iter().map(|m| m.content).collect()
+    }
+
+    #[test]
+    fn un_rendez_vous_passe_laisse_la_place() {
+        let (_d, m) = memoire();
+        let jour = |n: i64| Some(chrono::Local::now().date_naive() + chrono::Duration::days(n));
+        let ajouter = |t: &str, j| {
+            let id = m.add_memory(MemoryKind::Fait, t, 3, None, None).unwrap();
+            m.valable_jusqua(id, j).unwrap();
+            id
+        };
+        let ancien = ajouter("Le plombier passe lundi.", jour(-1));
+        let demain = ajouter("Le plombier passe vendredi.", jour(1));
+        let v = m
+            .rappeler("Quand passe le plombier ?", None, 5, 0.6)
+            .unwrap();
+        assert_eq!(v.iter().map(|m| m.id).collect::<Vec<_>>(), [demain, ancien]);
+        assert!(v[1].passe() && !v[0].passe());
+        // Le jour même, il compte encore.
+        m.valable_jusqua(ancien, jour(0)).unwrap();
+        assert!(!m.souvenir(ancien).unwrap().unwrap().passe());
     }
 
     #[test]

@@ -932,8 +932,8 @@ fn journee(
             justes += usize::from(juste(question, &t.texte, reponse));
         }
         b.noter(
-            "Au moins un problème difficile résolu",
-            justes > 0,
+            "Problèmes difficiles résolus (un échec permis)",
+            justes + 1 >= DIFFICILES.len(),
             format!("{justes} justes sur {}", DIFFICILES.len()),
         );
     }
