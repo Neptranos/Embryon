@@ -119,6 +119,10 @@ pub enum Request {
         texte: String,
         #[serde(default)]
         voix: bool,
+        /// Il hésite encore entre deux mots : lire d'avance, sans se demander s'il faut
+        /// intervenir. Cette question coûte un calcul de plus, gardé pour les vraies pauses.
+        #[serde(default)]
+        lire: bool,
     },
     /// Fermer : relire la conversation, puis arrêter.
     Quit,

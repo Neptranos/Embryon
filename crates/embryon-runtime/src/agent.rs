@@ -1716,7 +1716,7 @@ fn run(
                             esprit.avis(&memory, &reponse, bon)?;
                         }
                         Request::Evoluer => {}
-                        Request::Brouillon { texte, voix } => {
+                        Request::Brouillon { texte, voix, lire } => {
                             if texte.trim().is_empty() {
                                 // Abandonné : le prochain message sera un autre.
                                 intervenue = None;
@@ -1742,12 +1742,12 @@ fn run(
                             }
                             let debut = &entete.as_ref().expect("posé juste avant").0;
                             let t0 = Instant::now();
-                            let avis = session.sonder(
-                                &format!("{debut}\n\n{}", texte.trim()),
-                                CONSIGNE_INTERVENIR,
-                                80,
-                                &signaux.arret,
-                            )?;
+                            let debut = format!("{debut}\n\n{}", texte.trim());
+                            if lire {
+                                return session.lire_d_avance(&debut, &signaux.arret);
+                            }
+                            let avis =
+                                session.sonder(&debut, CONSIGNE_INTERVENIR, 80, &signaux.arret)?;
                             tracing::debug!(
                                 "début de message lu en {} ms",
                                 t0.elapsed().as_millis()

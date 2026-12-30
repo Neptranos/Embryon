@@ -688,7 +688,11 @@ impl Voix {
                     .is_some_and(|v| v.est_ferme());
                 if !ferme && embryon_runtime::contexte::assez_dit(&texte) {
                     if let Some(a) = self.agent() {
-                        a.send(Request::Brouillon { texte, voix: true });
+                        a.send(Request::Brouillon {
+                            texte,
+                            voix: true,
+                            lire: false,
+                        });
                     }
                 }
                 return;

@@ -15,7 +15,11 @@ fn poser(s: &mut ChatSession<'_>, passe: &str, brouillons: &[&str], message: &st
     s.ask(passe, 40, |_| {}).unwrap();
     let avant = s.ctx_used();
     let stop = AtomicBool::new(false);
-    for b in brouillons {
+    for (i, b) in brouillons.iter().enumerate() {
+        if i % 2 == 0 {
+            s.lire_d_avance(b, &stop).unwrap();
+            assert_eq!(s.ctx_used(), avant, "la conversation ne doit pas bouger");
+        }
         s.sonder(b, "Veux-tu intervenir ?", 12, &stop).unwrap();
         assert_eq!(s.ctx_used(), avant, "la conversation ne doit pas bouger");
     }

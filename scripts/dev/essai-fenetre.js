@@ -46,6 +46,9 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.locator('#message').pressSequentially('un deux trois');await p.waitForTimeout(1100);ok((await lus()).length===0,'message court : pas lu');
  const debut='un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize';
  await p.fill('#message',debut);await p.waitForTimeout(1100);ok((await lus()).join()===debut,'long message lu avant l\'envoi');
+ const juges=()=>p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='brouillon'&&s[1].request.texte&&!s[1].request.lire).length);
+ ok(await juges()===0,'respiration : lu sans se demander s\'il faut intervenir');await p.waitForTimeout(1700);ok(await juges()===1,'vraie pause : elle se le demande');
+ await p.fill('#message',debut+' et encore neuf mots de plus pour finir ma phrase.');await p.waitForTimeout(1100);ok(await juges()===2,'phrase finie : elle se le demande aussitôt');await p.fill('#message',debut);
  await p.evaluate(()=>ev({type:'intervention',texte:'Attends, c\'est l\'inverse.',voix:false}));await photo('intervention');
  ok(await p.isVisible('#intervention')&&await p.inputValue('#message')===debut,'elle intervient sans toucher au texte');
  await p.evaluate(()=>ev({type:'chaleur',etat:'ralentie'}));ok((await p.innerText('#bandeau-chaleur')).includes('ralentis'),'carte trop chaude : elle dit qu\'elle ralentit');await photo('chaleur');

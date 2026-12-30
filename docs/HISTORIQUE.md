@@ -57,7 +57,7 @@ carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercice
 | Éléments dans la discussion | outil `afficher` (avancement, tableau, document, code, fichier, page isolée), aussi en vrais fichiers dans `documents/` ; PDF par WebView2 ; formules (KaTeX) |
 | Carte graphique | experts mis en RAM seulement si la carte manque de place (`couches_en_ram`), revus quand Brave s'ouvre ou se ferme |
 | Images | 280 tokens par image, puis `regarder_de_pres` agrandit la partie utile à pleine finesse |
-| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
+| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance à chaque respiration (0,9 s) ; à l'écrit, elle ne se demande s'il faut intervenir qu'à une phrase finie ou après 2,5 s, car cette question coûte un calcul de plus (30/12) ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
 | Reconnaissance vocale | un glissement du français vers l'anglais est détecté et la phrase transcrite autrement (`stt.rs`) ; Qwen3-ASR retiré |
 | Téléchargements (S8) | SHA-256 vérifié partout : figé pour la voix et les outils portables, publié par GitHub ou Hugging Face pour le reste ; signature Windows pour le kit Vulkan |
 | Navigateur (N1 à N4) | un monde isolé par cadre et composants « shadow DOM » ; outils `choisir_option`, `survoler`, `touche`, `joindre_fichier` ; `element_cherche` ; lecture et écriture DevTools séparées |

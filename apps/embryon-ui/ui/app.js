@@ -335,7 +335,12 @@ function resumeFrappe() {
 // Ce qui est écrit est lu par Embryon ici, sur ce PC, avant l'envoi ; elle peut le dire en
 // un mot au-dessus du champ. Elle ne touche jamais au texte. Réglage : fenetre.interventions.
 let brouillonLu = 0;
+let brouillonJuge = 0;
 let brouillonMinuteur = 0;
+// Une respiration : elle lit d'avance. Une phrase finie ou une vraie pause : elle se demande
+// aussi si elle doit intervenir, ce qui coûte un calcul de plus.
+const RESPIRATION = 900;
+const VRAIE_PAUSE = 2500;
 const nombreDeMots = (t) => t.split(/\s+/).filter((m) => /[\p{L}\p{N}]/u.test(m)).length;
 function ranger() {
   $("intervention").hidden = true;
@@ -347,18 +352,25 @@ function suivreBrouillon() {
   const mots = nombreDeMots(texte);
   if (!mots) {
     if (brouillonLu) invoke("agent_send", { request: { type: "brouillon", texte: "" }, frappe: null });
-    brouillonLu = 0;
+    brouillonLu = brouillonJuge = 0;
     ranger();
     return;
   }
   const phrases = (texte.match(/\S+\s+\S*[.!?…](?=\s|$)/g) || []).length;
   if (!pret || (mots < 15 && phrases < 3)) return;
-  // À une respiration, et seulement s'il y a du nouveau.
-  if (Math.abs(mots - brouillonLu) < 8 && brouillonLu) return;
+  // Seulement s'il y a du nouveau.
+  const nouveau = (avant) => !avant || Math.abs(mots - avant) >= 8;
+  if (!nouveau(brouillonJuge)) return;
+  const envoyer = (lire) => {
+    brouillonLu = mots;
+    if (!lire) brouillonJuge = mots;
+    invoke("agent_send", { request: { type: "brouillon", texte, lire }, frappe: null });
+  };
   brouillonMinuteur = setTimeout(() => {
-    brouillonLu = nombreDeMots($("message").value);
-    invoke("agent_send", { request: { type: "brouillon", texte: $("message").value }, frappe: null });
-  }, 900);
+    if (/[.!?…]\s*$/.test(texte)) return envoyer(false);
+    if (nouveau(brouillonLu)) envoyer(true);
+    brouillonMinuteur = setTimeout(() => envoyer(false), VRAIE_PAUSE - RESPIRATION);
+  }, RESPIRATION);
 }
 $("message").addEventListener("input", suivreBrouillon);
 
@@ -380,7 +392,7 @@ $("form-message").addEventListener("submit", (e) => {
     frappe: resumeFrappe(),
   });
   $("message").value = "";
-  brouillonLu = 0;
+  brouillonLu = brouillonJuge = 0;
   ranger();
   ajusterHauteur();
   retirerImage();

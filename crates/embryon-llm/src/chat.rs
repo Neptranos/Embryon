@@ -1055,6 +1055,13 @@ impl<'m> ChatSession<'m> {
         })
     }
 
+    /// Lit d'avance un début de message, sans rien demander au modèle : comme
+    /// [`sonder`](Self::sonder), il reste prêt pour [`ask`](Self::ask).
+    pub fn lire_d_avance(&mut self, debut: &str, stop: &AtomicBool) -> Result<()> {
+        self.sonder_avec(debut, "", 0, stop, |_, _| Ok(None::<()>))?;
+        Ok(())
+    }
+
     /// Lit `message` d'avance et demande au modèle, par `consigne`, de choisir entre deux mots.
     /// Rend la part du premier face au second (0 à 1) sans rien écrire : un seul calcul. Comme
     /// avec [`sonder`](Self::sonder), la conversation n'en garde rien et le message reste lu.

@@ -165,10 +165,11 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
         };
         // Il l'écrit peu à peu, ou change d'avis en route : cela ne doit rien déranger.
         if i % 3 == 0 {
-            for fin in [texte.len() / 2, texte.len() * 3 / 4] {
+            for (fin, lire) in [(texte.len() / 2, true), (texte.len() * 3 / 4, false)] {
                 e.agent.send(Request::Brouillon {
                     texte: texte[..fin].into(),
                     voix: false,
+                    lire,
                 });
                 std::thread::sleep(Duration::from_millis(30));
             }
@@ -453,6 +454,7 @@ fn la_conversation_n_est_jamais_relue() {
                 e.agent.send(Request::Brouillon {
                     texte: format!("{} et autre chose", &texte[..texte.len() / 2]),
                     voix: false,
+                    lire: i % 4 == 0,
                 });
                 std::thread::sleep(Duration::from_millis(200));
             }
