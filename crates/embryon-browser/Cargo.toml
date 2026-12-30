@@ -19,5 +19,3 @@ html2text = "0.17"
 # Moteur de blocage de Brave (Shields), MPL-2.0. Sans « single-thread » : partageable entre fils.
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 
-[dev-dependencies]
-tracing-subscriber.workspace = true
