@@ -638,6 +638,7 @@ fn run(
                     session.set_stop(Some(Arc::clone(&signaux.stop)));
                     match r {
                         Ok((texte, stats)) => {
+                            let texte = crate::illustrations::sans_image_decrite(&texte);
                             let cede = stats.interrompue && signaux.en_attente();
                             if cede {
                                 tracing::info!("elle s'interrompt : Jérémie lui écrit");
@@ -1346,6 +1347,9 @@ fn run(
                                 );
                                 prompt.push_str(&note);
                             }
+                            if contexte::demande_un_long_texte(&text) {
+                                prompt.push_str(contexte::NOTE_LONGUEUR);
+                            }
                             let said = if image.is_some() {
                                 format!("[image] {text}")
                             } else {
@@ -1457,6 +1461,7 @@ fn run(
                                     emit,
                                 )?
                             };
+                            let answer = crate::illustrations::sans_image_decrite(&answer);
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,

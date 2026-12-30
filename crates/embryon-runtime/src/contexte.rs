@@ -504,6 +504,40 @@ pub const RAPPEL_SONS: &str =
     "Vous vous parliez à voix haute : à l'oral, tu t'exprimes par des sons que tu inventes. \
     Appelle d'abord exprimer_son, sauf si le silence est plus juste, puis écris ce que tu veux dire.";
 
+/// Ajouté quand il demande un texte long : elle se croit parfois incapable de l'écrire (30/12).
+pub const NOTE_LONGUEUR: &str = "\n\n(Pour toi : une seule de tes réponses peut contenir environ \
+    4 000 mots. Écris le texte demandé en entier, à la longueur voulue, sans parler de limite ; \
+    au-delà, écris le début et propose de continuer.)";
+
+/// Demande-t-il un texte de plusieurs centaines de mots ou de plusieurs pages ?
+pub fn demande_un_long_texte(message: &str) -> bool {
+    let s = simplifier(message).replace(['\u{a0}', '\u{202f}'], " ");
+    let mots: Vec<&str> = (s.split(|c: char| !c.is_alphanumeric()))
+        .filter(|m| !m.is_empty())
+        .collect();
+    mots.iter().enumerate().any(|(i, m)| {
+        let mille = |j: usize| {
+            mots.get(j)
+                .is_some_and(|m| ["mille", "milliers"].contains(m))
+        };
+        // « 3 000 mots » : un nombre écrit en deux morceaux.
+        let n = i.checked_sub(1).and_then(|j| {
+            let fin: u32 = mots[j].parse().ok()?;
+            let debut = (mots[j].len() == 3)
+                .then(|| j.checked_sub(1).and_then(|k| mots[k].parse::<u32>().ok()))
+                .flatten()
+                .filter(|d| *d < 1_000);
+            Some(debut.map_or(fin, |d| d * 1_000 + fin))
+        });
+        let vague = i > 0 && mille(i - 1) || i > 1 && mots[i - 1] == "de" && mille(i - 2);
+        match *m {
+            "mots" => vague || n.is_some_and(|n| n >= 700),
+            "pages" => n.is_some_and(|n| n >= 3) && a_un_mot(&s, &["ecri", "redig", "raconte"]),
+            _ => false,
+        }
+    })
+}
+
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
 
@@ -993,6 +1027,23 @@ mod tests {
         assert!(groupes_pour("Bonjour, ça va ?").is_empty());
         assert!(groupes_pour("Crée-moi une application météo").contains("code"));
         assert!(groupes_pour("Dessine un phare").contains("images"));
+        for long in [
+            "Écris un texte de 3000 mots sur la mer",
+            "un conte de 3 000 mots",
+            "raconte en 1\u{202f}500 mots",
+            "un récit de trois mille mots",
+            "Rédige 5 pages sur les volcans",
+        ] {
+            assert!(demande_un_long_texte(long), "{long}");
+        }
+        for court in [
+            "Résume en 100 mots",
+            "Que veulent dire ces mots ?",
+            "Lis les 12 pages du document",
+            "2 000 personnes sans mots",
+        ] {
+            assert!(!demande_un_long_texte(court), "{court}");
+        }
         assert!(groupes_pour("Range ma clé USB").contains("appareils"));
         // « encodeur » ne commence pas par « code ».
         assert!(!groupes_pour("un encodeur").contains("code"));

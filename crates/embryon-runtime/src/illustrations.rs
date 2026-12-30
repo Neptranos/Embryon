@@ -19,6 +19,78 @@ d'étapes : la même scène complète répétée côte à côte, chacune dans so
 change ce qui bouge. Un dessin faux trompe : si tu n'es pas sûre de le réussir, garde le symbole. \
 Occupe toute la surface, légendes courtes sous les formes, jamais dessus, en taille 16 au \
 moins. Ni <use>, ni script, ni image extérieure.\n\
+- Rien d'autre ne s'affiche : une image décrite entre crochets n'en est pas une.\n\
 - Photo ou image réaliste, seulement s'il la demande : creer_image, bien plus long.\n\
 Une image dit la même chose que ta réponse, avec tes vrais chiffres. Ne parle pas de SVG ni de \
 la façon dont tu la fais.\n";
+
+/// Retire les images seulement décrites (« [image : une lumière douce] ») : rien ne s'affiche à
+/// leur place. Le code n'est pas touché. Si la réponse n'était que cela, la description reste,
+/// sans ses crochets : une réponse n'est jamais vide.
+pub fn sans_image_decrite(texte: &str) -> String {
+    let mut out = String::with_capacity(texte.len());
+    let mut dites = Vec::new();
+    let mut code = false;
+    for ligne in texte.split_inclusive('\n') {
+        if ligne.trim_start().starts_with("```") {
+            code = !code;
+        }
+        if code {
+            out.push_str(ligne);
+            continue;
+        }
+        let mut reste = ligne;
+        while let Some(i) = reste.find('[') {
+            let (avant, apres) = reste.split_at(i);
+            out.push_str(avant);
+            match decrite(apres) {
+                Some((dit, n)) => {
+                    dites.push(dit);
+                    reste = &apres[n..];
+                }
+                None => {
+                    out.push('[');
+                    reste = &apres[1..];
+                }
+            }
+        }
+        out.push_str(reste);
+    }
+    if dites.is_empty() {
+        texte.to_owned()
+    } else if out.trim().is_empty() {
+        dites.join("\n")
+    } else {
+        out.trim().to_owned()
+    }
+}
+
+/// `t` commence par « [image : … ] », sans lien derrière : sa description et sa longueur.
+fn decrite(t: &str) -> Option<(&str, usize)> {
+    let fin = t.find(']')?;
+    let (mot, dit) = t[1..fin].split_once(':')?;
+    let mot = mot.trim().to_lowercase();
+    let image = ["image", "images", "photo", "illustration", "dessin"].contains(&mot.as_str());
+    (image && !dit.contains('\n') && !t[fin + 1..].starts_with('('))
+        .then_some((dit.trim(), fin + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sans_image_decrite as f;
+
+    #[test]
+    fn une_image_seulement_decrite_ne_s_affiche_pas() {
+        assert_eq!(f("[image : une lumière douce]\n\nBonjour."), "Bonjour.");
+        assert_eq!(f("Voilà.\n[Image\u{a0}: un phare]"), "Voilà.");
+        assert_eq!(f("[image : une lumière]"), "une lumière");
+        for intact in [
+            "  Voir [le site](x), [1] et ![un soleil](☀️).\n",
+            "[image : a](b.png)",
+            "```\n[image : a]\n```",
+            "[image]",
+        ] {
+            assert_eq!(f(intact), intact);
+        }
+    }
+}

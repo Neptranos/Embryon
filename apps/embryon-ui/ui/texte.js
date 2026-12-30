@@ -137,7 +137,14 @@ const Texte = (() => {
   // la réponse est longue, pour que la fenêtre reste fluide. `apres` reçoit ce qu'a rendu
   // `avant`, juste avant la mise en forme.
   const prevues = new WeakMap();
+  // « [image : …] » n'est qu'une image décrite, rien ne s'affichera à sa place : caché dès les
+  // premières lettres. La réponse finale arrive déjà nettoyée.
+  function sansImageDecrite(t) {
+    return t.replace(/(```[\s\S]*?(?:```|$))|\[image\s*:[^\]\n]*(?:\](?!\()|$)/gi, (_, code) => code || "");
+  }
+
   function ecrire(el, texte, avant, apres) {
+    texte = sansImageDecrite(texte);
     const p = prevues.get(el) || { cout: 0, minuterie: 0 };
     p.texte = texte;
     prevues.set(el, p);

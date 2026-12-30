@@ -17,6 +17,8 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.goto('http://localhost:8123/');
  const ok=(c,m)=>{if(!c)echecs++;console.log(c?'ok  ':'ECHEC',m)};
  const photo=async n=>{if(SORTIE)await p.screenshot({path:path.join(SORTIE,n+'.png')})};
+ // --- une image seulement décrite n'apparaît pas pendant l'écriture
+ const cache=await p.evaluate(async()=>{const d=document.createElement('div');Texte.ecrire(d,'[image : une lumière]\n\nBonjour.',()=>false,()=>{});await new Promise(f=>setTimeout(f,400));return d.innerText||d.textContent});ok(cache.includes('Bonjour')&&!cache.includes('lumière'),'image seulement décrite : cachée');
  // --- naissance : demandée ici, annulable, et le premier lancement prépare la première
  const demande=()=>p.evaluate(()=>S.findLast(s=>s[0]==='agent_send')?.[1].request);
  await p.evaluate(()=>ev({type:'status',vault_exists:false}));ok(await p.isHidden('#lien-naissance'),'premier lancement : pas de nouvelle naissance');

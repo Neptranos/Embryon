@@ -332,6 +332,14 @@ impl SentenceSplitter {
         for (i, &(pos, c)) in chars.iter().enumerate() {
             let next = chars.get(i + 1).map(|&(_, c)| c);
             let end = pos + c.len_utf8();
+            // Une image décrite, « [image : …] », reste entière : `clean_for_speech` la retire.
+            let ouverte = self.buf[..pos].rfind('[').is_some_and(|o| {
+                let t = self.buf[o + 1..pos].trim_start();
+                t.get(..5).is_some_and(|m| m.eq_ignore_ascii_case("image")) && !t.contains(']')
+            });
+            if ouverte && c != '\n' {
+                continue;
+            }
             match c {
                 '.' | '!' | '?' | '…' | ';' | ':' => {
                     // Fin de phrase seulement si suivie d'un blanc (pas « 3.14 », « www.x »).
@@ -448,6 +456,17 @@ pub fn clean_for_speech(text: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(open) = rest.find('[') {
+        // « [image : …] » : une image seulement décrite, la fenêtre la retire aussi.
+        if let Some(fin) = rest[open..].find(']') {
+            let mot = rest[open + 1..open + fin].split_once(':');
+            if mot.is_some_and(|(m, _)| m.trim().eq_ignore_ascii_case("image"))
+                && !rest[open + fin + 1..].starts_with('(')
+            {
+                out.push_str(&rest[..open]);
+                rest = &rest[open + fin + 1..];
+                continue;
+            }
+        }
         if let Some(mid) = rest[open..].find("](") {
             if let Some(close) = rest[open + mid..].find(')') {
                 if let Some(avant) = rest[..open].strip_suffix('!') {
@@ -611,7 +630,7 @@ mod tests {
 
     #[test]
     fn ni_code_ni_dessin_a_voix_haute() {
-        let texte = "Il fait beau ![un soleil](☀️) à midi.\n\n```svg\n<svg viewBox=\"0 0 9 9\">\n\
+        let texte = "[image : une plage] Il fait beau ![un soleil](☀️) à midi.\n\n```svg\n<svg viewBox=\"0 0 9 9\">\n\
                      <text>Oui. Non.</text>\n</svg>\n```\nSors ! <svg><text>Vu. Lu.</text>\n</svg> Bonne balade.";
         // Quel que soit le découpage des morceaux reçus.
         for n in [1, 3, 7, 500] {
