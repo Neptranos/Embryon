@@ -67,3 +67,28 @@ fn un_texte_efface_ne_laisse_pas_une_reponse_vide() {
     }
     assert!(effacees > 0, "il doit effacer un texte");
 }
+
+/// Il rouvre sa réflexion chaque fois qu'on la ferme : il finit quand même par répondre, bien
+/// avant la limite de longueur.
+#[test]
+fn une_reflexion_rouverte_sans_cesse_finit_par_une_reponse() {
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/ruminant.gguf");
+    let engine = Engine::new(false).unwrap();
+    let options = LoadOptions {
+        n_gpu_layers: 0,
+        ..Default::default()
+    };
+    let model = engine.load(&modele, &options).unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let mut s = model.chat(&opts, "Tu es Embryon.", 1.0).unwrap();
+    s.preparer("Tu es Embryon.", &[], Vec::new(), 128);
+    for _ in 0..3 {
+        let (texte, stats) = s.ask("Pourquoi ?", 2000, |_| {}).unwrap();
+        assert!(!texte.is_empty() && !stats.tronquee, "{stats:?}");
+        assert!(stats.gen_tokens < 1000, "{stats:?}");
+    }
+}

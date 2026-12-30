@@ -9,6 +9,7 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
   la réflexion fermée, il répond en minuscules ;
 - `distrait.gguf` écrit en majuscules sans ouvrir de réflexion, la ferme quand même, puis
   finit presque toujours son tour aussitôt ;
+- `ruminant.gguf` rouvre sa réflexion dès qu'elle est fermée, et n'en sort jamais seul ;
 - `tetu.gguf` appelle toujours l'outil `ecouter`, sans jamais répondre ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
@@ -61,7 +62,7 @@ def fermer(w: gguf.GGUFWriter) -> None:
 
 
 def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False,
-              tetu: bool = False) -> None:
+              tetu: bool = False, ruminant: bool = False) -> None:
     jetons = vocabulaire()
     if tetu:
         jetons.append((APPEL, gguf.TokenType.NORMAL))
@@ -89,6 +90,11 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool 
     entree = np.ones((n, DIM), dtype=np.float32)
     if pensif or distrait:
         entree, sortie = poids_pensif([t for t, _ in jetons], longueur, distrait)
+    if ruminant:
+        # Après toute fermeture, la réflexion se rouvre mille fois plus souvent qu'il n'écrit.
+        ouvre = [t for t, _ in jetons].index("<|channel>")
+        entree, sortie = poids_pensif([t for t, _ in jetons], longueur)
+        sortie[ouvre, 1] = math.log(4000) / math.sqrt(DIM)
     if tetu:
         entree, sortie = poids_tetu([t for t, _ in jetons])
     zero = np.zeros((DIM, DIM), dtype=np.float32)
@@ -198,5 +204,6 @@ if __name__ == "__main__":
     fabriquer(dossier / "muet.gguf", 1e-6)
     fabriquer(dossier / "pensif.gguf", 10, pensif=True)
     fabriquer(dossier / "distrait.gguf", 10, distrait=True)
+    fabriquer(dossier / "ruminant.gguf", 10, ruminant=True)
     fabriquer(dossier / "tetu.gguf", 10, tetu=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

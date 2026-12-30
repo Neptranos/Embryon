@@ -157,6 +157,8 @@ const TRANSITION: &str =
     "J'ai assez réfléchi. J'écris maintenant ma réponse complète, depuis le début.\n";
 /// Tokens de plus que le budget pour finir la ligne en cours.
 const FIN_DE_LIGNE: usize = 64;
+/// Réflexions ouvertes dans une même réponse, avant de devoir écrire.
+const OUVERTURES_MAX: usize = 3;
 
 /// État complet d'une conversation (cache KV compris), gardé en mémoire vive le
 /// temps de libérer la carte graphique (création d'image) puis restauré.
@@ -1206,17 +1208,17 @@ impl<'m> ChatSession<'m> {
             || vocab.token_to_piece(tok, true, None) == self.famille.fin_tour().as_bytes()
     }
 
-    /// Tire le prochain token parmi ceux qui ne finissent pas le tour.
-    fn tirer_sans_finir(&mut self, idx: i32) -> Option<LlamaToken> {
+    /// Tire le prochain token parmi ceux qui n'ouvrent pas de réflexion et, sauf si `finir`, ne
+    /// finissent pas le tour.
+    fn tirer_pour_repondre(&mut self, idx: i32, finir: bool) -> Option<LlamaToken> {
         let mut choix = self.ctx.token_data_array_ith(idx);
         let vocab = self.model.vocab();
-        let fin = vocab
-            .tokenize(self.famille.fin_tour().as_bytes(), false, true)
-            .first()
-            .copied();
-        choix
-            .data
-            .retain(|t| !vocab.is_eog(t.id()) && Some(t.id()) != fin);
+        let marque = |m: &str| vocab.tokenize(m.as_bytes(), false, true).first().copied();
+        let fin = marque(self.famille.fin_tour());
+        let pensee = marque(self.famille.pensee().0);
+        choix.data.retain(|t| {
+            Some(t.id()) != pensee && (finir || !vocab.is_eog(t.id()) && Some(t.id()) != fin)
+        });
         self.sampler.apply(&mut choix);
         choix.selected_token()
     }
@@ -1259,8 +1261,10 @@ impl<'m> ChatSession<'m> {
         // Ses dernières pensées, pour voir si elles se répètent.
         let mut rumine = String::new();
         let mut boucle = false;
-        // Réflexion refermée d'office parce qu'il finissait son tour dedans.
-        let mut refermee = false;
+        // Réflexions refermées d'office parce qu'il finissait son tour dedans.
+        let mut refermees = 0;
+        // Fois où il a ouvert sa réflexion.
+        let mut ouvertures = 0;
         // Fins de tour écartées parce que rien n'était encore dit.
         let mut retenues = 0;
         // Tokens imposés pour fermer une réflexion trop longue.
@@ -1300,13 +1304,13 @@ impl<'m> ChatSession<'m> {
             let tok = match fin_pensee {
                 Some(f)
                     if dans_pensee
-                        && !refermee
+                        && refermees <= OUVERTURES_MAX
                         && !self.silence_permis
                         && call.is_none()
                         && self.finit_le_tour(tok) =>
                 {
                     tracing::info!("tour fini pendant la réflexion ({pensees} tokens) : fermée");
-                    refermee = true;
+                    refermees += 1;
                     f
                 }
                 // Il vient de réfléchir, ou d'effacer son texte en fermant une réflexion jamais
@@ -1321,7 +1325,16 @@ impl<'m> ChatSession<'m> {
                     && self.finit_le_tour(tok) =>
                 {
                     retenues += 1;
-                    self.tirer_sans_finir(last_idx).unwrap_or(tok)
+                    self.tirer_pour_repondre(last_idx, false).unwrap_or(tok)
+                }
+                // Il rouvre sans cesse sa réflexion : rien n'était montré jusqu'à la limite.
+                _ if !dans_pensee
+                    && call.is_none()
+                    && ouvertures >= OUVERTURES_MAX
+                    && vocab.token_to_piece(tok, true, None) == pensee_ouvre.as_bytes() =>
+                {
+                    self.tirer_pour_repondre(last_idx, !answer.trim().is_empty())
+                        .unwrap_or(tok)
                 }
                 _ => tok,
             };
@@ -1350,6 +1363,10 @@ impl<'m> ChatSession<'m> {
                 }
                 let piece = buf.push(&special);
                 raw.push_str(&piece);
+                if gen % 64 == 0 && repete_sans_fin(raw) {
+                    tracing::warn!("appel d'outil arrêté après {gen} tokens : il se répète");
+                    repetee = true;
+                }
             } else if special == appel_ouvre.as_bytes() {
                 call = Some((Utf8Buffer::default(), String::new()));
             } else if vocab.is_eog(tok) || special == self.famille.fin_tour().as_bytes() {
@@ -1358,6 +1375,7 @@ impl<'m> ChatSession<'m> {
                 break;
             } else if special == pensee_ouvre.as_bytes() {
                 dans_pensee = true;
+                ouvertures += 1;
             } else if special == pensee_ferme.as_bytes() {
                 // Le modèle a réfléchi « à voix haute » malgré le canal de réflexion vide :
                 // tout ce qui précède était sa réflexion, pas la réponse. On l'efface
@@ -1398,6 +1416,15 @@ impl<'m> ChatSession<'m> {
             }
 
             last_idx = self.ecrire(tok, &mut batch)?;
+            if gen % 1024 == 0 {
+                // Sans aucun texte : de quoi comprendre une réponse qui n'en finit pas.
+                tracing::info!(
+                    "toujours en train d'écrire : {gen} tokens, dont {pensees} de réflexion en \
+                     {ouvertures} fois, {} octets montrés, appel d'outil : {}",
+                    answer.len(),
+                    call.is_some()
+                );
+            }
             if repetee {
                 break;
             }
@@ -1424,7 +1451,7 @@ impl<'m> ChatSession<'m> {
                 gen_tps: gen as f64 / gen_s.max(1e-9),
                 ctx_used: self.occupe,
                 tronquee,
-                appel_coupe: tronquee && call.is_some(),
+                appel_coupe: (tronquee || repetee) && call.is_some(),
                 interrompue,
                 pensees,
                 efface,
@@ -1512,7 +1539,7 @@ impl<'e> Model<'e> {
             .ok_or_else(|| anyhow::anyhow!("chemin non UTF-8 : {}", mmproj.display()))?;
         // Carte presque pleine : lire les images sur le processeur (plus lent). Déborder
         // ferait mourir tout le programme dans le pilote (mesuré sur la RX 6900 XT, 25/12).
-        let besoin = std::fs::metadata(mmproj).map_or(0, |m| m.len() as usize) + (1_000 << 20);
+        let besoin = std::fs::metadata(mmproj).map_or(0, |m| m.len() as usize) + (700 << 20);
         let sur_carte = self.memoire_libre().is_none_or(|l| l >= besoin);
         if !sur_carte {
             tracing::warn!("lecteur d'images sur le processeur : carte graphique presque pleine");

@@ -353,6 +353,9 @@ impl VoiceSession {
                                     }
                                 }
                                 Heard::Suspendre => player_handle.suspendre(true),
+                                // Un son sans mots, coupé puis repris plus tard, ne veut plus
+                                // rien dire : elle en laisse la fin.
+                                Heard::Reprendre if !parole => player_handle.stop(),
                                 Heard::Reprendre => player_handle.suspendre(false),
                                 Heard::BargeIn { .. } => {
                                     couper();

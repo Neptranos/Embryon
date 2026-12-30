@@ -496,22 +496,25 @@ fn charger_modele<'e>(
     }
 }
 
+// Place réelle, telle que Windows la compte (voir `embryon_core::carte`).
+
 /// Place libre qu'il faut sur la carte pour brancher l'assistant : il prend ~400 Mo (30/12), et
 /// il doit en rester plus que `PLACE_IMAGE`, sinon il serait débranché aussitôt.
-const PLACE_ASSISTANT: usize = 1_550 << 20;
-/// En dessous, l'assistant est rendu : une pointe (calculs ~200 Mo, autres programmes 400)
-/// remplirait la carte.
-const PLACE_JUSTE: usize = 900 << 20;
+const PLACE_ASSISTANT: usize = 1_250 << 20;
+/// En dessous, l'assistant est rendu : une pointe (calculs, autres programmes) de 400 Mo
+/// remplirait presque la carte.
+const PLACE_JUSTE: usize = 600 << 20;
 /// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
 /// sur le processeur (30/12).
-const PLACE_IMAGE: usize = 1_100 << 20;
-/// Pour un palier de contexte en plus (~130 Mo), en restant loin de `PLACE_SERREE`.
-const PLACE_CONTEXTE: usize = 1_100 << 20;
-/// En dessous, passer de 32K à 24K, puis à 16K.
-const PLACE_SERREE: usize = 700 << 20;
-/// En dessous, passer aussi à 8K (~120 Mo de plus seulement).
-const PLACE_FAIBLE: usize = 450 << 20;
-/// En dessous, il faut aussi déplacer des experts en RAM.
+const PLACE_IMAGE: usize = 800 << 20;
+/// Pour un palier de contexte en plus, en restant loin de `PLACE_SERREE`.
+const PLACE_CONTEXTE: usize = 750 << 20;
+/// En dessous, il faut rendre de la place : le contexte d'abord, s'il suffit.
+const PLACE_SERREE: usize = 500 << 20;
+/// Ce que rend un palier de contexte (90 Mo mesurés de 32K à 24K, le 30/12).
+const GAIN_PALIER: usize = 90 << 20;
+/// En dessous, ou quand tous les paliers n'y suffiraient pas, des experts vont en mémoire vive :
+/// bien plus de place, mais une écriture plus lente.
 const PLACE_CRITIQUE: usize = 300 << 20;
 /// Minutes de suite où la place doit être là avant de la reprendre.
 const MINUTES_ASSISTANT: u32 = 3;
@@ -523,14 +526,22 @@ const PALIERS: [u32; 4] = [8_192, 16_384, 24_576, 32_768];
 /// Taille du contexte selon la place libre du moment (`None` : garder celle-ci). `pleine` et
 /// `aise` : minutes de suite passées avec trop peu, ou assez de place.
 fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> {
-    let trop_long = (n > 16_384 && libre < PLACE_SERREE) || (n > 8_192 && libre < PLACE_FAIBLE);
-    if trop_long && pleine >= 2 {
+    if libre < PLACE_SERREE && pleine >= 2 {
+        if !paliers_suffisent(n, libre) {
+            return None;
+        }
         PALIERS.into_iter().rev().find(|p| *p < n)
     } else if (8_192..32_768).contains(&n) && libre >= PLACE_CONTEXTE && aise >= MINUTES_REPRISE {
         PALIERS.into_iter().find(|p| *p > n)
     } else {
         None
     }
+}
+
+/// Raccourcir le contexte rendrait-il assez de place ? Sinon, le couper ne servirait à rien.
+fn paliers_suffisent(n: u32, libre: usize) -> bool {
+    let restants = PALIERS.into_iter().filter(|p| *p < n).count();
+    libre >= PLACE_CRITIQUE && libre + restants * GAIN_PALIER >= PLACE_SERREE
 }
 
 /// Le contexte passe avant l'assistant : celui-ci attend que la discussion ait toute sa place.
@@ -615,6 +626,8 @@ struct Discussion {
     eveil: Option<Eveil>,
     /// Elle parle d'elle-même (création finie) : n'avoir rien à ajouter est permis.
     silence_permis: bool,
+    /// Levé quand Jérémie écrit pendant ce qu'elle fait d'elle-même : elle s'arrête là.
+    ceder: Option<Arc<AtomicBool>>,
 }
 
 /// Copie du coffre, si la dernière date de plus de 20 h, et deuxième copie sur un autre
@@ -862,6 +875,7 @@ impl Discussion {
         let mut answer = String::new();
         let mut etapes = 0;
         let mut reprises = 0;
+        let mut appels_coupes = 0;
         let mut relancee = false;
         let mut vide = false;
         let mut suites = 0;
@@ -922,9 +936,9 @@ impl Discussion {
                 if stats.interrompue {
                     return Ok((answer, stats));
                 }
-                if stats.appel_coupe && reprises < 3 {
+                if stats.appel_coupe && appels_coupes < 2 {
                     // L'appel trop long est perdu : le lui dire, plutôt que d'échouer en silence.
-                    reprises += 1;
+                    appels_coupes += 1;
                     note = true;
                     images.clear();
                     message = "[Note du système : ton appel d'outil était trop long et a été \
@@ -939,6 +953,7 @@ impl Discussion {
                     && !texte.is_empty()
                     && suites < SUITES_MAX
                     && !radote(&texte)
+                    && !peu_de_neuf(&texte)
                 {
                     suites += 1;
                     let suite = match self.suite_de(session, prompt, &acquis, &texte, tools, emit) {
@@ -998,6 +1013,10 @@ impl Discussion {
                     return Ok((answer, stats));
                 };
                 etapes += 1;
+                if (self.ceder.as_ref()).is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    stats.interrompue = true;
+                    return Ok((answer, stats));
+                }
                 if conclure {
                     // Elle rappelle un outil au lieu de répondre : le tour finit ici.
                     tracing::warn!("encore {} après la limite d'étapes : arrêt", call.name);
@@ -1304,6 +1323,20 @@ fn radote(texte: &str) -> bool {
     !fin.trim().is_empty() && texte.matches(fin).count() >= 4
 }
 
+/// Ses 6 000 derniers caractères redisent presque toujours les mêmes groupes de cinq mots : il
+/// tourne en rond sans se répéter exactement. Il ne sera pas poursuivi, mais reste entier.
+fn peu_de_neuf(texte: &str) -> bool {
+    let n = texte.chars().count();
+    if n < 6000 {
+        return false;
+    }
+    let fin: String = texte.chars().skip(n - 6000).collect();
+    let mots: Vec<&str> = fin.split_whitespace().collect();
+    let groupes = mots.windows(5).count();
+    let neufs: std::collections::HashSet<_> = mots.windows(5).collect();
+    groupes >= 200 && neufs.len() * 3 < groupes
+}
+
 /// Fin d'un texte, `max` tokens au plus.
 fn fin_de<'a>(texte: &'a str, max: usize, compter: &dyn Fn(&str) -> usize) -> &'a str {
     let mut fin = texte;
@@ -1399,6 +1432,8 @@ fn run(
     let mut suites: VecDeque<crate::outils::Suite> = VecDeque::new();
     let mut reactions = 0;
     let mut reactions_de_suite = 0;
+    // Elle s'est interrompue pour lui laisser la place.
+    let mut elle_a_cede = false;
     let mut disc = Discussion {
         cfg: cfg.clone(),
         charte,
@@ -1419,6 +1454,7 @@ fn run(
         poses: Vec::new(),
         eveil: Eveil::lire(&memory, tools.as_deref())?,
         silence_permis: false,
+        ceder: None,
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
     let coupee = recuperer_echange_coupe(&memory)?;
@@ -1554,6 +1590,8 @@ fn run(
         {
             let mut expert_actif: Option<usize> = None;
             let mut carte_pleine = 0u32;
+            let mut carte_vue = Instant::now();
+            let minute = Duration::from_secs(60);
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
             let mut carte_vide = 0;
@@ -1600,7 +1638,7 @@ fn run(
             };
             loop {
                 // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
-                if let Some(i) = (!signaux.en_attente())
+                if let Some(i) = (suites.iter().any(|s| s.reagir) && signaux.debut_fond())
                     .then(|| suites.iter().position(|s| s.reagir))
                     .flatten()
                 {
@@ -1617,6 +1655,9 @@ fn run(
                     let note =
                         disc.consigne(&format!("(Pour toi, pas écrit par Jérémie : {})", s.note));
                     disc.silence_permis = true;
+                    // Un message de Jérémie passe avant ce qu'elle fait d'elle-même.
+                    disc.ceder = Some(Arc::clone(&signaux.arret));
+                    session.set_stop(disc.ceder.clone());
                     let r = disc.repondre(
                         &mut session,
                         &mut vision,
@@ -1628,14 +1669,25 @@ fn run(
                         emit,
                     );
                     disc.silence_permis = false;
+                    disc.ceder = None;
+                    session.set_stop(Some(Arc::clone(&signaux.stop)));
                     match r {
                         Ok((texte, stats)) => {
+                            let cede = stats.interrompue && signaux.en_attente();
+                            if cede {
+                                tracing::info!("elle s'interrompt : Jérémie lui écrit");
+                                elle_a_cede = true;
+                                // Pendant sa naissance, elle choisira à nouveau quoi faire.
+                                if disc.eveil.is_none() && texte.trim().is_empty() {
+                                    suites.push_front(s);
+                                }
+                            }
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,
                                 std::mem::take(&mut disc.poses),
                             )?;
-                            if let Some(e) = disc.eveil.as_mut() {
+                            if let Some(e) = disc.eveil.as_mut().filter(|_| !cede) {
                                 e.retenir(&memory, &texte)?;
                             }
                             if !texte.trim().is_empty() {
@@ -1679,7 +1731,6 @@ fn run(
                     }
                     continue;
                 }
-                let minute = Duration::from_secs(60);
                 let envie = disc.eveil.as_ref().and_then(Eveil::attente);
                 let req = match rx.recv_timeout(if scans.is_empty() {
                     envie.unwrap_or(minute).min(minute)
@@ -1813,8 +1864,13 @@ fn run(
                         carte_vide = if large { carte_vide + 1 } else { 0 };
                         if (auto
                             && carte_pleine >= 2
-                            && moins_de(PLACE_CRITIQUE)
-                            && (spec.n_ctx > 0 || ctx_max <= 16_384)
+                            && moins_de(PLACE_SERREE)
+                            && libre.is_some_and(|l| {
+                                l < PLACE_CRITIQUE
+                                    || spec.n_ctx == 0
+                                        && ctx_max > 8_192
+                                        && !paliers_suffisent(ctx_max, l)
+                            })
                             && couches_ram + 3 < COUCHES_MAX)
                             || carte_vide >= 10
                         {
@@ -2070,6 +2126,16 @@ fn run(
                                     session.acceleree()
                                 );
                             }
+                            // Quand il écrit sans pause, la carte se remplit sans temps mort pour
+                            // le voir : la mesure compte ici aussi, et la place sera faite dès
+                            // la première minute de calme.
+                            if spec.n_gpu_layers > 0
+                                && libre.is_some_and(|l| l < PLACE_SERREE)
+                                && carte_vue.elapsed() >= minute
+                            {
+                                carte_vue = Instant::now();
+                                carte_pleine += 1;
+                            }
                             session.faire_place(PLACE_JUSTE);
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
@@ -2183,6 +2249,14 @@ fn run(
                                 prompt.push_str(&format!("\n\n(Pour toi : {})", s.note));
                             }
                             reactions_de_suite = 0;
+                            if std::mem::take(&mut elle_a_cede) {
+                                prompt.push_str("\n\n");
+                                prompt.push_str(&disc.consigne(
+                                    "(Pour toi : Jérémie t'a écrit pendant que tu faisais autre \
+                                     chose de toi-même. Laisse cela, réponds à ce qu'il vient \
+                                     de dire.)",
+                                ));
+                            }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
                                 prompt.push_str("\n\n");
@@ -3201,16 +3275,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn un_texte_qui_n_avance_plus_n_est_pas_poursuivi() {
+        // Presque pareil à chaque fois : jamais répété exactement.
+        let rond: String = (0..200)
+            .map(|i| {
+                format!("Je regarde encore une fois la page de la bibliothèque pour y lire la même chose, essai {i}. ")
+            })
+            .collect();
+        assert!(peu_de_neuf(&rond));
+        let table: String = (1..900)
+            .map(|i| format!("{i} fois 7 font {}\n", i * 7))
+            .collect();
+        assert!(!peu_de_neuf(&table));
+        let suite: String = (0..2000)
+            .map(|i| format!("mot{} ", i * 37 % 1009))
+            .collect();
+        assert!(!peu_de_neuf(&suite));
+    }
+
+    #[test]
     fn le_contexte_suit_la_place_libre() {
         const MO: usize = 1 << 20;
         // Une pointe d'une minute ne change rien ; deux minutes de suite, si.
-        assert_eq!(contexte_adapte(32_768, 600 * MO, 1, 0), None);
-        assert_eq!(contexte_adapte(32_768, 600 * MO, 2, 0), Some(24_576));
-        assert_eq!(contexte_adapte(24_576, 600 * MO, 2, 0), Some(16_384));
-        // 8K ne rend presque rien : seulement si la carte est vraiment pleine.
-        assert_eq!(contexte_adapte(16_384, 600 * MO, 5, 0), None);
-        assert_eq!(contexte_adapte(16_384, 400 * MO, 2, 0), Some(8_192));
+        assert_eq!(contexte_adapte(32_768, 400 * MO, 1, 0), None);
+        assert_eq!(contexte_adapte(32_768, 400 * MO, 2, 0), Some(24_576));
+        assert_eq!(contexte_adapte(24_576, 450 * MO, 2, 0), Some(16_384));
         assert_eq!(contexte_adapte(8_192, 0, 9, 0), None);
+        // Les paliers ne rendraient pas assez : le contexte reste entier, des experts partent.
+        assert_eq!(contexte_adapte(32_768, 250 * MO, 9, 0), None);
+        assert!(!paliers_suffisent(16_384, 350 * MO) && paliers_suffisent(32_768, 350 * MO));
         // La place revient : il reprend sa taille, par paliers.
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 9), None);
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 10), Some(16_384));
@@ -3220,10 +3313,10 @@ mod tests {
         // L'assistant attend le contexte entier, et ne repart pas dès qu'une image arrive.
         assert!(!contexte_entier(0, 16_384) && contexte_entier(0, 32_768));
         const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
-        // Un palier de plus (~130 Mo) ne le fait pas raccourcir ensuite.
-        const { assert!(PLACE_CONTEXTE - (130 << 20) > PLACE_SERREE) };
+        // Un palier de plus ne le fait pas raccourcir ensuite.
+        const { assert!(PLACE_CONTEXTE - GAIN_PALIER > PLACE_SERREE) };
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
-        assert_eq!(contexte_adapte(16_384, 1_000 * MO, 9, 0), None);
+        assert_eq!(contexte_adapte(16_384, 600 * MO, 9, 0), None);
     }
 
     fn message() -> Request {

@@ -652,7 +652,7 @@ impl Outils {
                     return Ok(ToolOutput::erreur("tes sons ne sont pas disponibles"));
                 };
                 let intention = call.str("intention").unwrap_or_default();
-                if let Some(cle) = call.str("rejouer").filter(|c| !c.trim().is_empty()) {
+                if let Some(cle) = crate::langage::reference(&call.args) {
                     let statut = match voix.rejouer(cle, intention, call.str("moment")) {
                         Ok(s) => s,
                         Err(e) => return Ok(ToolOutput::erreur(format!("{e:#}"))),

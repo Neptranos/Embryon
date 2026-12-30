@@ -227,7 +227,8 @@ impl Engine {
             .collect()
     }
 
-    /// Mémoire libre sur la première carte graphique. Sous Windows, moins [`ECART_WINDOWS`].
+    /// Mémoire libre sur la première carte graphique : celle que compte Windows, tous
+    /// programmes compris, sinon celle qu'annonce Vulkan, moins [`ECART_WINDOWS`].
     pub fn gpu_free_memory(&self) -> Option<usize> {
         self.devices()
             .into_iter()
@@ -237,6 +238,8 @@ impl Engine {
             .map(|d| {
                 if d.memory_free > d.memory_total {
                     0
+                } else if let Some(o) = embryon_core::carte::occupee() {
+                    d.memory_free.min(d.memory_total.saturating_sub(o))
                 } else if cfg!(windows) {
                     d.memory_free.saturating_sub(ECART_WINDOWS)
                 } else {
@@ -318,7 +321,7 @@ pub fn ram_libre() -> Option<usize> {
 }
 
 /// Le pilote annonce plus de place que Windows n'en voit : 1 102 Mo contre 876 le 30/12.
-const ECART_WINDOWS: usize = 256 << 20;
+const ECART_WINDOWS: usize = 600 << 20;
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
 /// Mesuré sur la RX 6900 XT : 16K prend ~450 Mo, 32K ~700, à vitesse égale. Il doit rester
@@ -331,9 +334,9 @@ const ECART_WINDOWS: usize = 256 << 20;
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_600 * MO => 32_768,
-        Some(l) if l >= 1_500 * MO => 24_576,
-        Some(l) if l >= 1_350 * MO => 16_384,
+        Some(l) if l >= 1_250 * MO => 32_768,
+        Some(l) if l >= 1_150 * MO => 24_576,
+        Some(l) if l >= 1_050 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -601,10 +604,10 @@ mod tests {
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_400 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_100 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
-        // Relevés du 30/12, programmes de Jérémie ouverts : tout le contexte.
-        assert_eq!(taille_auto(Some(1_758_863_360)), 32_768);
-        assert_eq!(taille_auto(Some(1_550 << 20)), 24_576);
+        // Ouvrir 32K prend environ 750 Mo : il doit rester 500 Mo réels.
+        assert_eq!(taille_auto(Some(1_300 << 20)), 32_768);
+        assert_eq!(taille_auto(Some(1_200 << 20)), 24_576);
     }
 }

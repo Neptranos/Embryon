@@ -756,3 +756,34 @@ fn un_outil_rappele_sans_fin_finit_par_une_reponse() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// Vu sur le PC : au réveil, « Bonjour » attendait la fin de ce qu'elle faisait d'elle-même.
+#[test]
+fn un_message_passe_avant_ce_qu_elle_fait_d_elle_meme() {
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("cede");
+    let e = Essai::ouvrir_avec(
+        config(&d, "bavard.gguf"),
+        true,
+        Some(Box::new(Insatisfaite(std::sync::Arc::default()))),
+    );
+    e.envoyer(1, "Dessine un chat.");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 1, .. }));
+    // Elle réagit à sa création, sans jamais finir.
+    e.jusqu_a(|e| matches!(e, Event::Suite { .. }));
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.envoyer(2, "Bonjour.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Debut { id: 2 }));
+    let ecrits = v
+        .iter()
+        .filter(|e| matches!(e, Event::Token { .. }))
+        .count();
+    assert!(ecrits < 500, "{ecrits} lettres écrites avant de lui céder");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 2, .. }));
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}

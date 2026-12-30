@@ -34,9 +34,9 @@ pub const MOMENTS: [(&str, &str); 7] = [
 pub struct Carnet {
     pub creations: Vec<Creation>,
     pub reflexes: BTreeMap<String, Geste>,
-    /// Une création attend sa réaction.
+    /// Empreinte du son qui attend sa réaction.
     #[serde(skip)]
-    en_attente: bool,
+    en_attente: Option<String>,
     /// Déjà relu dans cette conversation.
     #[serde(skip)]
     relu: bool,
@@ -62,11 +62,7 @@ impl Carnet {
         moment: Option<&str>,
     ) -> anyhow::Result<()> {
         if let Some(m) = moment {
-            anyhow::ensure!(
-                MOMENTS.iter().any(|(n, _)| *n == m),
-                "moment « {m} » inconnu"
-            );
-            self.reflexes.insert(m.into(), geste.clone());
+            self.pour_moment(m, geste.clone())?;
         }
         self.creations.push(Creation {
             quand: chrono::Local::now().format("%d/%m/%Y %H:%M").to_string(),
@@ -82,7 +78,35 @@ impl Carnet {
                 .unwrap_or(0);
             self.creations.remove(i);
         }
-        self.en_attente = true;
+        self.en_attente = self.creations.last().map(|c| sons::empreinte(&c.geste));
+        Ok(())
+    }
+
+    /// Un son du carnet est rejoué : il ne devient pas une création de plus, et ce que
+    /// Jérémie dira ensuite sera sa réaction à celui-là.
+    pub fn rejoue(
+        &mut self,
+        intention: &str,
+        geste: Geste,
+        moment: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let cle = sons::empreinte(&geste);
+        if sons::retrouver(&self.creations, &cle).is_none() {
+            return self.ajouter(intention, geste, moment);
+        }
+        if let Some(m) = moment {
+            self.pour_moment(m, geste)?;
+        }
+        self.en_attente = Some(cle);
+        Ok(())
+    }
+
+    fn pour_moment(&mut self, moment: &str, geste: Geste) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            MOMENTS.iter().any(|(n, _)| *n == moment),
+            "moment « {moment} » inconnu"
+        );
+        self.reflexes.insert(moment.into(), geste);
         Ok(())
     }
 
@@ -142,13 +166,26 @@ impl Carnet {
 
     /// Ce que Jérémie dit juste après un son est sa réaction. `true` : à ranger.
     pub fn reaction(&mut self, texte: &str) -> bool {
-        if !std::mem::take(&mut self.en_attente) {
-            return false;
-        }
-        let Some(c) = self.creations.last_mut() else {
+        let Some(cle) = self.en_attente.take() else {
             return false;
         };
-        c.reaction = Some(texte.chars().take(160).collect());
+        let Some(c) = self
+            .creations
+            .iter_mut()
+            .rev()
+            .find(|c| sons::empreinte(&c.geste) == cle)
+        else {
+            return false;
+        };
+        let nouvelle: String = texte.chars().take(160).collect();
+        c.reaction = Some(match c.reaction.take() {
+            // Rejoué : la première réaction compte encore.
+            Some(a) => format!(
+                "{} ; puis {nouvelle}",
+                a.chars().take(160).collect::<String>()
+            ),
+            None => nouvelle,
+        });
         true
     }
 
@@ -306,6 +343,17 @@ pub fn geste_de(args: &Map<String, Value>) -> anyhow::Result<(Geste, Vec<String>
     Ok((g, ignores))
 }
 
+/// Le son du carnet que désigne l'appel : « rejouer », ou un « geste » qui n'est pas du JSON.
+pub fn reference(args: &Map<String, Value>) -> Option<&str> {
+    let texte = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    };
+    texte("rejouer").or_else(|| texte("geste").filter(|t| !t.starts_with(['{', '['])))
+}
+
 /// Rappel de la forme d'un geste, sans proposer de son.
 const FORME: &str = "écris {\"notes\": [{\"hz\": …, \"duree\": …}, …]}, avec tes valeurs";
 
@@ -323,17 +371,12 @@ pub fn outil() -> ToolSpec {
                 ParamType::String,
                 "Ce que tu veux exprimer, en quelques mots",
             ),
-            ToolParam::optional(
+            ToolParam::required(
                 "geste",
                 ParamType::String,
-                "Un geste nouveau, en JSON : obligatoire, sauf si tu rejoues un son",
-            ),
-            ToolParam::optional(
-                "rejouer",
-                ParamType::String,
-                "À la place du geste : un son de ton carnet, rejoué à l'identique. Son #, \
-                 « dernier », ou des mots de son intention. Ton carnet est gardé d'une \
-                 conversation à l'autre et après un redémarrage",
+                "Le son : un geste nouveau en JSON, ou, pour rejouer à l'identique un son de ton \
+                 carnet, son #, « dernier » (le dernier inventé) ou des mots de son intention. \
+                 Ton carnet est gardé d'une conversation à l'autre et après un redémarrage",
             ),
             ToolParam {
                 choices: MOMENTS.iter().map(|(m, _)| m.to_string()).collect(),
@@ -430,6 +473,21 @@ mod tests {
         for cle in ["dernier", "La joie", "reveil"] {
             assert_eq!(c.retrouver(cle), Some(&un_geste()), "{cle}");
         }
+        // « dernier » : le dernier inventé, même si un autre vient d'être rejoué.
+        let mut c = c;
+        let autre = geste(json!([{"hz": 250, "duree": 1}])).unwrap();
+        c.ajouter("un salut", autre.clone(), None).unwrap();
+        c.rejoue("encore", un_geste(), None).unwrap();
+        assert_eq!(
+            (c.creations.len(), c.retrouver("dernier")),
+            (2, Some(&autre))
+        );
+        assert!(c.reaction("celui-là, oui"));
+        assert!(c.creations[0].reaction.is_some() && c.creations[1].reaction.is_none());
+        let a = json!({"intention": "x", "geste": "#5cb169"});
+        assert_eq!(reference(a.as_object().unwrap()), Some("#5cb169"));
+        let a = json!({"intention": "x", "geste": "{\"notes\": []}"});
+        assert_eq!(reference(a.as_object().unwrap()), None);
         assert!(c.retrouver("#").is_none() && c.retrouver("tristesse").is_none());
         assert!(c.liste().contains(&sons::empreinte(&un_geste())));
     }

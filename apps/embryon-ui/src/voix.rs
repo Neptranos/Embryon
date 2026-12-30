@@ -248,10 +248,19 @@ impl Voix {
         geste: embryon_voice::sons::Geste,
         moment: Option<&str>,
     ) -> anyhow::Result<String> {
+        self.jouer(geste.clone(), |c| c.ajouter(intention, geste, moment))
+    }
+
+    /// Joue un son après l'avoir noté dans le carnet.
+    fn jouer(
+        &self,
+        geste: embryon_voice::sons::Geste,
+        noter: impl FnOnce(&mut Carnet) -> anyhow::Result<()>,
+    ) -> anyhow::Result<String> {
         let cle = embryon_voice::sons::empreinte(&geste);
         let duree = embryon_voice::sons::duree_rendue(&geste);
         let mut e = self.etat.lock().unwrap();
-        e.carnet.ajouter(intention, geste.clone(), moment)?;
+        noter(&mut e.carnet)?;
         self.ranger(&e.carnet);
         let Some(s) = e.session.clone() else {
             return Ok(format!(
@@ -279,7 +288,7 @@ impl Voix {
         };
         let geste = geste
             .ok_or_else(|| anyhow::anyhow!("aucun son « {cle} » dans ton carnet. {carnet}"))?;
-        self.exprimer(intention, geste, moment)
+        self.jouer(geste.clone(), |c| c.rejoue(intention, geste, moment))
     }
 
     fn ranger(&self, carnet: &Carnet) {

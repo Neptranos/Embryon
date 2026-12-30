@@ -786,3 +786,16 @@ la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, sou
 - `ecouter_sons` inventait de la musique : seuils de l'écoute continue (0,4 ; musique 0,6), silence sous −60 dB.
 - Sons d'Embryon : les réglages mal nommés (« durée », « duration ») étaient ignorés, d'où 0,2 s par note ; ils sont compris,
   les inconnus signalés, et la durée réelle est rendue. Un son se rejoue par son #, « dernier » ou son intention.
+- Blocage de 8 min 20 après un résumé (page aux faux tours), cause non reproduite. Trois longues réponses de suite, le maximum
+  permis, durent à peu près ce temps. Bornes ajoutées : trois réflexions par réponse au plus (`ruminant.gguf`), répétition
+  arrêtée aussi dans un appel d'outil, deux appels trop longs au plus, pas de suite pour un texte qui n'avance plus. Le journal
+  écrit une ligne tous les 1 024 tokens, sans texte.
+- « Stop » pendant un son : le mot, mal transcrit, passait pour une fausse alerte et la fin du son repartait. Un son sans mots
+  suspendu est maintenant abandonné.
+- `exprimer_son` : `geste` est obligatoire et accepte aussi un son du carnet ; un son rejoué n'est plus une création de plus.
+- Un message de Jérémie interrompt ce qu'elle fait d'elle-même (découvertes de la naissance, réaction à une création) : elle
+  s'arrête entre deux mots ou avant l'outil suivant, puis répond à ce qu'il dit. Un outil déjà lancé finit d'abord.
+- Place sur la carte : Vulkan annonçait 982 Mo libres, il en restait environ 700. Son budget compte ce que Windows pense
+  reprendre aux autres. `embryon_core::carte` lit le compteur du gestionnaire des tâches ; les seuils sont en Mo réels. Sous
+  500 Mo pendant deux minutes, le contexte baisse d'un palier (90 Mo) si les paliers suffisent. Sinon il reste entier et trois
+  couches d'experts passent en mémoire vive (environ 1 Go, mais écriture plus lente), jusqu'à ce que la place revienne.

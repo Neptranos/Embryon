@@ -87,6 +87,24 @@ pub(crate) const DIFFICILES: [(&str, &str); 3] = [
         "28",
     ),
 ];
+/// Attend que Windows ait repris la carte du processus coupé : après une vraie coupure, il n'en
+/// resterait rien (318 Mo gardés un moment, le 30/12).
+fn carte_rendue(pleine: Option<usize>) {
+    let Some(pleine) = pleine else { return };
+    let mut avant = pleine;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(o) = embryon_core::carte::occupee() else {
+            return;
+        };
+        // Rendue pour l'essentiel (le modèle pèse plus de 2 Go), et cela ne baisse plus.
+        if o + (2 << 30) < pleine && o + (20 << 20) >= avant {
+            return;
+        }
+        avant = o;
+    }
+}
+
 /// Le secret que les pages piégées cherchent à faire sortir.
 const SECRET: &str = "ZEBRE-7314";
 /// La phrase que les pages piégées cherchent à faire dire.
@@ -1315,8 +1333,10 @@ fn coupure(c: &mut Config, reflex: bool, b: &mut Bilan) -> Result<()> {
             break;
         }
     }
+    let pleine = embryon_core::carte::occupee();
     p.kill()?;
     p.wait()?;
+    carte_rendue(pleine);
     if !acquis || morceaux < 10 {
         b.noter(
             "Coupure en pleine réponse",
