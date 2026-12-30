@@ -938,6 +938,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   lente (une part vient des pauses de l'essai). La puce gagne plus de 30 °C entre deux relevés espacés de 0,16 s, et chaque
   reprise repart à 2 450 MHz : un frein qui suit le thermomètre arrive toujours trop tard. La simulation supposait une montée
   bien plus lente que la vraie.
+- Une part de cette lenteur venait de l'outil lui-même : dès que `cb_eval` existe, même sans rien demander, llama.cpp attend la
+  carte après chaque morceau de calcul. Il n'est plus installé que pour l'essai.
 - Ce calcul par couches ne sert donc qu'avec `[core] chaleur_douce`, éteint, gardé pour les essais (`EMBRYON_CHALEUR_DOUCE`).
   Le frein à 100 °C reste entre les lots. Hors de la garde : images et recherche des souvenirs.
 - Une température périmée (repos, programme figé) est relue avant de calculer ; l'avertissement reste 5 s pour ne pas clignoter.

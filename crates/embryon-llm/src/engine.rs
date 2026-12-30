@@ -133,7 +133,8 @@ impl SessionOptions {
                 .with_n_threads(self.n_threads)
                 .with_n_threads_batch(self.n_threads);
         }
-        if crate::chaleur::lisible() {
+        // Sa seule présence coûte : llama.cpp attend alors la carte après chaque morceau de calcul.
+        if crate::chaleur::par_couches() {
             p = p
                 .with_eval_callback(|t, avant| crate::chaleur::tranche(|| fin_de_couche(t), avant));
         }

@@ -223,6 +223,11 @@ pub fn lisible() -> bool {
     matches!(GARDE.get(), Some(Some(_)))
 }
 
+/// Un seuil doux est allumé : les lectures doivent pouvoir s'arrêter entre deux couches.
+pub(crate) fn par_couches() -> bool {
+    matches!(GARDE.get(), Some(Some(g)) if g.doux > 0)
+}
+
 /// Commence à surveiller la carte, si sa température se lit. `avertir` reçoit chaque changement.
 /// `doux` : seuil du freinage doux, 0 pour l'éteindre.
 pub fn surveiller(doux: i32, avertir: impl Fn(Etat) + Send + 'static) {
@@ -374,8 +379,7 @@ pub(crate) fn tranche(nom: impl FnOnce() -> bool, avant: bool) -> bool {
         return !avant;
     };
     if avant {
-        return g.doux > 0
-            && g.lecture.load(Ordering::Relaxed)
+        return g.lecture.load(Ordering::Relaxed)
             && g.degres.load(Ordering::Relaxed) >= g.proche
             && nom();
     }
