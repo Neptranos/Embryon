@@ -100,6 +100,11 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   ou un nombre ; essayé avec de vrais modèles (`cargo test -p embryon-runtime --test souvenirs -- --ignored`). Ne pas demander la même chose à la relecture (« un seul souvenir par
   information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
   `journee --court` refait l'essai sans les longs documents.
+- **Relecture par morceaux** : dans la journée complète, les faits corrigés étaient encore perdus le lendemain (0 sur 2),
+  alors que la journée courte les gardait. Les longs documents relus avec eux les noyaient. Avec Gemma E2B, un document
+  entre chaque fait : 2 faits rappelés sur 6 et 0 corrigé sur 2 avant ; en relisant chaque
+  long message à part et les courts par 500 jetons, 11 sur 12 et 4 sur 4 en deux journées. Raccourcir les documents ne suffisait pas (5 informations sur 8).
+  `EPREUVES.cmd lendemain --fois 5` répète cet essai et liste les souvenirs retenus.
 - **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
   moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
   suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.

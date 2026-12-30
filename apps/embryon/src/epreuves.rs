@@ -65,6 +65,8 @@ enum Action {
     Endurance(journee::ArgsEndurance),
     /// Compare des façons de fermer une réflexion trop longue.
     Reflexion(crate::reflexion::Args),
+    /// Ce qu'elle retient d'une journée écrite d'avance, plusieurs fois de suite.
+    Lendemain(crate::lendemain::Args),
     /// Processus sacrifié par les pièges.
     #[command(hide = true)]
     EnfantCoffre { dossier: PathBuf },
@@ -208,6 +210,7 @@ pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) 
         Action::Journee(a) => journee::run(cfg, config_path, a),
         Action::Endurance(a) => journee::endurance(cfg, a),
         Action::EnfantCoffre { dossier } => pieges::enfant_coffre(&dossier),
+        Action::Lendemain(a) => crate::lendemain::run(cfg, &a, verbose),
         Action::Reflexion(a) => crate::reflexion::run(cfg, &a, verbose),
         Action::EnfantAgent { dossier } => journee::enfant(&dossier),
     }
@@ -222,10 +225,16 @@ pub(crate) fn mesures(cfg: &Config) -> Result<PathBuf> {
 
 /// Affiche un rapport et le range à côté des mesures.
 pub(crate) fn enregistrer(cfg: &Config, nom: &str, texte: &str) -> Result<()> {
-    let f = mesures(cfg)?.join(format!("{nom}_{}.md", stamp()));
-    std::fs::write(&f, texte)?;
+    let f = ecrire(cfg, nom, texte)?;
     println!("\n{texte}\nRapport : {}", f.display());
     Ok(())
+}
+
+/// Écrit un rapport sans l'afficher.
+pub(crate) fn ecrire(cfg: &Config, nom: &str, texte: &str) -> Result<PathBuf> {
+    let f = mesures(cfg)?.join(format!("{nom}_{}.md", stamp()));
+    std::fs::write(&f, texte)?;
+    Ok(f)
 }
 
 /// Dossier de travail effacé à la fin, sur le même disque que les données d'Embryon.

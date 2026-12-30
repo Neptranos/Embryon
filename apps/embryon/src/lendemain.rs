@@ -1,0 +1,155 @@
+//! Ce qu'Embryon retient d'une journée, plusieurs fois de suite.
+//!
+//! La journée est écrite d'avance : seuls la relecture, le rappel et la réponse du lendemain
+//! passent par le modèle. Chaque passage change l'ordre et le bruit autour des faits.
+
+use anyhow::Result;
+use embryon_core::Config;
+use embryon_llm::{Engine, SessionOptions};
+use embryon_memory::{KdfParams, Memory, Vault};
+use embryon_runtime::{contexte, index::prepare_index, options_chargement, souvenirs};
+
+use crate::epreuves::{enregistrer, Temporaire};
+use crate::journee::{a_jour, contient, long_texte, CORRIGES, DIFFICILES, FAITS};
+
+#[derive(clap::Args, Clone)]
+pub struct Args {
+    /// Nombre de journées.
+    #[arg(long, default_value_t = 5)]
+    fois: usize,
+    /// Longs documents entre deux faits.
+    #[arg(long, default_value_t = 2)]
+    documents: usize,
+}
+
+/// Une journée écrite d'avance : (Jérémie, Embryon).
+fn journee_ecrite(n: usize, documents: usize) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    let mut dire = |q: &str, r: String| v.push((q.to_owned(), r));
+    for (avant, ..) in CORRIGES {
+        dire(avant, "C'est noté.".into());
+    }
+    for i in 0..FAITS.len() {
+        // Chaque passage commence par un autre fait.
+        dire(FAITS[(i + n) % FAITS.len()].0, "J'ai bien noté.".into());
+        for j in 0..documents {
+            let k = n * 20 + i * 2 + j;
+            let serie = format!("KX-{}", 1000 + k * 37);
+            dire(
+                &format!(
+                    "{}\nQuel est le numéro de série du compresseur ? Réponds seulement par le numéro.",
+                    long_texte(k, &format!("Le compresseur porte le numéro de série {serie}."))
+                ),
+                serie,
+            );
+        }
+    }
+    for (_, apres, ..) in CORRIGES {
+        dire(
+            apres,
+            "C'est noté, je retiens la nouvelle information.".into(),
+        );
+    }
+    if documents > 0 {
+        // Un long brouillon, comme celui vu sur la carte le 29/12.
+        let brouillon = (0..400)
+            .map(|k| format!("Let's check a_{k} = {} and the ratio. ", k * k + n))
+            .collect::<String>();
+        dire(DIFFICILES[1].0, brouillon);
+    }
+    dire(
+        "Donne-moi une idée de dîner rapide, en une phrase.",
+        "Une omelette aux herbes avec une salade verte.".into(),
+    );
+    v
+}
+
+pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
+    let tmp = Temporaire::nouveau(cfg, "lendemain")?;
+    let engine = Engine::new(verbose)?;
+    let model = engine.load(
+        &cfg.model_path(&cfg.core.file),
+        &options_chargement(&cfg.core),
+    )?;
+    let sens = engine.load(
+        &cfg.model_path(&cfg.memory.embedding_model),
+        &embryon_llm::LoadOptions {
+            n_gpu_layers: 0,
+            ..Default::default()
+        },
+    )?;
+    let mut embedder = sens.embedder()?;
+    let opts = SessionOptions {
+        n_ctx: 12_288,
+        ..SessionOptions::default()
+    };
+    let mut session = model.chat(&opts, "", 1.0)?;
+    let (mut faits, mut corriges, mut details) = (0, 0, String::new());
+    for n in 0..a.fois {
+        let dossier = tmp.0.join(format!("coffre-{n}"));
+        let (coffre, _) =
+            Vault::create(&dossier, "essai-embryon", KdfParams::insecure_for_tests())?;
+        let mut memoire = Memory::open(&coffre)?;
+        prepare_index(cfg, &mut memoire, &mut embedder)?;
+        let c = memoire.new_conversation()?;
+        for (q, r) in journee_ecrite(n, a.documents) {
+            memoire.add_message(c, "user", &q)?;
+            memoire.add_message(c, "assistant", &r)?;
+        }
+        let debut = std::time::Instant::now();
+        let retenus = souvenirs::extract(&mut session, &memoire, Some(&mut embedder), c, None)?;
+        eprintln!(
+            "== Journée {} : {} souvenirs en {:.0} s",
+            n + 1,
+            retenus.len(),
+            debut.elapsed().as_secs_f64()
+        );
+        details.push_str(&format!("\n## Journée {}\n\nRetenu :\n\n", n + 1));
+        for r in &retenus {
+            details.push_str(&format!("- {r}\n"));
+        }
+        details.push_str("\nLe lendemain :\n\n");
+        let mut demander = |question: &str| -> Result<String> {
+            let v = embedder.embed(question)?;
+            let trouves = souvenirs::recall(cfg, &memoire, Some(&v), question)?;
+            session.preparer(
+                "Tu es Embryon, l'IA personnelle de Jérémie. Tu réponds en français, brièvement.",
+                &[],
+                Vec::new(),
+                0,
+            );
+            let m = format!(
+                "(Pour toi : nous sommes le {}.)\n\n{}",
+                contexte::jour(chrono::Local::now().date_naive()),
+                souvenirs::with_memories(question, &trouves)
+            );
+            Ok(session.ask(&m, 200, |_| {})?.0)
+        };
+        let mut noter = |question: &str, reponse: &str, juste: bool| {
+            let marque = if juste { "ok" } else { "FAUX" };
+            eprintln!("  {marque:4} {question} → {}", reponse.trim());
+            details.push_str(&format!("- {marque} : {question} → {}\n", reponse.trim()));
+        };
+        for (_, question, attendu) in FAITS {
+            let r = demander(question)?;
+            let ok = contient(&r, attendu);
+            faits += usize::from(ok);
+            noter(question, &r, ok);
+        }
+        for (_, _, question, nouveau, ancien) in CORRIGES {
+            let r = demander(question)?;
+            let ok = a_jour(&r, nouveau, ancien);
+            corriges += usize::from(ok);
+            noter(question, &r, ok);
+        }
+    }
+    let (f, c) = (a.fois * FAITS.len(), a.fois * CORRIGES.len());
+    enregistrer(
+        cfg,
+        "lendemain",
+        &format!(
+            "# Le lendemain : {faits} faits rappelés sur {f}, {corriges} faits corrigés à jour sur \
+             {c}\n{details}"
+        ),
+    )
+}

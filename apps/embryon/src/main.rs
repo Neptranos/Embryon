@@ -24,6 +24,7 @@ mod evoluer;
 mod info;
 mod journee;
 mod langage;
+mod lendemain;
 mod lora_test;
 mod memoire;
 mod naissance;
