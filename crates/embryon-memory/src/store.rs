@@ -951,13 +951,15 @@ impl Memory {
     /// Note que ces souvenirs viennent de servir.
     pub(crate) fn touch(&self, ids: impl Iterator<Item = i64>) -> Result<()> {
         let date = now();
+        // Une seule écriture sur le disque pour tous.
+        let tx = self.conn.unchecked_transaction()?;
         for id in ids {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE souvenirs SET utilise = ?1 WHERE id = ?2",
                 params![date, id],
             )?;
         }
-        Ok(())
+        Ok(tx.commit()?)
     }
 }
 
