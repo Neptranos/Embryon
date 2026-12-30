@@ -261,7 +261,7 @@ fn run(
     let depart = std::thread::scope(|s| {
         let charge = s.spawn(|| {
             let sens = load_embedder_model(cfg, &engine);
-            let ram = placer_couches(&engine, &path, spec, 0);
+            let ram = placer_couches(&engine, cfg, &path, spec, 0);
             (sens, (ram, charger_modele(&engine, &path, spec, ram)))
         });
         let Some(memory) = unlock_loop(cfg, rx, signaux, emit) else {
@@ -373,7 +373,7 @@ fn run(
         let min = std::mem::take(&mut couches_min);
         let poids = Poids::lire(&path).unwrap_or_default();
         let (couches_ram, charge) = coeur.take().unwrap_or_else(|| {
-            let ram = placer_couches(&engine, &path, spec, min);
+            let ram = placer_couches(&engine, cfg, &path, spec, min);
             (ram, charger_modele(&engine, &path, spec, ram))
         });
         let mut model = match charge {

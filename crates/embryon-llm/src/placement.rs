@@ -21,6 +21,8 @@ const MO: u64 = 1 << 20;
 const PLACE_SERREE: u64 = 1_900 * MO;
 /// Place visée quand des couches vont de toute façon en mémoire vive.
 const PLACE_A_L_AISE: u64 = 2_200 * MO;
+/// De plus pour que l'assistant tienne : ~400 Mo, et de quoi rester loin du seuil où il est rendu.
+pub const PLACE_ASSISTANT: u64 = 500 * MO;
 /// Mémoire vive à laisser au reste (Windows, voix, navigateur) quand on y met des experts.
 const RAM_RESERVEE: u64 = 2_048 * MO;
 /// Au-delà, mieux vaut un autre modèle.
@@ -125,7 +127,8 @@ impl Poids {
     /// Nombre de premières couches dont les experts doivent rester en mémoire vive, selon la
     /// mémoire libre de la carte **avant** le chargement (`None` : pas de carte) et la mémoire
     /// vive libre. Si celle-ci manque, on se contente du strict nécessaire sur la carte.
-    pub fn couches_en_ram(&self, libre: Option<usize>, ram: Option<usize>) -> u32 {
+    /// `en_plus` : place voulue pour l'assistant, seulement si des couches y vont déjà.
+    pub fn couches_en_ram(&self, libre: Option<usize>, ram: Option<usize>, en_plus: u64) -> u32 {
         let Some(libre) = libre.map(|l| l as u64) else {
             return 0;
         };
@@ -136,7 +139,7 @@ impl Poids {
         }
         let ram = ram.map_or(u64::MAX, |r| (r as u64).saturating_sub(RAM_RESERVEE));
         let minimum = (modele + PLACE_SERREE).saturating_sub(libre);
-        let manque = (modele + PLACE_A_L_AISE).saturating_sub(libre);
+        let manque = (modele + PLACE_A_L_AISE + en_plus).saturating_sub(libre);
         let mut rendu = 0;
         let mut n = 0;
         for (c, taille) in &self.experts {
@@ -192,7 +195,7 @@ mod tests {
     }
 
     fn couches(p: &Poids, libre_mo: u64) -> u32 {
-        p.couches_en_ram(Some((libre_mo * MO) as usize), None)
+        p.couches_en_ram(Some((libre_mo * MO) as usize), None, 0)
     }
 
     #[test]
@@ -203,12 +206,18 @@ mod tests {
         // Avec un navigateur (~750 Mo) : quelques couches en RAM.
         assert_eq!(couches(&g, 13_420), 4);
         // Pas de carte : jamais.
-        assert_eq!(g.couches_en_ram(None, None), 0);
+        assert_eq!(g.couches_en_ram(None, None, 0), 0);
         assert_eq!(g.experts_des_couches(4), (4 * 345 * MO) as usize);
+
+        // L'assistant n'envoie jamais la première couche en RAM ; il en ajoute s'il y en a déjà.
+        let avec =
+            |libre: u64| g.couches_en_ram(Some((libre * MO) as usize), None, PLACE_ASSISTANT);
+        assert_eq!(avec(14_400), 0);
+        assert_eq!(avec(13_420), 5);
 
         // Peu de mémoire vive : le strict nécessaire, pas l'aise.
         let ram =
-            |mo: u64| g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize));
+            |mo: u64| g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize), 0);
         assert_eq!(ram(8_000), 4);
         assert_eq!(ram(2_100), 3);
 

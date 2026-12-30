@@ -260,8 +260,9 @@ impl Engine {
         let started = Instant::now();
         let couches = match opts.experts_ram {
             ExpertsRam::Couches(n) => n,
-            ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path)
-                .map_or(0, |p| p.couches_en_ram(self.gpu_free_memory(), ram_libre())),
+            ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path).map_or(0, |p| {
+                p.couches_en_ram(self.gpu_free_memory(), ram_libre(), 0)
+            }),
             _ => 0,
         };
         // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre

@@ -903,3 +903,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Limite : un lot commencé ne s'arrête pas (environ 0,2 s), donc la carte peut dépasser un peu 100 °C. La création
   d'images et la recherche dans la mémoire ne passent pas par cette garde.
 - `EMBRYON_CHALEUR=88` baisse le seuil pour un essai ; il ne peut pas le monter.
+
+### L'assistant souvent débranché
+
+- Cause : le placement compte 2 200 Mo à côté du cœur, sans l'assistant. Une fois le contexte ouvert et le premier calcul
+  fait, il reste environ 750 Mo avec lui, donc moins que les 850 en dessous desquels il est rendu ; il faut ensuite
+  1 500 Mo libres pour le reprendre. Débranché 58 à 89 % du temps dans quatre essais avec ProtonVPN ouvert, jamais dans deux.
+- `core.place_assistant`, éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
+- Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
+  en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.

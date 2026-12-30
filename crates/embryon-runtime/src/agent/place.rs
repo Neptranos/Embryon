@@ -4,11 +4,24 @@ use super::*;
 
 /// Place sur la carte : tout le cœur dessus si possible, sinon quelques couches d'experts en
 /// RAM (`min` au moins). Choisi de nouveau à chaque chargement.
-pub(super) fn placer_couches(engine: &Engine, chemin: &Path, spec: &ModelSpec, min: u32) -> u32 {
+pub(super) fn placer_couches(
+    engine: &Engine,
+    cfg: &Config,
+    chemin: &Path,
+    spec: &ModelSpec,
+    min: u32,
+) -> u32 {
+    let assistant = spec.place_assistant
+        && (spec.assistant.as_ref()).is_some_and(|a| cfg.model_path(a).is_file());
+    let en_plus = if assistant {
+        embryon_llm::PLACE_ASSISTANT
+    } else {
+        0
+    };
     spec.moe_couches_ram.unwrap_or_else(|| {
         Poids::lire(chemin)
             .unwrap_or_default()
-            .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre())
+            .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre(), en_plus)
             .max(min)
     })
 }

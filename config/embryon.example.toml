@@ -27,6 +27,7 @@ n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 reflexion_jugee = false   # à l'essai : elle décide seule quand réfléchir, au lieu de mots clés
+place_assistant = false   # à l'essai : plus de couches en RAM pour garder l'assistant branché
 reflexion_secondes = 0    # à l'essai : secondes de réflexion au plus, à sa vitesse du moment (0 = sans limite)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
