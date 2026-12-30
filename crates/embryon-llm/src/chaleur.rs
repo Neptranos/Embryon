@@ -13,7 +13,10 @@ use embryon_core::adl::PointChaud;
 /// Point chaud à partir duquel le calcul s'arrête un instant.
 const SEUIL: i32 = 100;
 /// Il reprend quand la carte est redescendue d'autant.
-const ECART: i32 = 3;
+const ECART: i32 = 6;
+/// Un lot commencé ne s'arrête pas : une fois ralenti, on s'arrête d'autant de degrés plus tôt
+/// que le sommet d'avant a dépassé le seuil, sans aller plus loin que ceci.
+const AVANCE_MAX: i32 = 12;
 /// Entre deux lectures. Un lot de lecture dure environ 0,2 s.
 const PAS: Duration = Duration::from_millis(50);
 /// Une pause plus longue ne sert à rien : la chaleur vient d'un autre programme.
@@ -48,6 +51,11 @@ struct Regulateur {
     fin: Option<Duration>,
     /// Pas de pause avant ce moment.
     reprise: Duration,
+    /// Plus haute température depuis la dernière reprise.
+    sommet: i32,
+    /// Degrés d'avance sur le seuil, tant qu'elle est ralentie. Mesuré le 30/12 sans avance :
+    /// les sommets grimpaient à chaque reprise, jusqu'à 9 degrés au-dessus du seuil.
+    avance: i32,
     /// Il faut le dire à l'écran.
     ralenti: bool,
     /// Première lecture manquée de la série en cours.
@@ -61,6 +69,8 @@ impl Regulateur {
             pause: None,
             fin: None,
             reprise: Duration::ZERO,
+            sommet: 0,
+            avance: 0,
             ralenti: false,
             sans: None,
         }
@@ -79,23 +89,33 @@ impl Regulateur {
     /// Tient compte d'une lecture. Sans température, jamais de pause.
     fn noter(&mut self, degres: Option<i32>, t: Duration) {
         self.sans = degres.is_none().then(|| self.sans.unwrap_or(t));
+        self.sommet = self.sommet.max(degres.unwrap_or(0));
+        let arret = self.seuil - self.avance;
         match (self.pause, degres) {
-            (None, Some(d)) if d >= self.seuil && t >= self.reprise => {
+            (None, Some(d)) if d >= arret && t >= self.reprise => {
                 self.pause = Some(t);
                 self.ralenti = true;
             }
             (Some(debut), d) => {
-                let assez = d.is_none_or(|d| d <= self.seuil - ECART);
+                let assez = d.is_none_or(|d| d <= arret - ECART);
                 if assez || t - debut >= PAUSE_MAX {
                     self.pause = None;
                     self.fin = Some(t);
-                    self.reprise = if assez { t } else { t + REPRISE };
+                    // Refroidie, mais pas assez : elle vient de son travail, pas d'un autre.
+                    let utile = d.is_some_and(|d| d < self.seuil - ECART);
+                    self.reprise = if assez || utile { t } else { t + REPRISE };
+                    let trop = self.sommet - self.seuil;
+                    let pas = if trop > 0 { trop } else { -1 };
+                    self.avance = (self.avance + pas).clamp(0, AVANCE_MAX);
+                    self.sommet = d.unwrap_or(0);
                 }
             }
             _ => {}
         }
         if self.pause.is_none() && self.fin.is_none_or(|f| t - f >= CALME) {
             self.ralenti = false;
+            self.avance = 0;
+            self.sommet = 0;
         }
     }
 
@@ -114,6 +134,7 @@ struct Garde {
     actif: Mutex<Instant>,
     reveil: Condvar,
     pause: AtomicBool,
+    ralenti: AtomicBool,
     avertir: Mutex<Option<Avertir>>,
 }
 
@@ -141,6 +162,7 @@ pub fn surveiller(avertir: impl Fn(Etat) + Send + 'static) {
             actif: Mutex::new(Instant::now()),
             reveil: Condvar::new(),
             pause: AtomicBool::new(false),
+            ralenti: AtomicBool::new(false),
             avertir: Mutex::new(None),
         });
         let g = Arc::clone(&garde);
@@ -199,6 +221,7 @@ fn veiller(g: &Garde, carte: PointChaud) {
         }
         avant = Instant::now();
         g.pause.store(r.pause.is_some(), Ordering::SeqCst);
+        g.ralenti.store(r.ralenti, Ordering::SeqCst);
         let etat = r.etat(t0.elapsed());
         if etat != dit {
             dit = etat;
@@ -227,6 +250,11 @@ fn veiller(g: &Garde, carte: PointChaud) {
             std::thread::sleep(PAS);
         }
     }
+}
+
+/// Le calcul est ralenti : ne pas préparer un lot pendant que le précédent chauffe encore.
+pub(crate) fn ralentit() -> bool {
+    matches!(GARDE.get(), Some(Some(g)) if g.ralenti.load(Ordering::SeqCst))
 }
 
 /// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`.
@@ -277,15 +305,47 @@ mod tests {
         assert!(r.pause.is_some() && r.ralenti);
         r.noter(Some(98), ms(50));
         assert!(r.pause.is_some(), "pas encore assez refroidie");
-        r.noter(Some(97), ms(100));
+        r.noter(Some(94), ms(100));
         assert!(r.pause.is_none(), "elle reprend");
         assert!(r.ralenti, "l'avertissement ne clignote pas");
         r.noter(Some(100), ms(300));
-        r.noter(Some(95), ms(400));
+        r.noter(Some(90), ms(400));
         r.noter(Some(95), ms(3300));
         assert!(r.ralenti);
         r.noter(Some(95), ms(3400));
         assert!(!r.ralenti, "vitesse normale depuis 3 s");
+    }
+
+    /// Carte simulée, réglée pour refaire la mesure du 30/12 (seuil à 88, sommets jusqu'à 97) :
+    /// un lot commencé ne s'arrête pas et le radiateur se réchauffe, mais les sommets ne
+    /// grimpent plus.
+    #[test]
+    fn les_sommets_ne_grimpent_pas() {
+        let mut r = Regulateur::new(88);
+        let (mut radiateur, mut puce, mut lot) = (60.0_f32, 0.0_f32, 0);
+        let (mut sommets, mut haut, mut travail) = (Vec::new(), 0.0_f32, 0);
+        for i in 0..1200u64 {
+            // Un lot dure quatre lectures.
+            if lot == 0 && r.pause.is_none() {
+                lot = 4;
+            }
+            let actif = lot > 0;
+            lot = lot.max(1) - 1;
+            travail += u32::from(actif);
+            puce += (if actif { 32.0 } else { 0.0 } - puce) * 0.28;
+            radiateur += (if actif { 85.0 } else { 45.0 } - radiateur) * 0.004;
+            let t = radiateur + puce;
+            let avant = r.pause;
+            r.noter(Some(t as i32), ms(50 * i));
+            haut = haut.max(t);
+            if avant.is_some() && r.pause.is_none() {
+                sommets.push(haut);
+                haut = 0.0;
+            }
+        }
+        assert!(travail > 500, "elle avance quand même : {travail} sur 1200");
+        assert!(sommets.len() > 10);
+        assert!(sommets[1..].iter().all(|s| *s < 91.0), "{sommets:?}");
     }
 
     /// Un jeu chauffe la carte : attendre n'y change rien, la réponse avance quand même.

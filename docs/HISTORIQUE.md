@@ -892,13 +892,17 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 
 ### Ralentir à 100 °C (demande de Jérémie, 30/12)
 
-- Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 97 °C. En dessous,
+- Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 94 °C. En dessous,
   rien ne change. Mêmes calculs, donc mêmes réponses.
 - Le point chaud vient du pilote AMD (ADL, `atiadlxx.dll`, déjà installé), lu toutes les 50 ms pendant un calcul seulement.
   Illisible : elle le dit au démarrage au lieu de supposer que tout va bien. Perdu en route pendant 2 s de calcul : un
   bandeau le dit, aucune pause n'est faite, et le thermomètre est rouvert toutes les 4 s jusqu'à ce qu'il réponde.
 - Un seul thermomètre (`embryon-core/src/adl.rs`) : le travail de fond et la nuit s'en servent aussi pour leur limite de
   85 °C, qui ne lisait jusque-là que les capteurs généraux de Windows.
+- Mesuré sur la carte avec un seuil de 88 °C et une reprise 3 °C plus bas : sommets à 93, 95 et 97 °C, de plus en plus
+  hauts. Une fois ralentie, elle s'arrête donc plus tôt, du nombre de degrés dont le sommet d'avant a dépassé le seuil
+  (12 au plus). Sur une carte simulée qui refait cette mesure : 90 au premier sommet, moins de 91 ensuite, au lieu de 99.
+  Le premier dépassement reste. À mesurer sur la vraie carte.
 - Une pause de 3 s sans effet laisse 1 s de travail : si la chaleur vient d'un jeu, la réponse finit quand même.
 - Bandeau affiché dès la première pause, retiré après 3 s sans pause ou à la fin du calcul.
 - Limite : un lot commencé ne s'arrête pas (environ 0,2 s), donc la carte peut dépasser un peu 100 °C. La création
