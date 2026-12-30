@@ -14,6 +14,8 @@ pub(super) struct Discussion {
     /// Une note par échange, si c'est réglé ainsi (`None` : gros résumé).
     pub(super) notes: Option<Notes>,
     pub(super) groupes: BTreeSet<&'static str>,
+    /// Ce qu'il vient de dire. Vide quand elle parle d'elle-même.
+    pub(super) dit: String,
     /// Adresses web vues dans ses messages ou rendues par un outil : les autres sont inventées.
     pub(super) adresses: std::collections::HashSet<String>,
     /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
@@ -838,6 +840,12 @@ impl Discussion {
                     let rappel = self.consigne(rappel);
                     if let Some(o) = response.as_object_mut() {
                         o.insert(cle.into(), rappel.into());
+                    }
+                }
+                // Le son joué, elle répondait parfois à son intention, et non à ce qu'il avait dit.
+                if out.ok && call.name == contexte::OUTIL_SON && !self.dit.trim().is_empty() {
+                    if let Some(o) = response.as_object_mut() {
+                        o.insert("consigne".into(), contexte::apres_le_son(&self.dit).into());
                     }
                 }
                 self.retenir_adresses(&response.to_string());

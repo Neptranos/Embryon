@@ -75,11 +75,12 @@ pub(super) fn charger_modele<'e>(
 // Place réelle, telle que Windows la compte (voir `embryon_core::carte`).
 
 /// Place libre qu'il faut sur la carte pour brancher l'assistant : il prend ~400 Mo (30/12), et
-/// il doit en rester plus que `PLACE_IMAGE`, sinon il serait débranché aussitôt.
-pub(super) const PLACE_ASSISTANT: usize = 1_500 << 20;
-/// En dessous, l'assistant est rendu : une pointe (calculs, autres programmes) de 400 Mo
-/// remplirait presque la carte.
-pub(super) const PLACE_JUSTE: usize = 850 << 20;
+/// il doit en rester plus que `PLACE_JUSTE` et `PLACE_IMAGE` après les premiers calculs, sinon il
+/// serait débranché aussitôt.
+pub(super) const PLACE_ASSISTANT: usize = 1_650 << 20;
+/// En dessous, l'assistant est rendu. À 850 Mo, un saut de 170 Mo en 4 s menait presque à la
+/// carte pleine (30/12) ; 1 000 en laisse encore 800 après un tel saut.
+pub(super) const PLACE_JUSTE: usize = 1_000 << 20;
 /// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
 /// sur le processeur (30/12).
 pub(super) const PLACE_IMAGE: usize = 1_050 << 20;

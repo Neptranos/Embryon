@@ -1009,6 +1009,18 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   jamais le prénom.
 - Ce qu'elle a compris (qui, où, avec qui, pourquoi) devient un souvenir à la fin de l'éveil ; avant, seul le récit restait.
 
+### Après la naissance d'essai de 22h30 (30/12)
+
+- Carte à 15 710 Mo avec une couche en RAM et l'assistant : 854 à 900 Mo libres, puis un saut de 170 Mo d'origine inconnue.
+  L'assistant est rendu sous 1 000 Mo libres (850 avant) et rebranché à partir de 1 650 (1 500 avant). Prix : il sera débranché plus
+  souvent quand la carte est chargée, donc une écriture plus lente dans ces moments-là.
+- « [Note : …] » écrite pour elle-même : retirée de la page et du texte gardé. Un son peut durer 20 s (6 avant) et une note 10 s (3
+  avant) : la limite faisait découper un son de 8 s. Volume et aigus restent plafonnés.
+- « Comment je m'appelle ? » recevait « Embryon » : la charte dit maintenant qui est « je » dans ses messages, qu'elle parle d'elle au
+  féminin, et comment s'appelle la personne qui lui parle.
+- Demande dite autour d'un son, suivie 1 fois sur 3 : le résultat du son lui rappelle à quoi répondre, et une phrase remplacée avant
+  d'être lue est jointe à la suivante. Cause déduite du code, à vérifier au journal (« voix : demande », « arrêté avant d'être lu »).
+
 ### La naissance finit toujours (30/12)
 
 - Troisième cause d'un éveil sans fin : le prénom, dit dans un échange coupé, n'était pas retenu, et le bilan l'exigeait.

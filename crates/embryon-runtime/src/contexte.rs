@@ -497,6 +497,17 @@ pub const NOTE_SONS: &str =
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
 
+/// L'outil de ses sons (fenêtre).
+pub const OUTIL_SON: &str = "exprimer_son";
+
+/// Joint au résultat d'un son : la suite répond à ce qu'il a dit, pas au son.
+pub fn apres_le_son(dit: &str) -> String {
+    format!(
+        "Maintenant, écris ta réponse à ce qu'il vient de dire, et fais ce qu'il demande : « {} »",
+        embryon_naissance::pas::couper(dit, 300)
+    )
+}
+
 /// Rappel quand elle parle d'elle-même après un échange à voix haute : une conversation relue ou
 /// résumée ne garde pas les sons qu'elle a joués, et sans lui elle en perd l'habitude (petit
 /// modèle, 30/12 : 6 fois sur 16 sans, 16 sur 16 avec).

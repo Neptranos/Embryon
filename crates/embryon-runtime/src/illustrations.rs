@@ -75,13 +75,16 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String 
     }
 }
 
-/// `t` commence par « [image : … ] », sans lien derrière : sa description et sa longueur.
+/// `t` commence par « [image : … ] » ou « [note : … ] », sans lien derrière : sa description et sa longueur.
 fn decrite(t: &str) -> Option<(&str, usize)> {
     let fin = t.find(']')?;
     let (mot, dit) = t[1..fin].split_once(':')?;
     let mot = mot.trim().to_lowercase();
-    let image = ["image", "images", "photo", "illustration", "dessin"].contains(&mot.as_str());
-    (image && !dit.contains('\n') && !t[fin + 1..].starts_with('('))
+    // « [Note : j'ai dû couper mon son en deux.] » : un mot pour elle-même.
+    let cachee = ["image", "images", "photo", "illustration", "dessin", "note"]
+        .contains(&mot.as_str())
+        || mot.starts_with("note ");
+    (cachee && !dit.contains('\n') && !t[fin + 1..].starts_with('('))
         .then_some((dit.trim(), fin + 1))
 }
 
@@ -112,6 +115,19 @@ mod tests {
 
     fn f(t: &str) -> String {
         sans_image_decrite(t, &|a| a == "https://exemple.fr/a.png")
+    }
+
+    #[test]
+    fn une_note_pour_elle_meme_ne_s_affiche_pas() {
+        assert_eq!(
+            f("Voilà.\n\n[Note : J'ai dû diviser mon son en deux parties.]"),
+            "Voilà."
+        );
+        assert_eq!(f("[Note interne : à revoir] Oui."), "Oui.");
+        assert_eq!(
+            f("Notes : [a, b] et [notes](https://b.fr)"),
+            "Notes : [a, b] et [notes](https://b.fr)"
+        );
     }
 
     #[test]

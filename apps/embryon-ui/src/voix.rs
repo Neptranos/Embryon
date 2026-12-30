@@ -723,6 +723,10 @@ impl Voix {
                     }
                     (id, std::mem::take(&mut e.plusieurs_voix))
                 };
+                tracing::info!(
+                    "voix : demande {id}, {} mots",
+                    texte.split_whitespace().count()
+                );
                 self.message_recu(&texte);
                 let (note, carnet) = if self.cfg.parole() {
                     (embryon_runtime::contexte::NOTE_ORALE, None)
@@ -753,6 +757,7 @@ impl Voix {
                 return;
             }
             VoiceEvent::Interrupted => {
+                tracing::info!("voix : il lui coupe la parole");
                 crate::bureau::arreter(&self.app);
                 let mut e = self.etat.lock().unwrap();
                 e.a_dire.clear();

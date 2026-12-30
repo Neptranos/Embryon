@@ -357,7 +357,13 @@ impl Eveil {
     pub fn charte(&self, charte: &str) -> String {
         match &self.invite {
             Some(i) => i.clone(),
-            None => self.consigne(charte),
+            None => {
+                let mut c = self.consigne(charte);
+                if let Some(p) = &self.etat.prenom {
+                    c.push_str(&format!("\n\nLa personne qui te parle s'appelle {p}."));
+                }
+                c
+            }
         }
     }
 

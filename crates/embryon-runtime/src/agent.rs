@@ -336,6 +336,8 @@ fn run(
     let mut reactions_de_suite = 0;
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
+    // Sa phrase remplacée par la suivante avant d'être lue : « Fais plutôt… » « …en une phrase ».
+    let mut pas_lue: Option<(Instant, String)> = None;
     let mut disc = Discussion {
         cfg: cfg.clone(),
         charte,
@@ -352,6 +354,7 @@ fn run(
         ),
         reflexion: 0,
         fil: Fil::default(),
+        dit: String::new(),
         adresses: Default::default(),
         notes: (cfg.memory.notes_par_echange).then(|| Notes::lire(&memory)),
         groupes: BTreeSet::new(),
@@ -631,6 +634,7 @@ fn run(
                     // Un message de Jérémie passe avant ce qu'elle fait d'elle-même.
                     disc.ceder = Some(Arc::clone(&signaux.arret));
                     session.set_stop(disc.ceder.clone());
+                    disc.dit.clear();
                     let r = disc.repondre(
                         &mut session,
                         &mut vision,
@@ -1240,6 +1244,8 @@ fn run(
                             }
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
+                                tracing::info!("message {id} : arrêté avant d'être lu");
+                                pas_lue = Some((Instant::now(), text.clone()));
                                 emit(Event::Answer {
                                     text: String::new(),
                                     prompt_tokens: 0,
@@ -1353,6 +1359,17 @@ fn run(
                                 prompt.push_str(&format!("\n\n(Pour toi : {})", s.note));
                             }
                             reactions_de_suite = 0;
+                            let avant = pas_lue.take();
+                            if let Some((_, t)) =
+                                avant.filter(|(q, _)| q.elapsed() < Duration::from_secs(20))
+                            {
+                                prompt.push_str(&disc.consigne(&format!(
+                                    "\n\n(Pour toi : juste avant, Jérémie avait dit, sans \
+                                     recevoir de réponse : « {} ». Son dernier message le \
+                                     complète ou le remplace.)",
+                                    embryon_naissance::pas::couper(&t, 300)
+                                )));
+                            }
                             if std::mem::take(&mut elle_a_cede) {
                                 prompt.push_str("\n\n");
                                 prompt.push_str(&disc.consigne(
@@ -1499,6 +1516,7 @@ fn run(
                                 if reflexion > 0 {
                                     emit(Event::Reflexion);
                                 }
+                                disc.dit.clone_from(&text);
                                 disc.repondre(
                                     &mut session,
                                     &mut vision,

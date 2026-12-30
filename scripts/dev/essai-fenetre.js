@@ -19,6 +19,7 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  const photo=async n=>{if(SORTIE)await p.screenshot({path:path.join(SORTIE,n+'.png')})};
  // --- une image seulement décrite n'apparaît pas pendant l'écriture
  const cache=await p.evaluate(async()=>{const d=document.createElement('div');Texte.ecrire(d,'[image : une lumière]\n\nBonjour.',()=>false,()=>{});await new Promise(f=>setTimeout(f,400));return d.innerText||d.textContent});ok(cache.includes('Bonjour')&&!cache.includes('lumière'),'image seulement décrite : cachée');
+ {const n=await p.evaluate(async()=>{const d=document.createElement('div');Texte.ecrire(d,'Voilà.\n\n[Note : son coupé en deux.]',()=>false,()=>{});await new Promise(f=>setTimeout(f,400));return d.textContent});ok(n.includes('Voilà')&&!n.includes('Note'),'note pour elle-même : cachée');}
  const rendu=t=>p.evaluate(async t=>{const d=document.createElement('div');Texte.ecrire(d,t,()=>false,()=>{});await new Promise(f=>setTimeout(f,400));return d.innerHTML},t);
  {const h=await rendu('Bonjour. ![une lumière bleue](lumiere.png) Oui ![un soleil](☀️) et ![un phare](https://exemple.fr/a.png)');ok(!h.includes('lumière')&&!h.includes('[image')&&h.includes('icone')&&!h.includes('exemple.fr'),'fichier inventé et image du web cachés, symbole montré');
   const f=await p.evaluate(()=>{const d=document.createElement('div');Texte.finir(d,'![un phare](https://exemple.fr/a.png)');return d.innerHTML});ok(f.includes('href="https://exemple.fr/a.png"'),'image du web gardée à la fin : en lien');}

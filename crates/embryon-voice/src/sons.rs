@@ -120,11 +120,11 @@ impl Geste {
 /// invente les siens.
 pub const DESCRIPTION: &str = "Tu t'exprimes à l'oral par des sons sans mots, que tu inventes \
 toi-même : ton propre langage sonore, qui évolue avec Jérémie. Un geste est un JSON {\"notes\": [...], \
-\"echo\": 0-1}. Chaque note : hz (60-2000), vers_hz (glissé), duree (s, de 0.02 à 3), courbe, \
+\"echo\": 0-1}. Chaque note : hz (60-2000), vers_hz (glissé), duree (s, de 0.02 à 10), courbe, \
 vibrato (0-0.1), vibrato_hz, timbre {harmoniques: [poids 0-1...], fm (0-5), fm_rapport (0.1-8), souffle (0-1), \
 formants: [[hz, poids]...], extinction}, attaque, relache, force (0-1), silence_apres (s, 2 au \
 plus). Tout est facultatif. Un geste enchaîne jusqu'à 64 notes et peut durer de quelques \
-centièmes de seconde à 6 s : la durée est à toi. Le même geste sonne toujours pareil, et chaque \
+centièmes de seconde à 20 s : la durée est à toi. Le même geste sonne toujours pareil, et chaque \
 son gardé a une empreinte (#…) pour le retrouver tel quel. Le volume et les aigus sont plafonnés \
 pour ses oreilles, quoi que tu demandes.";
 
@@ -142,8 +142,9 @@ pub mod garde {
     pub const AIGU_MAX: f32 = 6_000.0;
     pub const HZ_MIN: f32 = 60.0;
     pub const HZ_MAX: f32 = 2_000.0;
-    pub const NOTE_MAX_S: f32 = 3.0;
-    pub const GESTE_MAX_S: f32 = 6.0;
+    pub const NOTE_MAX_S: f32 = 10.0;
+    /// Il peut toujours le couper en parlant.
+    pub const GESTE_MAX_S: f32 = 20.0;
     pub const NOTES_MAX: usize = 64;
     pub const ATTAQUE_MIN_S: f32 = 0.008;
     pub const RELACHE_MIN_S: f32 = 0.015;

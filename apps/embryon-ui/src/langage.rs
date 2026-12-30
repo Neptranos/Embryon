@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 /// Clé du coffre.
 pub const CLE: &str = "sons_carnet";
-pub const OUTIL: &str = "exprimer_son";
+pub const OUTIL: &str = embryon_runtime::contexte::OUTIL_SON;
 /// Créations gardées : au-delà, les plus anciennes sans réaction partent d'abord.
 const CREATIONS_MAX: usize = 80;
 /// Créations relues au début d'une conversation.
