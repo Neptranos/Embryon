@@ -178,12 +178,14 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
         assert!(occupe <= 8192 && !interrompue);
     }
     e.fermer();
-    let copies = std::fs::read_dir(d.join("sauvegardes")).map(Iterator::count);
-    assert_eq!(
-        copies.ok(),
-        Some(1),
-        "le coffre est sauvegardé à l'ouverture"
-    );
+    let coffre = cfg.vault_dir();
+    let copies = embryon_memory::sauvegarde::lister(&d.join("sauvegardes"));
+    assert_eq!(copies.len(), 2, "une à l'ouverture, une à la fermeture");
+    // Le disque du coffre lâche le premier jour : la dernière copie n'a rien oublié.
+    embryon_memory::sauvegarde::restaurer(copies.last().unwrap(), &coffre, |c| {
+        Ok(embryon_memory::Vault::open(c, MDP)?)
+    })
+    .unwrap();
 
     // Les notes jointes (humeur…) ne sont gardées nulle part.
     let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();

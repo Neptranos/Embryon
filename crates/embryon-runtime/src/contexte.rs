@@ -524,11 +524,37 @@ pub fn parle_de_ce_quil_voit(message: &str) -> bool {
         .any(|m| s.contains(m))
 }
 
+/// Expressions courantes qui contiennent un mot « ardu » sans rien demander de difficile.
+const SANS_REFLEXION: [&str; 19] = [
+    "ouvre l'application",
+    "ouvre l'appli",
+    "lance l'application",
+    "lance l'appli",
+    "ferme l'application",
+    "ferme l'appli",
+    "code du wifi",
+    "code wifi",
+    "calculatrice",
+    "code postal",
+    "codes postaux",
+    "code pin",
+    "code barre",
+    "code-barre",
+    "code promo",
+    "code de la route",
+    "qr code",
+    "programme tv",
+    "programme tele",
+];
+
 /// Réflexion permise avant de répondre à ce message, en tokens (0 : réponse immédiate). Elle
 /// se paie en silence : ~80 tokens par seconde sur la RX 6900 XT, donc 2 048 font attendre 25 s.
 /// À l'oral, personne n'attend si longtemps.
 pub fn reflexion_pour(message: &str, oral: bool) -> usize {
-    let s = simplifier(message);
+    let mut s = simplifier(message);
+    for e in SANS_REFLEXION {
+        s = s.replace(e, " ");
+    }
     // Un seul oubli y fausse tout : la réflexion vaut l'attente.
     let ardu = message.contains("```")
         || a_un_mot(
@@ -989,6 +1015,14 @@ mod tests {
     fn reflexion_selon_la_demande() {
         assert_eq!(reflexion_pour("Bonjour, ça va ?", false), 0);
         assert_eq!(reflexion_pour("Ouvre ton navigateur", true), 0);
+        assert_eq!(reflexion_pour("Ouvre la calculatrice", false), 0);
+        assert_eq!(
+            reflexion_pour("Quel est le code postal de Lyon ?", false),
+            0
+        );
+        assert_eq!(reflexion_pour("Ouvre l’application Tidal", false), 0);
+        assert_eq!(reflexion_pour("C'est quoi le code du wifi ?", false), 0);
+        assert_eq!(reflexion_pour("Code une calculatrice en Rust", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", true), 512);
         assert_eq!(reflexion_pour("Pourquoi le ciel est bleu ?", false), 512);
