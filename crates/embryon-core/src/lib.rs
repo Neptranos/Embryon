@@ -28,9 +28,6 @@ pub fn charte_pour(coeur: Coeur, charte: &str) -> String {
     }
 }
 
-/// Nom affiché de l'IA.
-pub const NAME: &str = "Embryon";
-
 /// Invite système par défaut, en attendant la charte complète (phase 2).
 pub const DEFAULT_SYSTEM_PROMPT: &str = "Tu es Embryon, une IA personnelle qui tourne \
 entièrement en local sur le PC de son utilisateur. Ton nom est Embryon : ton modèle de base est \

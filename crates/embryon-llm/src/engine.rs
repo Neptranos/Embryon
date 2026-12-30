@@ -248,11 +248,6 @@ impl Engine {
             })
     }
 
-    /// Vrai si llama.cpp a été compilé avec un backend GPU.
-    pub fn supports_gpu(&self) -> bool {
-        self.backend.supports_gpu_offload()
-    }
-
     /// Charge un modèle GGUF.
     pub fn load(&self, path: &Path, opts: &LoadOptions) -> Result<Model<'_>> {
         if !path.is_file() {

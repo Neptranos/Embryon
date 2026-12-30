@@ -209,11 +209,6 @@ impl Player {
         }
     }
 
-    /// Indicateur partagé « en train de parler ».
-    pub fn playing_flag(&self) -> Arc<AtomicBool> {
-        self.playing.clone()
-    }
-
     /// Attend la fin de la lecture.
     pub fn wait(&self) {
         while self.is_playing() {
