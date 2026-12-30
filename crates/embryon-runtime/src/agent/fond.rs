@@ -194,6 +194,7 @@ pub(super) fn finir_naissance(
     };
     if finie {
         emit(Event::Naissance { phase: e.phase() });
+        sauvegarder_changements(&disc.cfg, memory);
     }
     // L'invite ne parle plus de naissance, ou y penser a vidé le contexte.
     if finie || (session.ctx_used() == 0 && !disc.fil.vide()) {

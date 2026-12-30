@@ -831,3 +831,12 @@ mitigés sur AMD) ; commencer à réfléchir dès qu'il s'arrête d'écrire. Rac
 reste dans `agent.rs`. Retiré, car rien ne l'appelait : 7 dépendances déclarées et 9 petites fonctions. Gardés exprès,
 même si rien ne les appelle encore : `evolution_base`, `examiner_source`, `Repertoire::plus_proche`, et le code repris
 de Pocket TTS. Deux sections en double enlevées d'ici.
+
+**Sauvegarde du premier jour.** La copie du coffre ne se faisait qu'à l'ouverture : le premier jour, elle datait d'avant
+le premier message, et une restauration rendait un coffre vide (vu sur le PC). Elle se fait aussi à la fermeture et à la
+fin de la naissance, si une ligne a été écrite depuis la dernière. Ménage compté en jours : 3 copies pour chacun des 7
+derniers jours d'utilisation, puis une par mois ; la copie faite avant un changement de format est marquée et reste. Une
+copie coupée en route garde un nom en `.partiel`, jamais proposée, effacée à la suivante ; les fichiers sont écrits sur
+le disque avant de prendre leur nom définitif. Deuxième copie : une par jour, remplacée à chaque sauvegarde jusqu'à
+10 Mo ; elle ne retarde pas la fermeture de plus de 10 s. Le test de la longue conversation restaure la dernière copie
+et y retrouve les 80 messages.

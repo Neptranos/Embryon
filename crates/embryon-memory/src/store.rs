@@ -210,6 +210,8 @@ pub struct Memory {
     /// Clé SQLCipher, pour les copies de sauvegarde et les sous-clés des fichiers scellés.
     pub(crate) cle: zeroize::Zeroizing<String>,
     dim: Option<usize>,
+    /// Lignes écrites quand la dernière sauvegarde a été faite (`None` : aucune depuis l'ouverture).
+    pub(crate) copie_a: std::cell::Cell<Option<i64>>,
 }
 
 fn register_sqlite_vec() {
@@ -273,6 +275,7 @@ impl Memory {
         let mut mem = Self {
             conn,
             cle: zeroize::Zeroizing::new(key.to_owned()),
+            copie_a: std::cell::Cell::new(None),
             dim: None,
         };
         mem.migrate(path.parent())?;
@@ -310,7 +313,7 @@ impl Memory {
         }
         if let (true, Some(coffre)) = (existante, coffre) {
             let copie = self
-                .sauvegarder(coffre)
+                .sauvegarder_avant_format(coffre)
                 .context("sauvegarde avant la mise à jour du coffre (rien n'a été changé)")?;
             tracing::info!(
                 "coffre sauvegardé dans {} avant sa mise à jour",

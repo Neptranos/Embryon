@@ -156,6 +156,40 @@ fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
     }
 }
 
+/// La seconde copie peut viser un disque en ligne qui ne répond plus : la fermeture n'attend pas
+/// davantage. Une copie coupée n'est jamais prise pour bonne ; elle est refaite à l'ouverture.
+const COPIE_MAX: Duration = Duration::from_secs(10);
+
+/// Copie du coffre s'il a changé depuis la dernière : à la fermeture et à la fin de la naissance.
+/// Sans cela, la copie du premier jour daterait d'avant le premier message.
+fn sauvegarder_changements(cfg: &Config, memory: &Memory) {
+    let debut = Instant::now();
+    match memory.sauvegarder_si_change(&cfg.vault_dir()) {
+        Ok(None) => return,
+        Ok(Some(_)) => {}
+        Err(e) => {
+            tracing::warn!("sauvegarde du coffre : {e:#}");
+            return;
+        }
+    }
+    if let Some(d) = cfg.memory.copie_sauvegardes.clone() {
+        let coffre = cfg.vault_dir();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(embryon_memory::sauvegarde::copier(&coffre, &d));
+        });
+        match rx.recv_timeout(COPIE_MAX) {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!("deuxième copie du coffre : {e:#}"),
+            Err(_) => tracing::warn!("deuxième copie du coffre : trop longue, remise à plus tard"),
+        }
+    }
+    tracing::info!(
+        "coffre sauvegardé en {:.1} s",
+        debut.elapsed().as_secs_f32()
+    );
+}
+
 /// Ouvre une application comme Jérémie l'a accepté, et le lui dit.
 fn ouvrir_par_habitude(
     tools: &mut dyn ToolBox,
@@ -1778,6 +1812,7 @@ fn run(
             continue;
         }
         if travaux.is_empty() {
+            sauvegarder_changements(cfg, &memory);
             emit(Event::Closed { retained });
             return Ok(());
         }
