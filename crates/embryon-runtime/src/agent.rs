@@ -520,6 +520,7 @@ fn run(
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
             let mut carte_vide = 0;
+            let mut sans_assistant = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
             if contexte_entier(spec.n_ctx, ctx_max) {
@@ -954,9 +955,34 @@ fn run(
                         // Ce programme est parti : reprendre toute la carte. Dix minutes de
                         // suite, pour ne pas faire l'aller-retour.
                         let large = auto
-                            && couches_ram > 0
+                            && couches_ram > plancher(spec)
                             && libre.is_some_and(|l| {
-                                l > poids.experts_des_couches(couches_ram) + PLACE_ASSISTANT
+                                let rendues = poids.experts_des_couches(couches_ram)
+                                    - poids.experts_des_couches(plancher(spec));
+                                l > rendues + PLACE_ASSISTANT
+                            });
+                        // Mode frais : une couche de plus en RAM plutôt que de perdre l'assistant.
+                        let voulu = spec.mode_frais
+                            && auto
+                            && assistant_force().is_none()
+                            && !session.acceleree()
+                            && !assez
+                            && contexte_entier(spec.n_ctx, ctx_max)
+                            && (spec.assistant.as_ref())
+                                .is_some_and(|a| cfg.model_path(a).is_file());
+                        sans_assistant = if voulu { sans_assistant + 1 } else { 0 };
+                        let pour_assistant = libre
+                            .filter(|_| {
+                                sans_assistant >= MINUTES_ASSISTANT
+                                    && calme >= Duration::from_secs(120)
+                            })
+                            .and_then(|l| {
+                                couches_pour_assistant(
+                                    &poids,
+                                    couches_ram,
+                                    l,
+                                    embryon_llm::ram_libre(),
+                                )
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
                         if (auto
@@ -966,8 +992,11 @@ fn run(
                                 .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
                             && couches_ram < COUCHES_MAX)
                             || carte_vide >= 10
+                            || pour_assistant.is_some()
                         {
-                            if !large {
+                            if let Some(n) = pour_assistant {
+                                couches_min = n;
+                            } else if !large {
                                 couches_min = couches_pour(
                                     &poids,
                                     couches_ram,
@@ -2121,6 +2150,15 @@ mod tests {
         assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
         // L'assistant attend le contexte entier, et ne repart pas dès qu'une image arrive.
         assert!(!contexte_entier(0, 16_384) && contexte_entier(0, 32_768));
+        // Une couche de plus pour garder l'assistant, sans aller trop loin.
+        let mut p = Poids::default();
+        p.experts_factices(30, 345 << 20);
+        let mo = |n: usize| n << 20;
+        let pour = |deja, libre, ram| couches_pour_assistant(&p, deja, mo(libre), Some(mo(ram)));
+        assert_eq!(pour(3, 1_500, 5_000), Some(4));
+        assert_eq!(pour(3, 1_200, 5_000), Some(5));
+        assert_eq!(pour(5, 900, 5_000), None);
+        assert_eq!(pour(3, 1_500, 2_100), None);
         const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
         // Un palier de plus ne le fait pas raccourcir ensuite.
         const { assert!(PLACE_CONTEXTE - GAIN_PALIER > PLACE_SERREE) };

@@ -90,9 +90,10 @@ pub struct ModelSpec {
     /// Petit modèle qui devine les tokens du cœur pour écrire plus vite (facultatif : chargé
     /// seulement s'il est là et si la carte garde assez de place).
     pub assistant: Option<PathBuf>,
-    /// Quand des experts vont déjà en RAM, en mettre un peu plus pour que l'assistant garde sa
-    /// place. À l'essai : chaque couche en RAM ralentit aussi l'écriture.
-    pub place_assistant: bool,
+    /// Laisser toujours les experts de quelques couches en RAM et y garder la place de
+    /// l'assistant : la carte chauffe bien moins en écrivant (choix de Jérémie, 30/12). Éteint :
+    /// tout sur la carte dès que ça tient, plus rapide et bien plus chaud.
+    pub mode_frais: bool,
 }
 
 impl Default for ModelSpec {
@@ -108,7 +109,7 @@ impl Default for ModelSpec {
             moe_couches_ram: None,
             mmproj: None,
             assistant: None,
-            place_assistant: false,
+            mode_frais: true,
         }
     }
 }

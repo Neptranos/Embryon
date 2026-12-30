@@ -23,6 +23,9 @@ const PLACE_SERREE: u64 = 1_900 * MO;
 const PLACE_A_L_AISE: u64 = 2_200 * MO;
 /// De plus pour que l'assistant tienne : ~400 Mo, et de quoi rester loin du seuil où il est rendu.
 pub const PLACE_ASSISTANT: u64 = 500 * MO;
+/// Couches laissées au moins en mémoire vive par le mode frais. Mesuré le 30/12 en écriture : trois
+/// et l'assistant, 52 à 63 tokens/s et 72 à 78 °C ; aucune, 82 tokens/s et 90 °C en quelques secondes.
+pub const COUCHES_FRAIS: u32 = 3;
 /// Mémoire vive à laisser au reste (Windows, voix, navigateur) quand on y met des experts.
 const RAM_RESERVEE: u64 = 2_048 * MO;
 /// Au-delà, mieux vaut un autre modèle.
@@ -127,14 +130,21 @@ impl Poids {
     /// Nombre de premières couches dont les experts doivent rester en mémoire vive, selon la
     /// mémoire libre de la carte **avant** le chargement (`None` : pas de carte) et la mémoire
     /// vive libre. Si celle-ci manque, on se contente du strict nécessaire sur la carte.
-    /// `en_plus` : place voulue pour l'assistant, seulement si des couches y vont déjà.
-    pub fn couches_en_ram(&self, libre: Option<usize>, ram: Option<usize>, en_plus: u64) -> u32 {
+    /// `en_plus` : place voulue pour l'assistant, seulement si des couches y vont déjà. `min` :
+    /// couches qui y vont de toute façon.
+    pub fn couches_en_ram(
+        &self,
+        libre: Option<usize>,
+        ram: Option<usize>,
+        en_plus: u64,
+        min: u32,
+    ) -> u32 {
         let Some(libre) = libre.map(|l| l as u64) else {
             return 0;
         };
         let mots = if self.sortie { 0 } else { self.mots };
         let modele = self.carte + mots + self.experts.values().sum::<u64>();
-        if libre >= modele + PLACE_SERREE {
+        if min == 0 && libre >= modele + PLACE_SERREE {
             return 0;
         }
         let ram = ram.map_or(u64::MAX, |r| (r as u64).saturating_sub(RAM_RESERVEE));
@@ -144,13 +154,19 @@ impl Poids {
         let mut n = 0;
         for (c, taille) in &self.experts {
             let assez = rendu >= manque || (rendu >= minimum && rendu + taille > ram);
-            if assez || n >= COUCHES_MAX {
+            if (assez && n >= min) || n >= COUCHES_MAX {
                 break;
             }
             rendu += taille;
             n = c + 1;
         }
         n
+    }
+
+    /// Pour les tests des autres crates.
+    #[doc(hidden)]
+    pub fn experts_factices(&mut self, couches: u32, taille: u64) {
+        self.experts = (0..couches).map(|c| (c, taille)).collect();
     }
 
     /// Mémoire vive qu'il faut pour faire tourner ce modèle sur le processeur seul (octets).
@@ -195,7 +211,7 @@ mod tests {
     }
 
     fn couches(p: &Poids, libre_mo: u64) -> u32 {
-        p.couches_en_ram(Some((libre_mo * MO) as usize), None, 0)
+        p.couches_en_ram(Some((libre_mo * MO) as usize), None, 0, 0)
     }
 
     #[test]
@@ -206,18 +222,29 @@ mod tests {
         // Avec un navigateur (~750 Mo) : quelques couches en RAM.
         assert_eq!(couches(&g, 13_420), 4);
         // Pas de carte : jamais.
-        assert_eq!(g.couches_en_ram(None, None, 0), 0);
+        assert_eq!(g.couches_en_ram(None, None, 0, COUCHES_FRAIS), 0);
         assert_eq!(g.experts_des_couches(4), (4 * 345 * MO) as usize);
 
         // L'assistant n'envoie jamais la première couche en RAM ; il en ajoute s'il y en a déjà.
         let avec =
-            |libre: u64| g.couches_en_ram(Some((libre * MO) as usize), None, PLACE_ASSISTANT);
+            |libre: u64| g.couches_en_ram(Some((libre * MO) as usize), None, PLACE_ASSISTANT, 0);
         assert_eq!(avec(14_400), 0);
         assert_eq!(avec(13_420), 5);
 
+        // Mode frais : jamais tout sur la carte, et pas plus de couches tant que ça tient.
+        let frais = |libre: u64, ram: u64| {
+            let mo = |n: u64| Some((n * MO) as usize);
+            g.couches_en_ram(mo(libre), mo(ram), PLACE_ASSISTANT, COUCHES_FRAIS)
+        };
+        assert_eq!(frais(20_000, 8_000), 3);
+        assert_eq!(frais(14_400, 8_000), 3);
+        assert_eq!(frais(13_420, 8_000), 5);
+        assert_eq!(frais(14_400, 1_000), 3);
+
         // Peu de mémoire vive : le strict nécessaire, pas l'aise.
-        let ram =
-            |mo: u64| g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize), 0);
+        let ram = |mo: u64| {
+            g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize), 0, 0)
+        };
         assert_eq!(ram(8_000), 4);
         assert_eq!(ram(2_100), 3);
 
@@ -234,6 +261,7 @@ mod tests {
         let mut p = Poids::default();
         p.compter("blk.0.ffn_up.weight", 8_000 * MO, u32::MAX);
         assert_eq!(couches(&p, 4_000), 0);
+        assert_eq!(p.couches_en_ram(Some(1 << 33), None, 0, 3), 0);
     }
 
     #[test]

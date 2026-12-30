@@ -914,7 +914,7 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Cause : le placement compte 2 200 Mo à côté du cœur, sans l'assistant. Une fois le contexte ouvert et le premier calcul
   fait, il reste environ 750 Mo avec lui, donc moins que les 850 en dessous desquels il est rendu ; il faut ensuite
   1 500 Mo libres pour le reprendre. Débranché 58 à 89 % du temps dans quatre essais avec ProtonVPN ouvert, jamais dans deux.
-- `core.place_assistant`, éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
+- `core.place_assistant` (remplacé ensuite par `core.mode_frais`, allumé), éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
 - Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
   en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.
 
@@ -1029,6 +1029,19 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   étape. À lire pour comprendre la chute de 61 à 46 tokens/s mesurée au milieu d'un long texte (cause inconnue).
 - `EMBRYON_COUCHES_LISTE=0,14,29` (avec `EMBRYON_COUCHES_RAM=3`) : choisir quelles couches d'experts restent en RAM, pour mesurer si des
   couches réparties laissent souffler la carte. Rien de changé sans cette variable.
+
+### Mode frais (choix de Jérémie, 30/12 au soir)
+
+- Mesuré sur la carte, une passe par mode : 3 couches d'experts en RAM et l'assistant, 52 à 63 tokens/s, 72 à 78 °C, 2,84 J par
+  token ; tout sur la carte sans assistant, 82 tokens/s, 90 °C en quelques secondes, coupé à 100 °C à la lecture suivante.
+- `core.mode_frais`, allumé : 3 couches en RAM au moins, jamais tout sur la carte. L'assistant est d'abord rendu si la carte se
+  remplit (sécurité), puis, après trois minutes et au calme, une ou deux couches de plus partent en RAM pour qu'il revienne, six
+  au plus. Retour à 3 couches après dix minutes de place. Rechargement du modèle sans perdre la conversation.
+- Premier pic malgré le dosage dès 80 °C, cause déduite du code : le point chaud retombe en quelques secondes après une longue
+  écriture alors que le radiateur reste chaud. La lecture suivante part donc sous 80 °C, sans dose. À confirmer au journal
+  (« lecture dosée à … »). Doser plus bas demande l'accord de Jérémie.
+- `scripts/dev/calculs-gemma.patch` : `EMBRYON_OPS=20 test-backend-ops perf` fait tourner 20 s chacun des calculs de Gemma, seul, avec
+  l'heure de départ, pour y associer watts et point chaud. Essayé sur une carte simulée ; formes déduites, à comparer au GGUF.
 
 ### La naissance finit toujours (30/12)
 

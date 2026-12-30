@@ -14,7 +14,16 @@ pub(super) fn assistant_force() -> Option<bool> {
     essai("EMBRYON_ASSISTANT").map(|n| n > 0)
 }
 
-/// Place sur la carte : tout le cœur dessus si possible, sinon quelques couches d'experts en
+/// Couches qui restent toujours en mémoire vive.
+pub(super) fn plancher(spec: &ModelSpec) -> u32 {
+    if spec.mode_frais {
+        embryon_llm::COUCHES_FRAIS
+    } else {
+        0
+    }
+}
+
+/// Place sur la carte, hors mode frais : tout le cœur dessus si possible, sinon quelques couches d'experts en
 /// RAM (`min` au moins). Choisi de nouveau à chaque chargement.
 pub(super) fn placer_couches(
     engine: &Engine,
@@ -23,8 +32,8 @@ pub(super) fn placer_couches(
     spec: &ModelSpec,
     min: u32,
 ) -> u32 {
-    let assistant = spec.place_assistant
-        && (spec.assistant.as_ref()).is_some_and(|a| cfg.model_path(a).is_file());
+    let assistant =
+        spec.mode_frais && (spec.assistant.as_ref()).is_some_and(|a| cfg.model_path(a).is_file());
     let en_plus = if assistant {
         embryon_llm::PLACE_ASSISTANT
     } else {
@@ -33,10 +42,12 @@ pub(super) fn placer_couches(
     couches_forcees()
         .or(spec.moe_couches_ram)
         .unwrap_or_else(|| {
-            Poids::lire(chemin)
-                .unwrap_or_default()
-                .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre(), en_plus)
-                .max(min)
+            Poids::lire(chemin).unwrap_or_default().couches_en_ram(
+                engine.gpu_free_memory(),
+                embryon_llm::ram_libre(),
+                en_plus,
+                min.max(plancher(spec)),
+            )
         })
 }
 
@@ -125,6 +136,26 @@ pub(super) fn couches_pour(poids: &Poids, deja: u32, manque: usize) -> u32 {
         .find(|n| poids.experts_des_couches(*n) - avant >= manque)
         .unwrap_or(COUCHES_MAX)
 }
+
+/// Au-delà, l'assistant ne vaut plus les couches qu'il pousse en mémoire vive.
+const COUCHES_ASSISTANT: u32 = 6;
+
+/// Un autre programme a pris la place de l'assistant, et la garde : couches d'experts à laisser en
+/// mémoire vive pour qu'il revienne. `None` : elles n'y suffiraient pas, ou la mémoire vive manque.
+pub(super) fn couches_pour_assistant(
+    poids: &Poids,
+    deja: u32,
+    libre: usize,
+    ram: Option<usize>,
+) -> Option<u32> {
+    let manque = (PLACE_ASSISTANT + MARGE_ASSISTANT).saturating_sub(libre);
+    let n = couches_pour(poids, deja, manque);
+    let rendu = poids.experts_des_couches(n) - poids.experts_des_couches(deja);
+    let ram_suffit = ram.is_none_or(|r| r >= rendu + (2 << 30));
+    (n <= COUCHES_ASSISTANT && rendu >= manque && ram_suffit).then_some(n)
+}
+/// De plus, pour qu'il ne reparte pas à la première page ouverte.
+const MARGE_ASSISTANT: usize = 150 << 20;
 
 /// Raccourcir le contexte rendrait-il assez de place ? Sinon, le couper ne servirait à rien : des
 /// experts vont en mémoire vive, ce qui rend bien plus de place, mais ralentit l'écriture.

@@ -28,5 +28,5 @@ pub use engine::{
 };
 pub use format::Famille;
 pub use llama_cpp_2::model::LlamaLoraAdapter;
-pub use placement::{ExpertsRam, Poids, COUCHES_MAX, PLACE_ASSISTANT};
+pub use placement::{ExpertsRam, Poids, COUCHES_FRAIS, COUCHES_MAX, PLACE_ASSISTANT};
 pub use tools::{ParamType, ToolCall, ToolParam, ToolSpec};
