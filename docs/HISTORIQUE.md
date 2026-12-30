@@ -152,6 +152,16 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte. Sur la carte
   (19bc6ec, 24 réflexions coupées par façon) : 2 réponses abîmées en coupant net, 1 en finissant la ligne, 0 avec la
   phrase de transition, qui reste en service. L'écart est petit : il ne prouve pas à lui seul qu'elle est la meilleure.
+- **Quand réfléchir** (30/12) : pour comparer les façons d'en décider, l'examen reçoit `--regle toujours`, `mots-cles` ou
+  `jugement` (le modèle juge lui-même ; refusé tant que le moteur ne sait pas le faire), et une famille à part,
+  `quotidien` : 40 demandes simples et 60 questions difficiles en français, réponses calculées par
+  `scripts/dev/questions-quotidien.py`. Elle n'est posée que si on la nomme, pour qu'un examen commencé puisse reprendre.
+  Le journal garde la réflexion permise et écrite ; le rapport donne celle des réponses justes, l'attente avant le premier
+  mot et ce qu'un budget de 550, 1 100 ou 2 048 jetons aurait dépassé. Ces budgets supposent environ 55 jetons par
+  seconde : à recaler sur la vitesse mesurée. Commandes, une par cas :
+  `EPREUVES.cmd examen --familles quotidien --regle <règle> --reflexion <budget>`, puis `EPREUVES.cmd comparer A B`.
+  Limite connue : aucune des 60 questions difficiles ne contient un mot de la règle des mots-clés. Elle y répond donc
+  toujours sans réfléchir, ce qui montre son défaut mais pas sa réussite sur les demandes de code.
 - **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
   maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.

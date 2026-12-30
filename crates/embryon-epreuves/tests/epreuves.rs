@@ -486,6 +486,7 @@ fn corriges_de_polyvalence() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/examen");
     for (f, combien) in [
         (Famille::Francais, 150),
+        (Famille::Quotidien, 100),
         (Famille::Outils, 124),
         (Famille::Images, 100),
         (Famille::Photos, 100),

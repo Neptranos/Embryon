@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::banque::{self, Correction, Epreuve, Famille};
 use crate::juge::{self, Avis, Juge};
 use crate::neufs;
+use crate::reflexion::Regle;
 
 /// Réponse du modèle.
 #[derive(Debug, Clone, Default)]
@@ -19,6 +20,10 @@ pub struct Reponse {
     pub texte: String,
     /// Jetons écrits, réflexion comprise.
     pub jetons: usize,
+    /// Dont jetons de réflexion ; 0 si le moteur ne le dit pas.
+    pub pensees: usize,
+    /// Réflexion permise à cette question par la [règle](Regle).
+    pub permise: usize,
     /// Secondes de calcul, lecture de la question comprise.
     pub duree: f64,
     /// Dont lecture de la question (et de son image) ; 0 si le moteur ne le dit pas.
@@ -41,6 +46,9 @@ pub struct Conditions {
     pub moteur: String,
     /// Tokens de réflexion permis par question (0 = réponse directe).
     pub reflexion: usize,
+    /// Qui décide de s'en servir.
+    #[serde(default, skip_serializing_if = "Regle::est_toujours")]
+    pub regle: Regle,
     /// Taille du contexte.
     pub contexte: u32,
     /// 0 = toujours le mot le plus probable.
@@ -127,6 +135,12 @@ pub struct Resultat {
     #[serde(default)]
     pub limite: usize,
     pub jetons: usize,
+    /// Dont jetons de réflexion, et combien étaient permis à cette question ; 0 dans les
+    /// journaux d'avant le 30/12.
+    #[serde(default)]
+    pub pensees: usize,
+    #[serde(default)]
+    pub permise: usize,
     pub duree: f64,
     #[serde(default)]
     pub lecture: f64,
@@ -383,6 +397,8 @@ pub fn passer(
             hesitations: 0,
             limite: modele.limite(e),
             jetons: 0,
+            pensees: 0,
+            permise: 0,
             duree: 0.0,
             lecture: 0.0,
             pause: 0.0,
@@ -395,6 +411,8 @@ pub fn passer(
                 r.doute = rep.doute;
                 r.hesitations = rep.hesitations;
                 r.jetons = rep.jetons;
+                r.pensees = rep.pensees;
+                r.permise = rep.permise;
                 r.duree = rep.duree;
                 r.lecture = rep.lecture;
                 r.pause = rep.pause;

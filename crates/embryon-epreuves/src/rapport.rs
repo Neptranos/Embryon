@@ -6,6 +6,7 @@ use std::fmt::Write;
 use crate::banque::{Domaine, Famille};
 use crate::examen::{Conditions, Examen, Resultat};
 use crate::juge::{extrait, SANS_FORMULE};
+use crate::reflexion::{self, Regle};
 use crate::stats;
 
 fn pct(x: f64) -> String {
@@ -69,10 +70,15 @@ fn conditions(c: &Conditions, budgets: &BTreeSet<usize>) -> String {
             n => format!("réflexion jusqu'à {n} jetons"),
         })
         .collect();
-    let reflexion = l.join(" ou, selon les questions, ");
+    let budget = l.join(" ou, selon les questions, ");
     format!(
-        "{}, {reflexion}, contexte de {} jetons, température {}{}{}",
+        "{}, {budget}{}, contexte de {} jetons, température {}{}{}",
         c.moteur,
+        match c.regle {
+            Regle::Toujours => "",
+            Regle::MotsCles => " si les mots de la question l'annoncent difficile",
+            Regle::Jugement => " si le modèle la juge difficile",
+        },
         c.contexte,
         c.temperature,
         if c.francais { ", en français" } else { "" },
@@ -154,6 +160,7 @@ pub fn rediger(e: &Examen, absences: &[String]) -> String {
     for t in triches.iter().take(10) {
         let _ = writeln!(s, "  - {} : {}", t.id, t.raison);
     }
+    s.push_str(&reflexion::rediger(&tout));
     if !absences.is_empty() {
         s.push_str("\n## Non mesuré\n\n");
         for a in absences {
