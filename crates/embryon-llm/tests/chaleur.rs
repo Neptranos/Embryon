@@ -51,7 +51,11 @@ fn une_carte_chaude_donne_la_meme_reponse() {
     assert_eq!(obtenu, attendu);
     assert!(rx.try_recv().is_err(), "rien à dire sous le seuil");
 
-    CHAUD.store(101, Ordering::SeqCst);
+    // Le seuil est touché pendant la lecture, pas avant.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(60));
+        CHAUD.store(101, Ordering::SeqCst);
+    });
     let (obtenu, avec) = repondre();
     println!("sans garde {sans:?}, sous le seuil {froide:?}, dosée {avec:?}");
     assert_eq!(obtenu, attendu, "mêmes calculs, mêmes mots");
@@ -74,4 +78,20 @@ fn une_carte_chaude_donne_la_meme_reponse() {
     assert_eq!(obtenu, attendu);
     assert!(chaude > sans + Duration::from_millis(300));
     assert_eq!(rx.try_recv(), Ok(Etat::Ralentie), "et le dit");
+
+    // Carte froide, lu d'avance pendant qu'il écrit : étalé sans rien afficher, même réponse.
+    std::thread::sleep(Duration::from_secs(6));
+    ENSUITE.store(50, Ordering::SeqCst);
+    CHAUD.store(50, Ordering::SeqCst);
+    let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+    s.ask("bonjour", 5, |_| {}).unwrap();
+    let _: Vec<_> = rx.try_iter().collect();
+    let libre = std::sync::atomic::AtomicBool::new(false);
+    let debut = std::time::Instant::now();
+    s.lire_d_avance(&message, &libre).unwrap();
+    let etalee = debut.elapsed();
+    println!("d'avance {etalee:?}");
+    assert!(etalee > sans + Duration::from_millis(300));
+    s.ask(&message, 40, |_| {}).unwrap();
+    assert!(rx.try_recv().is_err(), "personne n'attend : rien à dire");
 }

@@ -955,6 +955,10 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   pour un essai, `0` l'enlève. Le freinage doux (`chaleur_douce`), moins bon sur la carte et plus lent, est retiré.
 - Dès 80 °C au début d'une lecture (choix de Jérémie, 30/12), elle est dosée tout de suite, pour éviter ce premier bond, sauf
   jusqu'à 100 tokens. Calculé, pas mesuré : environ 5 s de plus pour 2 200 tokens. Carte plus froide : pleine vitesse.
+- Ce qui est lu sans que personne n'attende (message en cours d'écriture ou de parole, pensées de fond) est toujours étalé de la
+  même façon, même carte froide, sans bandeau. Dès qu'un message part, le lot en cours finit sans repos et le reste se lit à
+  pleine vitesse. Pas encore mesuré sur la carte.
+- `EMBRYON_LOT=512` (essai) agrandit les lots de lecture : les experts restés en RAM sont recopiés moins souvent.
 - `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
   (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence
   empêcherait en revanche le cache d'experts de llama.cpp (`moe_cache`, éteint) : à revoir si on l'essaie.

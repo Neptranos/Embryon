@@ -92,6 +92,8 @@ fn repos_apres(dose: Dose, couche: u32) -> bool {
 pub(crate) enum Travail {
     /// Premier lot d'une lecture de tant de tokens.
     Lecture(usize),
+    /// Le même, lu d'avance : personne n'attend, il est donc toujours dosé.
+    Avance(usize),
     /// Lot suivant de la même lecture.
     Suite,
     Ecriture,
@@ -216,6 +218,8 @@ struct Garde {
     dose: Option<Dose>,
     /// La lecture en cours est dosée.
     dosee: AtomicBool,
+    /// Dosée sans que personne n'attende : rien à dire à l'écran.
+    muette: AtomicBool,
     /// Pauses faites depuis le début, et leur nombre quand la lecture en cours a commencé.
     pauses: AtomicU64,
     avant: AtomicU64,
@@ -281,6 +285,7 @@ pub fn surveiller_avec(
             debut: Instant::now(),
             dose,
             dosee: AtomicBool::new(false),
+            muette: AtomicBool::new(false),
             pauses: AtomicU64::new(0),
             avant: AtomicU64::new(0),
         });
@@ -337,7 +342,7 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
                 essai = Instant::now();
             }
             pic = pic.max(d.unwrap_or(0));
-            if g.dosee.load(Ordering::SeqCst) {
+            if g.dosee.load(Ordering::SeqCst) && !g.muette.load(Ordering::SeqCst) {
                 r.doser(t0.elapsed());
             }
             r.noter(d, t0.elapsed());
@@ -382,6 +387,15 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
         } else {
             let chaud = g.degres.load(Ordering::SeqCst) >= CHAUDE;
             std::thread::sleep(if chaud { PAS_CHAUD } else { PAS });
+        }
+    }
+}
+
+/// Quelqu'un attend maintenant : la lecture faite d'avance finit son lot sans se reposer.
+pub fn presser() {
+    if let Some(Some(g)) = GARDE.get() {
+        if g.muette.load(Ordering::SeqCst) {
+            g.dosee.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -434,7 +448,9 @@ fn rafraichir(g: &Garde) {
 /// si une lecture se fait d'une traite ou dosée.
 pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
     let Some(Some(g)) = GARDE.get() else { return };
-    if let Travail::Lecture(_) = travail {
+    if let Travail::Lecture(_) | Travail::Avance(_) = travail {
+        let avance = matches!(travail, Travail::Avance(_));
+        g.muette.store(avance, Ordering::SeqCst);
         g.avant
             .store(g.pauses.load(Ordering::SeqCst), Ordering::SeqCst);
     }
@@ -446,6 +462,7 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
         Travail::Lecture(n) => {
             n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || en_route())
         }
+        Travail::Avance(n) => n > TRES_COURTE,
         Travail::Suite => g.dosee.load(Ordering::SeqCst) || en_route(),
         Travail::Ecriture => false,
     };

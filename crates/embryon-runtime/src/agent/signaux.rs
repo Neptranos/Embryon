@@ -44,6 +44,7 @@ impl Signaux {
         if Self::prioritaire(req) {
             self.envoyees.fetch_add(1, Ordering::SeqCst);
             self.arret.store(true, Ordering::SeqCst);
+            embryon_llm::chaleur::presser();
         }
         if matches!(req, Request::Stop | Request::Quit) {
             self.stop_jusqua

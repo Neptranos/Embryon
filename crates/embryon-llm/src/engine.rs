@@ -68,6 +68,13 @@ impl Default for LoadOptions {
 /// le modèle 26B la lit en morceaux qui ne se voient pas : d'où 280 (le budget d'une image),
 /// arrondi au-dessus.
 pub(crate) const LOT: u32 = 288;
+/// `EMBRYON_LOT` l'agrandit pour un essai : moins de recopies des experts restés en RAM.
+fn lot() -> u32 {
+    std::env::var("EMBRYON_LOT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(LOT, |n| n.clamp(LOT, 1024))
+}
 /// Budget d'une image, en tokens (Gemma 4 : 70, 140, 280, 560 ou 1120).
 pub(crate) const TOKENS_IMAGE: i32 = 280;
 
@@ -89,7 +96,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             n_ctx: 8192,
-            n_batch: LOT,
+            n_batch: lot(),
             n_threads: 0,
             toutes_sorties: false,
         }

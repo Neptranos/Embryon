@@ -273,6 +273,8 @@ pub struct ChatSession<'m> {
     tete_neuve: bool,
     /// Travail à part en cours : son invite ne remplace pas [`Self::tete`].
     a_part: bool,
+    /// Lecture faite d'avance : personne n'attend, elle s'étale pour ne pas chauffer la carte.
+    d_avance: bool,
     /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
     expert: bool,
 }
@@ -340,6 +342,7 @@ impl<'e> Model<'e> {
             tete: None,
             tete_neuve: false,
             a_part: false,
+            d_avance: false,
             expert: false,
         })
     }
@@ -956,7 +959,11 @@ impl<'m> ChatSession<'m> {
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
     fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
-        let mut travail = Travail::Lecture(tokens.len());
+        let mut travail = if self.d_avance || (self.a_part && self.stop.is_some()) {
+            Travail::Avance(tokens.len())
+        } else {
+            Travail::Lecture(tokens.len())
+        };
         for chunk in tokens.chunks(self.n_batch) {
             // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
             if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
@@ -1053,16 +1060,21 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         stop: &AtomicBool,
     ) -> Result<Option<String>> {
-        self.sonder_avec(debut, consigne, max_tokens, stop, |s, question| {
+        self.d_avance = true;
+        let r = self.sonder_avec(debut, consigne, max_tokens, stop, |s, question| {
             s.avis(question, max_tokens, stop)
-        })
+        });
+        self.d_avance = false;
+        r
     }
 
     /// Lit d'avance un début de message, sans rien demander au modèle : comme
     /// [`sonder`](Self::sonder), il reste prêt pour [`ask`](Self::ask).
     pub fn lire_d_avance(&mut self, debut: &str, stop: &AtomicBool) -> Result<()> {
-        self.sonder_avec(debut, "", 0, stop, |_, _| Ok(None::<()>))?;
-        Ok(())
+        self.d_avance = true;
+        let r = self.sonder_avec(debut, "", 0, stop, |_, _| Ok(None::<()>));
+        self.d_avance = false;
+        r.map(|_| ())
     }
 
     /// Lit `message` d'avance et demande au modèle, par `consigne`, de choisir entre deux mots.
