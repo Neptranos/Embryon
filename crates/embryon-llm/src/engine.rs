@@ -99,6 +99,13 @@ impl Default for SessionOptions {
 /// Tokens d'un lot dont on lit la suite probable : le dernier, et ceux d'un prédicteur.
 const SORTIES: u32 = 4;
 
+/// Ce nœud est-il la sortie d'une couche du modèle ?
+fn fin_de_couche(t: *mut llama_cpp_sys_2::ggml_tensor) -> bool {
+    // SAFETY: llama.cpp donne un nœud valide de son calcul, le temps de cet appel.
+    let nom = unsafe { &(*t).name };
+    nom.iter().zip(b"l_out").all(|(a, b)| *a as u8 == *b)
+}
+
 impl SessionOptions {
     pub(crate) fn to_params(&self) -> LlamaContextParams {
         // ------------------------------------------------------------------
@@ -125,6 +132,10 @@ impl SessionOptions {
             p = p
                 .with_n_threads(self.n_threads)
                 .with_n_threads_batch(self.n_threads);
+        }
+        if crate::chaleur::lisible() {
+            p = p
+                .with_eval_callback(|t, avant| crate::chaleur::tranche(|| fin_de_couche(t), avant));
         }
         p
     }

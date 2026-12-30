@@ -34,6 +34,7 @@ use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::LlamaToken;
 use serde::Serialize;
 
+use crate::chaleur::Travail;
 use crate::engine::{Model, SessionOptions};
 use crate::format::{Famille, Reflexion};
 use crate::predire::Predicteur;
@@ -420,10 +421,15 @@ impl<'m> ChatSession<'m> {
         self.predicteur.as_ref().and_then(Predicteur::reussite)
     }
 
+    /// Pensée que rien n'attend. Sans arrêt possible, quelqu'un attend peut-être la fin.
+    fn en_fond(&self) -> bool {
+        self.a_part && self.stop.is_some()
+    }
+
     /// Ajoute à la conversation un token qu'elle vient d'écrire. Rend l'index des
     /// probabilités du suivant.
     fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
-        crate::chaleur::souffler(self.stop.as_deref());
+        crate::chaleur::souffler(self.stop.as_deref(), Travail::Ecriture, self.en_fond());
         let idx = match self.predicteur.as_mut() {
             Some(p) => {
                 let place = self.occupe + 2 < self.n_ctx;
@@ -969,7 +975,7 @@ impl<'m> ChatSession<'m> {
             if crate::chaleur::ralentit() {
                 self.ctx.synchronize();
             }
-            crate::chaleur::souffler(self.stop.as_deref());
+            crate::chaleur::souffler(self.stop.as_deref(), Travail::Lecture, self.en_fond());
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
@@ -1213,7 +1219,7 @@ impl<'m> ChatSession<'m> {
             batch.clear();
             batch.add(tok, pos, &[0], true)?;
             pos += 1;
-            crate::chaleur::souffler(self.stop.as_deref());
+            crate::chaleur::souffler(Some(stop), Travail::Ecriture, true);
             self.ctx.decode(&mut batch).context("avis")?;
             idx = 0;
         }

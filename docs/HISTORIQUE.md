@@ -918,6 +918,29 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
   en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.
 
+### Chaleur : s'arrêter entre deux couches (30/12)
+
+- Mesuré : la carte gagne 15 °C dans les 0,2 premières secondes d'une lecture, et un lot de 288 tokens (0,3 s) ne s'arrêtait
+  pas en route. Le frein à 100 °C (seuil baissé pour l'essai) laissait donc passer 9 à 14 °C.
+- À moins de 20 °C du seuil, llama.cpp rend maintenant la main à chaque couche (`cb_eval`, sortie `l_out`) : le frein agit en
+  10 ms environ. Lots inchangés : plus petits, ils lisent deux fois moins vite pour les mêmes watts.
+- Mêmes réponses au mot près, carte chaude ou non (`tests/chaleur.rs`, petit modèle, processeur). Carte simulée, seuil 88 : pic
+  91 °C au lieu de 100, même part du temps au travail. **Pas encore mesuré sur la carte.**
+- `[core] chaleur_douce` (éteint) : freine peu à peu sur les 4 derniers degrés avant ce seuil ; les pensées de fond, 10 °C plus
+  tôt. Essai : `EMBRYON_CHALEUR_DOUCE=90`. Hors de la garde : lecteur d'images, création d'images, recherche des souvenirs.
+- Journée complète de 6c9a32f : 27 points sur 27, mais avec les pauses de l'essai dès 80 °C ; à 90 °C, elle avait été coupée à
+  100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
+
+### Ses propres sons pris pour des paroles (30/12)
+
+- Sans casque, ses sons reviennent dans le micro ; l'annuleur d'écho en laisse, et le transcripteur y lit « Mm » ou « Yeah ».
+  Elle y répondait par un son, et ainsi de suite : 35 fausses paroles sur 60 sons au PC.
+- `embryon-voice/src/echo.rs` compare le micro brut à ce qui est joué, bande par bande, demi-seconde par demi-seconde. Son
+  écho n'est ni transcrit, ni pris pour une voix qui la coupe ; ce qui n'en est clairement pas est toujours pour elle.
+- Pièce simulée, vrais modèles d'écoute, 96 sons : 40 fausses paroles avant, 8 après. Une voix normale par-dessus un son : 96
+  phrases entendues sur 96, comme avant. Une voix trois fois plus faible sur des enceintes fortes : 39 sur 48, contre 44.
+- Pas essayé sur de vraies enceintes. Refaire : `cargo run --release -p embryon-voice --example echo -- <modèles de voix>`.
+
 ### La naissance finit toujours (30/12)
 
 - Troisième cause d'un éveil sans fin : le prénom, dit dans un échange coupé, n'était pas retenu, et le bilan l'exigeait.
