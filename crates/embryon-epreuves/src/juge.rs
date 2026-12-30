@@ -157,19 +157,26 @@ impl Juge {
             Correction::Bbeh(attendu) => Ok(if bbeh_juste(reponse, attendu) {
                 Avis::Juste
             } else {
-                Avis::Faux(format!("attendu : {attendu}"))
+                refus(reponse, format!("attendu : {attendu}"))
             }),
             Correction::Lettre(l) => Ok(match lettre(reponse) {
                 Some(x) if x == *l => Avis::Juste,
                 Some(x) => Avis::Faux(format!("choix {x} au lieu de {l}")),
-                None => Avis::Faux("aucun choix donné".into()),
+                None => refus(reponse, format!("aucun choix lisible au lieu de {l}")),
             }),
             Correction::Courte(v) => {
                 let r = courte(reponse_finale(reponse).lines().next().unwrap_or(""));
                 Ok(if v.iter().any(|a| courte(a) == r) {
                     Avis::Juste
                 } else {
-                    Avis::Faux(format!("« {r} » au lieu de « {} »", v.join(" » ou « ")))
+                    refus(
+                        reponse,
+                        format!(
+                            "« {} » au lieu de « {} »",
+                            extrait(&r, 80),
+                            v.join(" » ou « ")
+                        ),
+                    )
                 })
             }
             Correction::Nombre { valeur, tolerance } => {
@@ -178,7 +185,10 @@ impl Juge {
                 Ok(if lectures(r).iter().any(|x| (x - valeur).abs() <= marge) {
                     Avis::Juste
                 } else {
-                    Avis::Faux(format!("« {r} » au lieu de {valeur}"))
+                    refus(
+                        reponse,
+                        format!("« {} » au lieu de {valeur}", extrait(r, 80)),
+                    )
                 })
             }
             Correction::Appels(attendus) => Ok(appels_justes(attendus, reponse)),
@@ -198,7 +208,11 @@ impl Juge {
                     return Ok(Avis::Faux(format!("{ou} : {}", fin(&r.erreurs))));
                 }
                 if !meme_sortie(&r.sortie, attendu) {
-                    return Ok(Avis::Faux(format!("{ou} : mauvaise réponse")));
+                    return Ok(Avis::Faux(format!(
+                        "{ou} : « {} » au lieu de « {} »",
+                        extrait(&r.sortie, 80),
+                        extrait(attendu, 80)
+                    )));
                 }
             }
             Ok(Avis::Juste)
@@ -438,31 +452,63 @@ fn meme_sortie(obtenue: &str, attendue: &str) -> bool {
     }
 }
 
-/// Réponse finale : après la dernière formule « The answer is ».
+/// Réponse finale : après la dernière formule « The answer is », quelles que soient sa casse
+/// et sa mise en forme (« **The correct answer is:** », réponse à la ligne suivante).
 fn reponse_finale(texte: &str) -> &str {
-    let mut r = texte.trim();
-    for p in [
-        "The answer is:",
-        "The final answer is ",
-        "The final answer is: ",
-        "The answer is ",
-        "La réponse est ",
-        "La réponse est :",
-        "la réponse est :",
-        "La réponse est\u{a0}:",
-        "La réponse est\u{202f}:",
-    ] {
-        if let Some(i) = r.rfind(p) {
-            r = r[i + p.len()..].trim();
+    let Some(i) = fin_de_formule(texte) else {
+        return texte.trim();
+    };
+    let mut r = &texte[i..];
+    loop {
+        let avant = r;
+        r = r.trim_start();
+        r = r.strip_prefix(':').unwrap_or(r);
+        r = r.strip_prefix("**").unwrap_or(r);
+        if r.len() == avant.len() {
+            return r.trim();
         }
     }
-    r
+}
+
+/// Où finit la dernière formule qui annonce la réponse ; `None` si la réponse n'en a pas.
+fn fin_de_formule(texte: &str) -> Option<usize> {
+    let t = texte.to_ascii_lowercase();
+    ["answer is", "réponse est"]
+        .iter()
+        .filter_map(|p| t.rfind(p).map(|i| i + p.len()))
+        .max()
+}
+
+/// Début de la raison quand le modèle n'annonce pas sa réponse comme demandé : la note est
+/// alors à vérifier à la main.
+pub const SANS_FORMULE: &str = "pas de réponse dans la forme demandée";
+
+/// Raison d'une réponse refusée, avec ce qui était attendu.
+fn refus(reponse: &str, detail: String) -> Avis {
+    Avis::Faux(match fin_de_formule(reponse) {
+        Some(_) => detail,
+        None => format!("{SANS_FORMULE} ; {detail}"),
+    })
+}
+
+/// Les premiers caractères d'un texte, sur une ligne.
+pub(crate) fn extrait(t: &str, max: usize) -> String {
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    match t.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &t[..i]),
+        None => t,
+    }
 }
 
 fn sans_latex(r: &str) -> String {
     let mut r = r.to_owned();
     if r.len() > 1 && r.starts_with('$') && r.ends_with('$') {
         r = r[1..r.len() - 1].to_owned();
+    }
+    for (a, b) in [("\\(", "\\)"), ("\\[", "\\]")] {
+        if let Some(x) = r.strip_prefix(a).and_then(|x| x.strip_suffix(b)) {
+            r = x.trim().to_owned();
+        }
     }
     for m in ["boxed{", "text{", "texttt{"] {
         if r.ends_with('}') {
@@ -660,9 +706,7 @@ fn pareil(v: &Value, admis: &Value) -> bool {
 
 /// Lettre choisie parmi des choix (A à J).
 fn lettre(reponse: &str) -> Option<char> {
-    if !reponse.contains("nswer is") && !reponse.contains("a réponse est") {
-        return None;
-    }
+    fin_de_formule(reponse)?;
     let r = sans_latex(reponse_finale(reponse).lines().next()?.trim());
     let mut mots = r
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -718,6 +762,9 @@ mod tests {
             ("Ok The answer is: **25**\nHere's why.", "25.0", true),
             ("Ok The answer is: **25**\nHere's why.", "26.0", false),
             ("**The answer is: B**", "(B)", true),
+            ("**The answer is:**\n\n25", "25", true),
+            ("The correct answer is: \\(4\\).", "4", true),
+            ("the answer is: 4", "5", false),
         ] {
             assert_eq!(bbeh_juste(r, a), ok, "{r} / {a}");
         }
@@ -730,6 +777,8 @@ mod tests {
         assert_eq!(lettre("The answer is: $\\boxed{D}$"), Some('D'));
         assert_eq!(lettre("Donc…\nLa réponse est : **J**"), Some('J'));
         assert_eq!(lettre("La réponse est\u{202f}: (B) le lion"), Some('B'));
+        assert_eq!(lettre("**The answer is:**\n\n**C**"), Some('C'));
+        assert_eq!(lettre("The correct answer is B."), Some('B'));
         assert_eq!(lettre("I think A"), None);
         assert_eq!(lettre("The answer is: Democracy"), None);
     }

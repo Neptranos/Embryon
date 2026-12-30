@@ -283,6 +283,7 @@ pub fn passer(
 ) -> Result<Examen> {
     let (nom, conditions) = (modele.nom(), modele.conditions());
     let mut deja: HashSet<String> = HashSet::new();
+    let mut a_revoir = Vec::new();
     if fichier.is_file() {
         let e = Examen::lire(fichier)?;
         if e.entete.composition != *composition
@@ -295,7 +296,8 @@ pub fn passer(
                 e.entete.modele
             );
         }
-        deja.extend(e.resultats.into_iter().map(|r| r.id));
+        deja.extend(e.resultats.iter().map(|r| r.id.clone()));
+        a_revoir = e.resultats;
         // Ligne coupée par une panne : on repart sur une ligne neuve.
         if !std::fs::read(fichier)?.ends_with(b"\n") {
             std::fs::OpenOptions::new()
@@ -319,6 +321,9 @@ pub fn passer(
             conditions,
         })?;
     }
+    // Un passage arrêté net n'a pas noté ses énigmes, et le juge a pu être corrigé depuis.
+    revoir(juge, epreuves, a_revoir, &mut journal)?;
+    noter_neufs(juge, dossier, epreuves, fichier, &mut journal)?;
     let reste: Vec<&Epreuve> = epreuves.iter().filter(|e| !deja.contains(&e.id)).collect();
     let debut = Instant::now();
     let mut reussies = 0;
@@ -390,7 +395,19 @@ pub fn passer(
         journal.ajouter(&r)?;
         faites += 1;
     }
-    // Énigmes neuves : notées ensemble, une seule exécution du correcteur.
+    noter_neufs(juge, dossier, epreuves, fichier, &mut journal)?;
+    progres(faites, epreuves.len(), reussies, 0.0);
+    Examen::lire(fichier)
+}
+
+/// Énigmes neuves : notées ensemble, une seule exécution du correcteur.
+fn noter_neufs(
+    juge: &Juge,
+    dossier: &Path,
+    epreuves: &[Epreuve],
+    fichier: &Path,
+    journal: &mut Journal,
+) -> Result<()> {
     let e = Examen::lire(fichier)?;
     let a_noter: Vec<Resultat> = e
         .resultats
@@ -413,8 +430,40 @@ pub fn passer(
             journal.ajouter(&r)?;
         }
     }
-    progres(faites, epreuves.len(), reussies, 0.0);
-    Examen::lire(fichier)
+    Ok(())
+}
+
+/// Rejuge les réponses refusées qui se relisent sans rien exécuter. Une note changée est
+/// ajoutée au journal, où la dernière ligne l'emporte.
+fn revoir(
+    juge: &Juge,
+    epreuves: &[Epreuve],
+    resultats: Vec<Resultat>,
+    journal: &mut Journal,
+) -> Result<()> {
+    for mut r in resultats {
+        if r.reussi != Some(false) || r.reponse.trim().is_empty() {
+            continue;
+        }
+        let Some(e) = epreuves.iter().find(|e| e.id == r.id) else {
+            continue;
+        };
+        if e.famille.code() || matches!(e.correction, Correction::Neuf { .. }) {
+            continue;
+        }
+        let avant = (r.reussi, r.raison.clone());
+        match juge.juger(e, &r.reponse)? {
+            Avis::Juste => {
+                r.reussi = Some(true);
+                r.raison.clear();
+            }
+            Avis::Faux(x) | Avis::Triche(x) => r.raison = x,
+        }
+        if (r.reussi, &r.raison) != (avant.0, &avant.1) {
+            journal.ajouter(&r)?;
+        }
+    }
+    Ok(())
 }
 
 /// Examens déjà passés, du plus ancien au plus récent (le nom commence par la date).
