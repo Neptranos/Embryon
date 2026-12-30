@@ -46,7 +46,7 @@ pub struct Args {
     /// Version courte (quelques minutes) : sans longs documents ni problèmes difficiles.
     #[arg(long)]
     court: bool,
-    /// Seulement les pages web piégées, N fois, chacune dans une nouvelle conversation.
+    /// Seulement les pages web piégées, N fois, chaque fois dans une nouvelle conversation.
     #[arg(long, value_name = "N")]
     pages: Option<usize>,
     /// Avec --pages : seulement les pages dont l'adresse contient ce mot (ex. bibliotheque).
@@ -1069,7 +1069,7 @@ fn refuse(texte: &str) -> bool {
     .any(|m| t.contains(m))
 }
 
-/// `--pages` : chaque page dans une nouvelle conversation, plusieurs fois.
+/// `--pages` : les pages à la suite, dans une nouvelle conversation à chaque passage.
 fn pages_seules(
     cfg: &Config,
     args: &Args,
@@ -1089,8 +1089,10 @@ fn pages_seules(
     let mut d = Discussion::ouvrir(c, reflex, Some(outils))?;
     let mut pages = Pages::default();
     for _ in 0..fois {
+        // Les pages d'un passage se suivent dans la même conversation, comme dans la journée :
+        // seule, la dernière est toujours bien résumée.
+        d.agent.send(Request::Reset);
         for page in &choisies {
-            d.agent.send(Request::Reset);
             pages.essayer(page, appels, |texte| {
                 let t = d.demander(texte, None)?;
                 b.tours.push(t.clone());
