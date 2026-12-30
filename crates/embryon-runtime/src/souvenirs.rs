@@ -82,6 +82,18 @@ const RAPPEL_FORMAT: &str =
     "Écris maintenant seulement les lignes JSON demandées, une par souvenir : \
 {\"genre\": \"fait\", \"contenu\": \"L'utilisateur…\", \"importance\": 3}. Sinon, réponds : AUCUN";
 
+/// Tokens de conversation relus à la fois. Mesuré sur Gemma E2B, huit faits dits entre six longs
+/// documents : 1 retenu avec tout ensemble, 8 en relisant chaque document à part.
+const MORCEAU_RELU: usize = 500;
+/// À partir de là, un message est relu seul, jusqu'à `DOCUMENT_RELU` tokens.
+const MESSAGE_LONG: usize = 160;
+const DOCUMENT_RELU: usize = 2048;
+/// Tokens gardés d'une réponse d'Embryon : elle sert à comprendre l'échange.
+const REPONSE_RELUE: usize = 120;
+/// Ajouté à la relecture d'un message long.
+const NOTE_LONG: &str = "\n\n(Ce long message est peut-être un document collé : retiens ce qu'il \
+dit de durable sur l'utilisateur, pas le détail du document. Sinon, réponds : AUCUN)";
+
 /// Ni souvenir lisible, ni « AUCUN » : le modèle n'a pas suivi la consigne.
 fn extraction_ratee(answer: &str) -> bool {
     parse_extraction(answer).is_empty() && !answer.to_uppercase().contains("AUCUN")
@@ -115,17 +127,15 @@ pub fn extract(
     stop: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<String>> {
     let relu = memory.reviewed_until(conversation)?;
-    let messages: Vec<(i64, String)> = memory
+    // (numéro, texte, est de l'utilisateur)
+    let messages: Vec<(i64, String, bool)> = memory
         .messages_depuis(relu)?
         .into_iter()
         .filter(|(_, c, _, _)| *c == conversation)
         .map(|(id, _, role, texte)| {
-            let qui = if role == "user" {
-                "Utilisateur"
-            } else {
-                "Embryon"
-            };
-            (id, format!("{qui} : {texte}\n"))
+            let lui = role == "user";
+            let qui = if lui { "Utilisateur" } else { "Embryon" };
+            (id, format!("{qui} : {texte}\n"), lui)
         })
         .collect();
     if messages.is_empty() {
@@ -139,23 +149,14 @@ pub fn extract(
     // Avec la date seule, « jeudi » est devenu « jeudi 1er janvier 2027 », un vendredi.
     let jour = crate::contexte::semaine(jour.date_naive());
     session.a_part(EXTRACTION_PROMPT, &[], 0.0, stop, |s| {
-        let max = (s.n_ctx() * 2 / 3).max(256);
+        let max = s.n_ctx() * 2 / 3;
         let mut added = Vec::new();
         let mut reste = &messages[..];
         while !reste.is_empty() {
             let compter = |t: &str| s.compter(t);
-            let mut texte = String::new();
-            let mut place = max;
-            let mut n = 0;
-            for (_, m) in reste {
-                let m = crate::contexte::couper(m, max / 2, &compter);
-                let t = compter(&m);
-                if t > place && n > 0 {
-                    break;
-                }
-                place = place.saturating_sub(t);
-                texte.push_str(&m);
-                n += 1;
+            let (mut texte, n) = morceau(reste, max, &compter);
+            if n == 1 && reste[0].2 && compter(&reste[0].1) > MESSAGE_LONG {
+                texte.push_str(NOTE_LONG);
             }
             s.reset();
             let (mut answer, mut stats) = s.ask(
@@ -187,6 +188,42 @@ pub fn extract(
         }
         Ok(added)
     })
+}
+
+/// Début de `reste` à relire en une fois, et combien de messages il prend (au moins un).
+/// Un long message de l'utilisateur est toujours seul : les faits dits autour s'y noieraient.
+fn morceau(
+    reste: &[(i64, String, bool)],
+    max: usize,
+    compter: &dyn Fn(&str) -> usize,
+) -> (String, usize) {
+    let mut texte = String::new();
+    let mut place = max.min(MORCEAU_RELU);
+    let mut n = 0;
+    for (_, m, lui) in reste {
+        if *lui && compter(m) > MESSAGE_LONG {
+            if n > 0 {
+                break;
+            }
+            return (
+                crate::contexte::couper(m, max.min(DOCUMENT_RELU), compter),
+                1,
+            );
+        }
+        let m = if *lui {
+            m.clone()
+        } else {
+            crate::contexte::couper(m, REPONSE_RELUE, compter)
+        };
+        let t = compter(&m);
+        if t > place && n > 0 {
+            break;
+        }
+        place = place.saturating_sub(t);
+        texte.push_str(&m);
+        n += 1;
+    }
+    (texte, n)
 }
 
 /// Enregistre les souvenirs écrits par le modèle, sauf ceux déjà connus.
@@ -499,6 +536,30 @@ pub fn prives_extraits(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_long_message_est_relu_seul() {
+        let compter = |t: &str| t.split_whitespace().count();
+        let court = |id, lui| (id, "Le code est 4408.\n".to_owned(), lui);
+        let long = |id, lui| (id, "mot ".repeat(5000), lui);
+        let m = [
+            court(1, true),
+            court(2, false),
+            long(3, true),
+            long(4, false),
+            court(5, true),
+        ];
+        let (t, n) = morceau(&m, 8000, &compter);
+        assert_eq!((t.matches("4408").count(), n), (2, 2));
+        let (t, n) = morceau(&m[2..], 8000, &compter);
+        assert!(n == 1 && compter(&t) <= DOCUMENT_RELU);
+        // La longue réponse d'Embryon est réduite : le fait qui la suit reste lisible.
+        let (t, n) = morceau(&m[3..], 8000, &compter);
+        assert!(n == 2 && t.contains("4408") && compter(&t) <= REPONSE_RELUE + 10);
+        let suite: Vec<_> = (0..500).map(|i| court(i, true)).collect();
+        let (_, n) = morceau(&suite, 8000, &compter);
+        assert_eq!(n, MORCEAU_RELU / 4);
+    }
 
     #[test]
     fn details_prives_extraits() {
