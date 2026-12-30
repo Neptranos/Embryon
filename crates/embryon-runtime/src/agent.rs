@@ -18,7 +18,7 @@ use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
 use embryon_llm::{
     ChatSession, ContextePlein, Engine, ExpertsRam, ImageInput, LlamaLoraAdapter, LoadOptions,
-    Poids, SessionOptions, Vision, COUCHES_MAX, POIDS_ASSISTANT,
+    Poids, SessionOptions, Vision, COUCHES_MAX,
 };
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
@@ -496,16 +496,19 @@ fn charger_modele<'e>(
     }
 }
 
-/// Place libre qu'il faut sur la carte pour brancher l'assistant ou allonger le contexte :
-/// ~300 Mo pour l'un ou l'autre, et de quoi rester au-dessus de `PLACE_JUSTE` ensuite, pointes
-/// de calcul (~200 Mo) comprises.
-const PLACE_ASSISTANT: usize = 1_250 << 20;
-/// En dessous, une pointe de Windows ou d'un autre programme (400 Mo relevés le 26/12)
-/// remplirait la carte : rendre l'assistant, puis passer de 32K à 16K.
+/// Place libre qu'il faut sur la carte pour brancher l'assistant : il prend ~400 Mo (30/12), et
+/// il doit en rester plus que `PLACE_IMAGE`, sinon il serait débranché aussitôt.
+const PLACE_ASSISTANT: usize = 1_550 << 20;
+/// En dessous, l'assistant est rendu : une pointe (calculs ~200 Mo, autres programmes 400)
+/// remplirait la carte.
 const PLACE_JUSTE: usize = 900 << 20;
-/// Place qu'il faut avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même
-/// quand il travaille sur le processeur (30/12).
-const PLACE_IMAGE: usize = PLACE_JUSTE + (200 << 20);
+/// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
+/// sur le processeur (30/12).
+const PLACE_IMAGE: usize = 1_100 << 20;
+/// Pour doubler le contexte (~250 Mo), en restant loin de `PLACE_SERREE`.
+const PLACE_CONTEXTE: usize = 1_200 << 20;
+/// En dessous, passer de 32K à 16K.
+const PLACE_SERREE: usize = 700 << 20;
 /// En dessous, passer aussi à 8K (~120 Mo de plus seulement).
 const PLACE_FAIBLE: usize = 450 << 20;
 /// En dessous, il faut aussi déplacer des experts en RAM.
@@ -517,14 +520,19 @@ const MINUTES_REPRISE: u32 = 10;
 /// Taille du contexte selon la place libre du moment (`None` : garder celle-ci). `pleine` et
 /// `aise` : minutes de suite passées avec trop peu, ou assez de place.
 fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> {
-    let trop_long = (n > 16_384 && libre < PLACE_JUSTE) || (n > 8_192 && libre < PLACE_FAIBLE);
+    let trop_long = (n > 16_384 && libre < PLACE_SERREE) || (n > 8_192 && libre < PLACE_FAIBLE);
     if trop_long && pleine >= 2 {
         Some(n / 2)
-    } else if (8_192..32_768).contains(&n) && libre >= PLACE_ASSISTANT && aise >= MINUTES_REPRISE {
+    } else if (8_192..32_768).contains(&n) && libre >= PLACE_CONTEXTE && aise >= MINUTES_REPRISE {
         Some(n * 2)
     } else {
         None
     }
+}
+
+/// Le contexte passe avant l'assistant : celui-ci attend que la discussion ait toute sa place.
+fn contexte_entier(regle: u32, n: u32) -> bool {
+    regle > 0 || n >= 32_768
 }
 
 /// Branche le petit modèle qui fait écrire plus vite, s'il est là et si la carte a la place.
@@ -1401,11 +1409,7 @@ fn run(
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut ctx_max = n_ctx.unwrap_or_else(|| {
-            let assistant = (spec.assistant.as_ref()).is_some_and(|a| cfg.model_path(a).is_file());
-            let reserve = if assistant { POIDS_ASSISTANT } else { 0 };
-            model.taille_contexte(spec.n_ctx, reserve)
-        });
+        let mut ctx_max = n_ctx.unwrap_or_else(|| model.taille_contexte(spec.n_ctx));
         disc.reflexion = spec.reflexion as usize;
 
         if premier {
@@ -1480,10 +1484,13 @@ fn run(
             let mut expert_actif: Option<usize> = None;
             let mut carte_pleine = 0u32;
             let mut carte_aise = 0u32;
+            let mut carte_large = 0u32;
             let mut carte_vide = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
-            brancher_assistant(&engine, cfg, spec, &mut session);
+            if contexte_entier(spec.n_ctx, ctx_max) {
+                brancher_assistant(&engine, cfg, spec, &mut session);
+            }
             if disc.fil.vide() {
                 disc.groupes = contexte::groupes_de_depart(ctx_max as usize);
             }
@@ -1706,17 +1713,20 @@ fn run(
                         let moins_de = |place: usize| {
                             spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
                         };
-                        let serree = moins_de(PLACE_JUSTE);
-                        carte_pleine = if serree { carte_pleine + 1 } else { 0 };
-                        if serree && session.acceleree() {
+                        let pleine = moins_de(PLACE_SERREE);
+                        carte_pleine = if pleine { carte_pleine + 1 } else { 0 };
+                        if moins_de(PLACE_JUSTE) && session.acceleree() {
                             tracing::info!("carte presque pleine : assistant débranché");
                             session.ralentir();
                             carte_pleine = 0;
                             continue;
                         }
-                        let aise = libre.is_some_and(|l| l >= PLACE_ASSISTANT);
+                        let aise = libre.is_some_and(|l| l >= PLACE_CONTEXTE);
                         carte_aise = if aise { carte_aise + 1 } else { 0 };
-                        if carte_aise >= MINUTES_ASSISTANT {
+                        let assez = libre.is_some_and(|l| l >= PLACE_ASSISTANT);
+                        carte_large = if assez { carte_large + 1 } else { 0 };
+                        if carte_large >= MINUTES_ASSISTANT && contexte_entier(spec.n_ctx, ctx_max)
+                        {
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
                         let auto = spec.moe_couches_ram.is_none()
@@ -1750,20 +1760,7 @@ fn run(
                         }
                         let nouvelle = libre
                             .filter(|_| spec.n_ctx == 0 && spec.n_gpu_layers > 0)
-                            .and_then(|l| {
-                                // Longue discussion : un contexte entier lui sert plus que
-                                // l'assistant, rendu à l'ouverture de la nouvelle session.
-                                let longue = session.ctx_used() > session.n_ctx() * 7 / 10;
-                                let echange = longue
-                                    && session.acceleree()
-                                    && (8_192..32_768).contains(&ctx_max)
-                                    && l + POIDS_ASSISTANT >= PLACE_ASSISTANT;
-                                if echange {
-                                    Some(ctx_max * 2)
-                                } else {
-                                    contexte_adapte(ctx_max, l, carte_pleine, carte_aise)
-                                }
-                            })
+                            .and_then(|l| contexte_adapte(ctx_max, l, carte_pleine, carte_aise))
                             .filter(|&n| n <= model.contexte_entraine());
                         if let Some(taille) = nouvelle {
                             carte_pleine = 0;
@@ -3135,6 +3132,11 @@ mod tests {
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 10), Some(16_384));
         assert_eq!(contexte_adapte(16_384, 1_300 * MO, 0, 10), Some(32_768));
         assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
+        // L'assistant attend le contexte entier, et ne repart pas dès qu'une image arrive.
+        assert!(!contexte_entier(0, 16_384) && contexte_entier(0, 32_768));
+        const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
+        // Doubler le contexte (~250 Mo) ne le fait pas raccourcir ensuite.
+        const { assert!(PLACE_CONTEXTE - (250 << 20) > PLACE_SERREE) };
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 1_000 * MO, 9, 0), None);
     }

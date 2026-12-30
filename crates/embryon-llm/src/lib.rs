@@ -21,7 +21,7 @@ pub use chat::{
 pub use embed::Embedder;
 pub use engine::{
     noter_arrets, ram_libre, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier,
-    SessionOptions, POIDS_ASSISTANT,
+    SessionOptions,
 };
 pub use format::Famille;
 pub use llama_cpp_2::model::LlamaLoraAdapter;

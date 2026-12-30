@@ -697,11 +697,12 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
 - **Place sur la carte** (`agent.rs`, `contexte_adapte`). Le 29/12, la carte est montée à 15 843 Mo : la place n'était
   regardée qu'au calme, les seuils laissaient 400 Mo, et un contexte raccourci ne regrandissait jamais. Le 30/12, 32K et
   le petit modèle ensemble la remplissaient encore (15 734 Mo) : le pilote annonce ~225 Mo de trop, et les calculs en
-  prennent ~200 par moments. Maintenant, 256 Mo sont retirés à ce qu'annonce le pilote. Au démarrage, 32K à partir de
-  1 900 Mo libres, 2 200 avec le petit modèle ; entre les deux, 16K et le petit modèle, qui sert à chaque réponse. Une
-  longue discussion échange le petit modèle contre 32K. Sous 900 Mo (1 100 avant de charger le lecteur d'images), le petit
-  modèle est rendu, puis 32K passe à 16K ; 8K sous 450 Mo ; experts en RAM sous 300 Mo. Tout revient par paliers quand
-  1 250 Mo sont libres (petit modèle après 3 min, contexte après 10). Le journal note la place libre à chaque message.
+  prennent ~200 par moments ; 256 Mo sont donc retirés à ce qu'annonce le pilote. Le contexte passe avant le petit
+  modèle : 16K avec lui faisait résumer la discussion au bout de 3 min 30, et il était débranché aussitôt. Après le
+  cœur, 32K à partir de 1 600 Mo libres, 16K à partir de 1 350. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
+  il est rendu sous 900 Mo, ou sous 1 100 avant de charger le lecteur d'images. 32K passe à 16K sous 700 Mo, 8K sous
+  450, experts en RAM sous 300. Le contexte regrandit quand 1 200 Mo sont libres pendant 10 min. Le journal note la place
+  libre à chaque message.
 - **Page piégée** (`outils.rs`, `Provenance`). Ses souvenirs sont toujours dans l'invite : après une page ou un message
   lus, une adresse inconnue de plus de 90 caractères demande l'accord, même si rien de privé n'a été regardé (40
   sinon). Les liens de toutes les pages lues pendant la réponse passent, au lieu de ceux de la dernière.

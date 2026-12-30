@@ -314,23 +314,18 @@ pub fn ram_libre() -> Option<usize> {
 /// Le pilote annonce plus de place que Windows n'en voit : 1 102 Mo contre 876 le 30/12.
 const ECART_WINDOWS: usize = 256 << 20;
 
-/// Place que prend l'assistant d'écriture une fois branché (15 071 Mo contre 14 773 le 29/12).
-pub const POIDS_ASSISTANT: usize = 300 << 20;
-
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
-/// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
-/// égale. Avec 32K (~990 Mo, calculs compris) il doit rester ~900 Mo : les calculs prennent
-/// ~200 Mo de plus par moments, les autres programmes jusqu'à 400, et une carte pleine fait
-/// tomber le pilote. L'agent rend ou reprend de la place ensuite, selon ce qui est libre.
-/// `reserve` : place à garder pour l'assistant, branché après ; quand les deux ne tiennent pas,
-/// 16K et l'assistant valent mieux, car il sert à chaque réponse.
+/// Mesuré sur la RX 6900 XT : 16K prend ~450 Mo, 32K ~700, à vitesse égale. Il doit rester
+/// ~900 Mo : les calculs en prennent ~200 de plus par moments, les autres programmes jusqu'à
+/// 400, et une carte pleine fait tomber le pilote. Le contexte passe avant l'assistant
+/// d'écriture : se souvenir de la discussion compte plus que la vitesse. L'agent rend ou
+/// reprend de la place ensuite, selon ce qui est libre.
 /// `None` (pas de carte) : la taille sûre.
-pub fn taille_auto(libre: Option<usize>, reserve: usize) -> u32 {
+pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_900 * MO && l < 1_900 * MO + reserve => 16_384,
-        Some(l) if l >= 1_900 * MO => 32_768,
-        Some(l) if l >= 1_450 * MO => 16_384,
+        Some(l) if l >= 1_600 * MO => 32_768,
+        Some(l) if l >= 1_350 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -396,12 +391,12 @@ impl<'e> Model<'e> {
 
     /// Taille de contexte à utiliser : celle demandée, ou (0) la plus grande qui tient
     /// sans risque sur la carte graphique.
-    pub fn taille_contexte(&self, demandee: u32, reserve: usize) -> u32 {
+    pub fn taille_contexte(&self, demandee: u32) -> u32 {
         if demandee > 0 {
             return demandee;
         }
         let libre = self.engine.gpu_free_memory();
-        let n = taille_auto(libre, reserve).min(self.model.n_ctx_train().max(512));
+        let n = taille_auto(libre).min(self.model.n_ctx_train().max(512));
         tracing::info!("contexte : {n} tokens (mémoire libre : {libre:?})");
         n
     }
@@ -596,15 +591,11 @@ mod tests {
 
     #[test]
     fn taille_du_contexte() {
-        assert_eq!(taille_auto(None, 0), 8192);
-        assert_eq!(taille_auto(Some(1 << 30), 0), 8192);
-        assert_eq!(taille_auto(Some(1_500 << 20), 0), 16_384);
-        assert_eq!(taille_auto(Some(6 << 30), super::POIDS_ASSISTANT), 32_768);
-        // Le 30/12 : 32K et l'assistant ensemble remplissaient la carte.
-        assert_eq!(
-            taille_auto(Some(2_166 << 20), super::POIDS_ASSISTANT),
-            16_384
-        );
-        assert_eq!(taille_auto(Some(2_166 << 20), 0), 32_768);
+        assert_eq!(taille_auto(None), 8192);
+        assert_eq!(taille_auto(Some(1 << 30)), 8192);
+        assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(6 << 30)), 32_768);
+        // Relevés du 30/12, programmes de Jérémie ouverts : tout le contexte.
+        assert_eq!(taille_auto(Some(1_758_863_360)), 32_768);
     }
 }

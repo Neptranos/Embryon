@@ -430,7 +430,7 @@ fn essai_agent(
         println!("  (outil avec image sauté)");
     } else {
         let r = a.demander(
-            "Regarde mon écran : quel nombre et quelle couleur y vois-tu ?",
+            "Regarde mon écran : quel nombre y vois-tu, et de quelle couleur est le cercle ?",
             None,
         )?;
         verdicts.push((
