@@ -799,3 +799,13 @@ la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, sou
   reprendre aux autres. `embryon_core::carte` lit le compteur du gestionnaire des tâches ; les seuils sont en Mo réels. Sous
   500 Mo pendant deux minutes, le contexte baisse d'un palier (90 Mo) si les paliers suffisent. Sinon il reste entier et trois
   couches d'experts passent en mémoire vive (environ 1 Go, mais écriture plus lente), jusqu'à ce que la place revienne.
+
+**Marge sur la carte relevée.** Avec un autre programme gourmand, le contexte de 32 768 montait la carte
+à 15 803 Mo. Il faut maintenant 1 550 Mo libres avant de l'ouvrir (il en reste environ 800 ensuite), et
+la baisse commence sous 750 Mo au lieu de 500. Quand raccourcir le contexte ne suffit pas, seules les
+couches d'experts nécessaires pour retrouver 1 300 Mo vont en mémoire vive, au lieu de trois d'office.
+Tout revient quand la place revient. La vitesse avec ces couches en mémoire vive reste à mesurer.
+
+**Un message n'attend plus la fin d'une pensée de fond.** La lecture d'une consigne « à part » ne
+regardait pas l'arrêt : seule l'écriture s'interrompait. Elle s'arrête maintenant entre deux lots.
+Cause probable des 10 s d'attente après un redémarrage, à confirmer sur le PC.

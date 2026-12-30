@@ -453,6 +453,7 @@ fn penser(
         s.ask(invite, max, |_| {})
     })?;
     Ok(if stats.interrompue {
+        tracing::info!("elle laisse sa pensée : Jérémie arrive");
         String::new()
     } else {
         texte

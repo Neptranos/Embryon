@@ -45,6 +45,11 @@ const EMPTY_THOUGHT: &str = "<|channel>thought\n<channel|>";
 /// Place minimale à garder pour la réponse, en tokens.
 const RESERVE_MIN: usize = 256;
 
+/// Lecture d'une pensée de fond arrêtée parce que Jérémie écrit.
+#[derive(Debug, thiserror::Error)]
+#[error("lecture arrêtée")]
+struct LectureArretee;
+
 /// Le message n'entre plus dans le contexte : à l'appelant de résumer puis de reprendre.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("contexte plein ({voulu} tokens pour {n_ctx})")]
@@ -859,6 +864,10 @@ impl<'m> ChatSession<'m> {
     fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
         for chunk in tokens.chunks(self.n_batch) {
+            // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
+            if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                return Err(LectureArretee.into());
+            }
             batch.clear();
             let last = chunk.len() - 1;
             for (i, &tok) in chunk.iter().enumerate() {
@@ -1133,7 +1142,19 @@ impl<'m> ChatSession<'m> {
 
         // Lecture du message (de ce qui n'en a pas été lu d'avance).
         let t0 = Instant::now();
-        let dernier = self.lire(&tokens[lus..])?;
+        let dernier = match self.lire(&tokens[lus..]) {
+            Ok(d) => d,
+            Err(e) if e.is::<LectureArretee>() => {
+                return Ok((
+                    String::new(),
+                    GenStats {
+                        interrompue: true,
+                        ..GenStats::default()
+                    },
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(tokens.len(), prompt_s, dernier, max_tokens, on_text)
     }

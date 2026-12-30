@@ -500,22 +500,23 @@ fn charger_modele<'e>(
 
 /// Place libre qu'il faut sur la carte pour brancher l'assistant : il prend ~400 Mo (30/12), et
 /// il doit en rester plus que `PLACE_IMAGE`, sinon il serait débranché aussitôt.
-const PLACE_ASSISTANT: usize = 1_250 << 20;
+const PLACE_ASSISTANT: usize = 1_500 << 20;
 /// En dessous, l'assistant est rendu : une pointe (calculs, autres programmes) de 400 Mo
 /// remplirait presque la carte.
-const PLACE_JUSTE: usize = 600 << 20;
+const PLACE_JUSTE: usize = 850 << 20;
 /// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
 /// sur le processeur (30/12).
-const PLACE_IMAGE: usize = 800 << 20;
+const PLACE_IMAGE: usize = 1_050 << 20;
 /// Pour un palier de contexte en plus, en restant loin de `PLACE_SERREE`.
-const PLACE_CONTEXTE: usize = 750 << 20;
-/// En dessous, il faut rendre de la place : le contexte d'abord, s'il suffit.
-const PLACE_SERREE: usize = 500 << 20;
+const PLACE_CONTEXTE: usize = 950 << 20;
+/// En dessous, il faut rendre de la place : le contexte d'abord, s'il suffit. Un autre programme
+/// prend parfois 200 Mo d'un coup (30/12), et une carte pleine fait tomber le pilote.
+const PLACE_SERREE: usize = 750 << 20;
+/// Place à retrouver quand des experts partent en mémoire vive : de quoi rouvrir tout le
+/// contexte et rester loin de `PLACE_SERREE`.
+const PLACE_VOULUE: usize = 1_300 << 20;
 /// Ce que rend un palier de contexte (90 Mo mesurés de 32K à 24K, le 30/12).
 const GAIN_PALIER: usize = 90 << 20;
-/// En dessous, ou quand tous les paliers n'y suffiraient pas, des experts vont en mémoire vive :
-/// bien plus de place, mais une écriture plus lente.
-const PLACE_CRITIQUE: usize = 300 << 20;
 /// Minutes de suite où la place doit être là avant de la reprendre.
 const MINUTES_ASSISTANT: u32 = 3;
 const MINUTES_REPRISE: u32 = 10;
@@ -538,10 +539,19 @@ fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> 
     }
 }
 
-/// Raccourcir le contexte rendrait-il assez de place ? Sinon, le couper ne servirait à rien.
+/// Couches d'experts à laisser en mémoire vive pour rendre `manque` octets de plus à la carte.
+fn couches_pour(poids: &Poids, deja: u32, manque: usize) -> u32 {
+    let avant = poids.experts_des_couches(deja);
+    (deja + 1..COUCHES_MAX)
+        .find(|n| poids.experts_des_couches(*n) - avant >= manque)
+        .unwrap_or(COUCHES_MAX)
+}
+
+/// Raccourcir le contexte rendrait-il assez de place ? Sinon, le couper ne servirait à rien : des
+/// experts vont en mémoire vive, ce qui rend bien plus de place, mais ralentit l'écriture.
 fn paliers_suffisent(n: u32, libre: usize) -> bool {
     let restants = PALIERS.into_iter().filter(|p| *p < n).count();
-    libre >= PLACE_CRITIQUE && libre + restants * GAIN_PALIER >= PLACE_SERREE
+    libre + restants * GAIN_PALIER >= PLACE_SERREE
 }
 
 /// Le contexte passe avant l'assistant : celui-ci attend que la discussion ait toute sa place.
@@ -1784,6 +1794,10 @@ fn run(
                             // Sa naissance : personne ne parle, elle choisit la suite.
                             let choix =
                                 e.choisir(&mut session, &memory, &disc.charte, &signaux.arret)?;
+                            // Il a écrit pendant qu'elle y pensait : lui d'abord.
+                            if signaux.en_attente() && !choix.prenom_appris && !choix.pas.finie {
+                                continue;
+                            }
                             if choix.pas.actif() && !signaux.en_attente() {
                                 suites.push_back(crate::outils::Suite {
                                     note: choix.pas.note(),
@@ -1865,17 +1879,17 @@ fn run(
                         if (auto
                             && carte_pleine >= 2
                             && moins_de(PLACE_SERREE)
-                            && libre.is_some_and(|l| {
-                                l < PLACE_CRITIQUE
-                                    || spec.n_ctx == 0
-                                        && ctx_max > 8_192
-                                        && !paliers_suffisent(ctx_max, l)
-                            })
-                            && couches_ram + 3 < COUCHES_MAX)
+                            && libre
+                                .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
+                            && couches_ram < COUCHES_MAX)
                             || carte_vide >= 10
                         {
                             if !large {
-                                couches_min = couches_ram + 3;
+                                couches_min = couches_pour(
+                                    &poids,
+                                    couches_ram,
+                                    PLACE_VOULUE.saturating_sub(libre.unwrap_or(0)),
+                                );
                             }
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
@@ -3297,13 +3311,13 @@ mod tests {
     fn le_contexte_suit_la_place_libre() {
         const MO: usize = 1 << 20;
         // Une pointe d'une minute ne change rien ; deux minutes de suite, si.
-        assert_eq!(contexte_adapte(32_768, 400 * MO, 1, 0), None);
-        assert_eq!(contexte_adapte(32_768, 400 * MO, 2, 0), Some(24_576));
-        assert_eq!(contexte_adapte(24_576, 450 * MO, 2, 0), Some(16_384));
+        assert_eq!(contexte_adapte(32_768, 650 * MO, 1, 0), None);
+        assert_eq!(contexte_adapte(32_768, 650 * MO, 2, 0), Some(24_576));
+        assert_eq!(contexte_adapte(24_576, 700 * MO, 2, 0), Some(16_384));
         assert_eq!(contexte_adapte(8_192, 0, 9, 0), None);
         // Les paliers ne rendraient pas assez : le contexte reste entier, des experts partent.
-        assert_eq!(contexte_adapte(32_768, 250 * MO, 9, 0), None);
-        assert!(!paliers_suffisent(16_384, 350 * MO) && paliers_suffisent(32_768, 350 * MO));
+        assert_eq!(contexte_adapte(32_768, 450 * MO, 9, 0), None);
+        assert!(!paliers_suffisent(16_384, 600 * MO) && paliers_suffisent(32_768, 600 * MO));
         // La place revient : il reprend sa taille, par paliers.
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 9), None);
         assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 10), Some(16_384));
@@ -3316,7 +3330,7 @@ mod tests {
         // Un palier de plus ne le fait pas raccourcir ensuite.
         const { assert!(PLACE_CONTEXTE - GAIN_PALIER > PLACE_SERREE) };
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
-        assert_eq!(contexte_adapte(16_384, 600 * MO, 9, 0), None);
+        assert_eq!(contexte_adapte(16_384, 850 * MO, 9, 0), None);
     }
 
     fn message() -> Request {

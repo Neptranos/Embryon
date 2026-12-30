@@ -121,6 +121,20 @@ fn invite_gardee_meme_reponse() {
                 .unwrap();
                 s.reset();
             }
+            if i == 2 {
+                // Une pensée de fond arrêtée pendant sa lecture ne lit rien et n'abîme rien.
+                s.ask(a, 5, |_| {}).unwrap();
+                let occupe = s.ctx_used();
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let (texte, stats) = s
+                    .a_part(&"Autre consigne. ".repeat(80), &[], 0.0, Some(stop), |s| {
+                        s.ask("Va.", 10, |_| {})
+                    })
+                    .unwrap();
+                assert!(texte.is_empty() && stats.interrompue && stats.prompt_tokens == 0);
+                assert_eq!(s.ctx_used(), occupe);
+                s.reset();
+            }
             assert_eq!(s.ask(m, 40, |_| {}).unwrap().0, neuve(m), "{nom}, {i}");
             assert!(s.ctx_used() > 1000);
         }

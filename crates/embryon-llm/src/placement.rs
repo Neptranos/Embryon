@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use llama_cpp_2::gguf::GgufContext;
 
 const MO: u64 = 1 << 20;
-/// Place qui suffit à côté du modèle : petit contexte et calculs.
-const PLACE_SERREE: u64 = 1_150 * MO;
+/// Place qui suffit à côté du modèle : petit contexte (480 Mo) et calculs, avec 800 Mo réels encore libres.
+const PLACE_SERREE: u64 = 1_370 * MO;
 /// Place visée quand des couches vont de toute façon en mémoire vive.
 const PLACE_A_L_AISE: u64 = 2_200 * MO;
 /// Mémoire vive à laisser au reste (Windows, voix, navigateur) quand on y met des experts.

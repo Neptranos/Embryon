@@ -334,9 +334,9 @@ const ECART_WINDOWS: usize = 600 << 20;
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_250 * MO => 32_768,
-        Some(l) if l >= 1_150 * MO => 24_576,
-        Some(l) if l >= 1_050 * MO => 16_384,
+        Some(l) if l >= 1_550 * MO => 32_768,
+        Some(l) if l >= 1_460 * MO => 24_576,
+        Some(l) if l >= 1_370 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -604,10 +604,10 @@ mod tests {
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_100 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_400 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
-        // Ouvrir 32K prend environ 750 Mo : il doit rester 500 Mo réels.
-        assert_eq!(taille_auto(Some(1_300 << 20)), 32_768);
-        assert_eq!(taille_auto(Some(1_200 << 20)), 24_576);
+        // Ouvrir 32K prend environ 750 Mo : il doit rester 800 Mo réels.
+        assert_eq!(taille_auto(Some(1_600 << 20)), 32_768);
+        assert_eq!(taille_auto(Some(1_500 << 20)), 24_576);
     }
 }
