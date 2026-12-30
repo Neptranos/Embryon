@@ -69,7 +69,7 @@ Une fenêtre fermée au milieu ne perd rien : l'état est dans le coffre.
 | Où | Quoi |
 |---|---|
 | `embryon-runtime/src/naissance.rs` | `Eveil` : invite, prénom, moments de silence (20 s, puis la pause qu'elle choisit), premier souvenir ; `renaitre` : place, coffre neuf, effacement |
-| `embryon-runtime/src/agent.rs` | `Create { naissance }`, `NouvelleNaissance`, `Event::Naissance` ; son envie devient une `Suite`, donc avec ses vrais outils et les mêmes cartes d'accord |
+| `embryon-runtime/src/agent.rs` et `agent/messages.rs` | `Create { naissance }`, `NouvelleNaissance`, `Event::Naissance` ; son envie devient une `Suite`, donc avec ses vrais outils et les mêmes cartes d'accord |
 | `embryon-voice/src/apprise.rs` | regroupe les extraits d'une même voix pour `VoicePrint::enroll` |
 | `embryon-voice/src/session.rs` | `premier_reveil` : c'est elle qui répond au premier « Réveille-toi » ; `retenir_voix` : seule une demande acceptée par la fenêtre déverrouillée sert à apprendre sa voix |
 | `apps/embryon-ui` | écran du mot de passe, ce qui l'entoure (`environnement`), ce qu'elle dit d'elle-même lu à voix haute si l'écoute est éveillée |

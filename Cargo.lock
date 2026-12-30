@@ -2117,7 +2117,6 @@ dependencies = [
  "embryon-naissance",
  "embryon-runtime",
  "rpassword",
- "serde",
  "serde_json",
  "sysinfo",
  "tracing",
@@ -2146,7 +2145,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "tracing-subscriber",
  "tungstenite",
 ]
 
@@ -2214,7 +2212,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "embryon-core",
  "embryon-sandbox",
  "flate2",
  "serde",
@@ -2228,7 +2225,6 @@ name = "embryon-images"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "tracing",
 ]
 
 [[package]]
@@ -2301,7 +2297,6 @@ dependencies = [
  "btleplug",
  "chrono",
  "cpal",
- "embryon-core",
  "image",
  "mdns-sd",
  "nokhwa",
@@ -2434,8 +2429,6 @@ dependencies = [
  "embryon-runtime",
  "embryon-voice",
  "rpassword",
- "serde_json",
- "tracing",
  "tracing-subscriber",
 ]
 

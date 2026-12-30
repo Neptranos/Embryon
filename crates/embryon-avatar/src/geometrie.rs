@@ -88,8 +88,4 @@ impl Rect {
             p.y.clamp(self.y + my, self.y + self.h - my),
         )
     }
-    /// Point du rectangle le plus proche de `p`.
-    pub fn point_proche(&self, p: Vec2) -> Vec2 {
-        self.borner(p, 0.0)
-    }
 }

@@ -686,16 +686,6 @@ impl<'m> ChatSession<'m> {
         self.sampler.reset();
     }
 
-    /// Propose des outils au modèle (au format natif du modèle). À appeler avant le
-    /// premier message : les déclarations font partie de l'invite système.
-    pub fn set_tools(&mut self, tools: &[ToolSpec]) -> Result<()> {
-        if self.n_past > 0 {
-            bail!("les outils se déclarent avant le premier message");
-        }
-        self.outils = tools.to_vec();
-        Ok(())
-    }
-
     /// Ajoute des outils à une conversation commencée, sans la relire : ils sont annoncés par
     /// un tour du système avant le prochain message.
     pub fn ajouter_outils(&mut self, consignes: &str, outils: &[ToolSpec]) {

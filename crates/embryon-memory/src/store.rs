@@ -1286,6 +1286,87 @@ mod tests {
         assert!(Memory::open(&v).is_err());
     }
 
+    /// Le programme est tué au milieu du passage au nouveau format : au lancement suivant, rien
+    /// ne manque, et l'ancien coffre complet est dans les sauvegardes.
+    #[test]
+    fn mise_a_jour_tuee_en_route_ne_perd_rien() {
+        const ICI: &str = "EMBRYON_ESSAI_MISE_A_JOUR";
+        const N: i64 = 3_000;
+        register_sqlite_vec();
+        let ouvrir = |coffre: &Path| {
+            let v = Vault::open(coffre, "mot de passe").unwrap();
+            let c = Connection::open(coffre.join(DB_FILE)).unwrap();
+            c.pragma_update(None, "key", v.sqlcipher_key().as_str())
+                .unwrap();
+            c
+        };
+        if let Some(coffre) = std::env::var_os(ICI) {
+            // Le programme qui va mourir : tout est écrit, rien n'est validé.
+            let c = ouvrir(Path::new(&coffre));
+            c.pragma_update(None, "cache_size", 5).unwrap();
+            c.execute_batch("BEGIN").unwrap();
+            for sql in &MIGRATIONS[1..] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.execute_batch(
+                "UPDATE souvenirs SET jusqua = '2027-01-01', contenu = 'abîmé';
+                 UPDATE meta SET valeur = '3' WHERE cle = 'schema';",
+            )
+            .unwrap();
+            std::process::abort();
+        }
+        let racine = tempfile::tempdir().unwrap();
+        let coffre = racine.path().join("coffre");
+        let (v, _) =
+            Vault::create(&coffre, "mot de passe", KdfParams::insecure_for_tests()).unwrap();
+        {
+            // Un coffre au format 2, celui de la version précédente d'Embryon.
+            let c = ouvrir(&coffre);
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+            Memory::creer_v1(&c).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(&format!(
+                "INSERT INTO meta VALUES ('schema', '2');
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {N})
+                 INSERT INTO souvenirs(genre, contenu, cree)
+                 SELECT 'fait', 'Souvenir ' || i || hex(randomblob(200)), '2026-12-16' FROM n;"
+            ))
+            .unwrap();
+        }
+        let r = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["mise_a_jour_tuee_en_route_ne_perd_rien", "--nocapture"])
+            .env(ICI, &coffre)
+            .output()
+            .unwrap();
+        assert!(!r.status.success(), "il devait être tué");
+        let wal = coffre.join(format!("{DB_FILE}-wal"));
+        assert!(
+            wal.metadata().unwrap().len() > 100_000,
+            "rien n'était écrit"
+        );
+
+        let intacts = "SELECT count(*) FROM souvenirs WHERE contenu LIKE 'Souvenir %'";
+        let m = Memory::open(&v).unwrap();
+        assert_eq!(
+            m.meta("schema").unwrap().unwrap(),
+            SCHEMA_VERSION.to_string()
+        );
+        let n: i64 = m.conn.query_row(intacts, [], |r| r.get(0)).unwrap();
+        assert_eq!(n, N);
+        drop(m);
+        // La copie d'avant : au format 2, lisible par l'ancienne version, et complète.
+        let copies = crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre));
+        assert_eq!(copies.len(), 1);
+        let c = ouvrir(&copies[0]);
+        let n: i64 = c.query_row(intacts, [], |r| r.get(0)).unwrap();
+        let schema: String = c
+            .query_row("SELECT valeur FROM meta WHERE cle = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!((n, schema.as_str()), (N, "2"));
+    }
+
     #[test]
     fn journal_is_kept() {
         let (_dir, v) = setup();

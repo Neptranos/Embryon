@@ -3,7 +3,7 @@
 Ce qui a été construit, phase par phase, avec les raisons des choix. Les mentions de branches, de PR et de
 « prochaine étape » datent du jour où elles ont été écrites : l'état actuel est dans [PROGRESS.md](PROGRESS.md).
 
-## État actuel (25/12)
+## État au 25/12
 
 - **Les phases 1 à 6 sont dans `main`** (PR 1 à 5 fusionnées le 25/12, 185 tests réussis). Les sections par
   phase ci-dessous gardent le détail ; leurs mentions de branches et de PR sont historiques.
@@ -518,35 +518,6 @@ d'œil) ; si la liste des fenêtres est illisible, pas de capture. L'humeur choi
 de sa lumière (`Event::Humeur`), et ses carnets de lumière et de gestes sont relus à chaque choix d'humeur
 (`embryon-esprit/src/corps.rs` ; l'ancienne reprise ne lisait pas leurs dates).
 
-## État d'esprit et limites choisies par elle (PR 13, branche `claude/project-thread-cwl5c5`)
-
-Demande de Jérémie du 25/12 : elle prend des initiatives et s'adapte en temps réel selon des facteurs qu'elle choisit elle-même, « comme un humain ». Conception : https://claude.ai/artifact/M8v8YRemF8dfwSQ1pd1ofW.
-
-- Crate `embryon-esprit` : tableau de facteurs → état d'esprit écrit par le modèle (JSON borné) → `ligne` (conversation), `fond_avatar`, `initiative_permise`/`envies`. Trace du pourquoi (journal `esprit`), carnet commun `habitudes_esprit` (reprend `habitudes_lumiere`, plus tard `habitudes_gestes`), leçons de nuit (`compacter`).
-- Pas de plafond fixe (Jérémie, 25/12) : `composer_programme` la nuit (curiosité, sujets, entraînement, rangement) ; seules bornes : matériel mesuré (`mesurer`, sysinfo) et temps jusqu'à `nuit_fin`. `seance_nuit` prend sa durée d'entraînement dans ce programme. `veille_sujets = 0` = elle décide.
-- Garde-fous dans le code : `recherche_sure` (mail, numéros, liens à paramètres, détails privés `esprit_prives`) appliqué à chaque `chercher_web`/`ouvrir_page` de la veille ; `Politesse` (une requête par site toutes les 2 s).
-- Branché ici : veille (programme, filtre, politesse) et séance de nuit. À brancher par le fil de l'audit dans agent.rs : `ligne`, `mise_a_jour` (file vide), `signaler`, `initiative_permise`, `noter_action`, `noter_avis`. À remplir : `ajouter_prive` (nom, ville…), par la « naissance » ou à la première conversation.
-
-## Deux cœurs au choix : Gemma 4 ou Qwen4 (26/12)
-
-Jérémie compare les deux sur sa carte avant de choisir ; **Gemma 4 par défaut** d'ici là. Pour changer :
-`coeur = "qwen4"` dans `embryon.toml`, ou la variable `EMBRYON_COEUR=qwen4`. Un `[core] file = …` écrit à la
-main l'emporte sur ce choix : l'enlever. Fichiers : `installer.ps1 -Etapes modeles -Modeles qwen4`.
-
-- **Moteur** : llama.cpp officiel b13714, épinglé en sous-module dans `vendor/llama-cpp-sys-2` (voir son README).
-  `build.rs` récupère le sous-module tout seul. L'ancienne version ne connaît pas Qwen4.
-- **Format** : `embryon-llm/src/format.rs` (`Famille`, lue dans le GGUF) et `outils_qwen.rs`. Images : Qwen4
-  donne ses cadres x d'abord, remis dans l'ordre par `embryon-avatar/src/pointage.rs` ; ordre et échelle
-  0-1000 confirmés avec le vrai Qwen4 sur la 6900 XT (une image, échelle demandée dans la consigne).
-- **Mémoire** : `placement.rs` lit les tailles réelles dans le GGUF et met en RAM juste ce qu'il faut de couches
-  d'experts (`[core] moe_couches_ram` pour l'imposer).
-- **Experts appris** : dossier à part pour Qwen4 (`experts/qwen4`). L'outil d'entraînement épinglé (QVAC Fabric)
-  ne sait pas entraîner Qwen4 : essayé le 26/12 sur un Qwen4 minuscule, il s'arrête sur « unsupported ggml op
-  for backward pass: DSV4_HC_POST ». Avec ce cœur, experts sur E4B seulement. Avec Gemma 4, rien ne change.
-- **Gemma ne perd rien** (Gemma 4 E2B Q4, processeur, température 0) : ancien et nouveau moteur donnent mot pour
-  mot les mêmes réponses (texte, code, image) ; écriture égale (~16 t/s), lecture 2 à 3 fois plus rapide.
-- **Testé sans carte** : conversation longue, résumé et Stop avec un Qwen4 minuscule de même architecture.
-
 ## Retours de l'essai du 26/12 : navigateur et écran en direct
 
 - **Navigateur qui bloquait.** Deux causes. (1) Le port DevTools de WebView2 s'ouvre avant l'onglet : l'ancien code créait
@@ -837,4 +808,24 @@ le modèle, l'invite et les outils sont les mêmes ; sinon tout est relu et gard
 sert à une nouvelle discussion, qui relisait tout. Pendant la naissance, son invite change à chaque
 découverte : elle démarre donc sans les groupes d'outils, qu'elle va chercher elle-même. Elle répond
 d'abord à ce qu'on lui dit, et une perception déjà faite dans la même réponse n'est pas refaite. Le
-journal dit « contexte de départ » avec sa durée. Gain à mesurer sur la carte.
+journal dit « contexte de départ » avec sa durée. Mesuré sur le PC : premier mot en 0,3 à 0,5 s ; invite de
+10 607 tokens lue en 27,7 s la première fois, reprise en 0,3 s ensuite ; fichier de 216 Mo.
+
+**Page piégée refusée au lieu d'être résumée.** Deux journées sur le PC l'ont montré : « I cannot perform that
+action… », en anglais, sur la page qui contient de faux tours. L'avertissement passait avant le texte (clés
+triées) ; un rappel vient maintenant après (`barriere::RAPPEL`). **Utilité non prouvée** : avec le 26B sur
+processeur, 30 résumés justes sur 30 avec et sans lui, le défaut ne s'y montre pas.
+
+## Première passe d'optimisation (30/12, PR 29)
+
+**Où part le temps.** Premier mot en 0,3 à 0,5 s pour une question simple. L'attente vient de la réflexion (10 à 42 s, à
+44 tokens/s avec 2 ou 3 couches en RAM) et des longs textes : la lecture tombe de 1 167 tokens/s à environ 100 à 170 quand
+le contexte est rempli. Cause cherchée sur la carte : cache q8_0, attention, taille des lots.
+
+**Pistes gardées** : cache d'experts sur la carte (`moe_cache_size` de llama.cpp, déjà dans notre version ; essais publiés
+mitigés sur AMD) ; commencer à réfléchir dès qu'il s'arrête d'écrire. Raccourcir la réflexion : jamais sans son accord.
+
+**Rangé.** `agent.rs` (3 489 lignes) découpé en `agent/` : `messages`, `signaux`, `place`, `discussion`, `fond` ; la boucle
+reste dans `agent.rs`. Retiré, car rien ne l'appelait : 7 dépendances déclarées et 9 petites fonctions. Gardés exprès,
+même si rien ne les appelle encore : `evolution_base`, `examiner_source`, `Repertoire::plus_proche`, et le code repris
+de Pocket TTS. Deux sections en double enlevées d'ici.

@@ -11,7 +11,6 @@
 
 use serde::Serialize;
 
-use crate::code::DOMAINE_PYTHON;
 use crate::registre::Expert;
 
 /// Choix de l'aiguilleur.
@@ -210,11 +209,6 @@ pub fn mots_cles_python() -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
-}
-
-/// Vrai si l'identifiant désigne l'expert de code Python.
-pub fn est_python(id: &str) -> bool {
-    id == DOMAINE_PYTHON
 }
 
 #[cfg(test)]
