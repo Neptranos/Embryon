@@ -324,6 +324,7 @@ impl Modele for Serveur {
             reflexion: self.reglages.reflexion,
             contexte: self.reglages.contexte,
             temperature: self.reglages.temperature,
+            ..Conditions::default()
         }
     }
 
@@ -406,6 +407,7 @@ impl Modele for Serveur {
             lecture: r["timings"]["prompt_ms"].as_f64().unwrap_or(0.0) / 1000.0,
             pause: arrets as f64 / 1000.0,
             coupee: choix["finish_reason"] == "length",
+            ..Reponse::default()
         })
     }
 }

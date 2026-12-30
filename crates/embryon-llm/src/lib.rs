@@ -5,6 +5,7 @@
 //! vitesse et application d'un adaptateur LoRA (« expert »).
 
 mod chat;
+mod doutes;
 mod embed;
 mod engine;
 mod format;
@@ -18,6 +19,7 @@ pub use chat::{
     render_gemma4, ChatSession, ContextePlein, EtatSession, FinReflexion, GenStats, ImageInput,
     Role, Turn, Vision,
 };
+pub use doutes::doutes;
 pub use embed::Embedder;
 pub use engine::{
     noter_arrets, ram_libre, BenchResult, DeviceInfo, Engine, LoadOptions, Model, Palier,

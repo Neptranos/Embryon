@@ -34,6 +34,9 @@ pub enum Famille {
     Photos,
     Documents,
     Videos,
+    /// Ce que l'on demande à Embryon au quotidien, pour comparer les façons de décider quand
+    /// réfléchir.
+    Quotidien,
 }
 
 /// Ce que mesure une famille. La polyvalence donne le même poids à chaque domaine.
@@ -76,7 +79,7 @@ impl Domaine {
 }
 
 impl Famille {
-    pub const TOUTES: [Famille; 13] = [
+    pub const TOUTES: [Famille; 14] = [
         Famille::Concours,
         Famille::ExercismPython,
         Famille::ExercismRust,
@@ -90,6 +93,7 @@ impl Famille {
         Famille::Photos,
         Famille::Documents,
         Famille::Videos,
+        Famille::Quotidien,
     ];
 
     /// Identifiant (ligne de commande, journal).
@@ -108,6 +112,7 @@ impl Famille {
             Famille::Photos => "photos",
             Famille::Documents => "documents",
             Famille::Videos => "videos",
+            Famille::Quotidien => "quotidien",
         }
     }
 
@@ -133,6 +138,7 @@ impl Famille {
                 "Documents : scans, graphiques, longs textes (DUDE, ChartQAPro, QuALITY, maison)"
             }
             Famille::Videos => "Vidéos (Perception Test)",
+            Famille::Quotidien => "Demandes du quotidien, simples et difficiles (maison)",
         }
     }
 
@@ -144,12 +150,18 @@ impl Famille {
             | Famille::ClassEval => Domaine::Code,
             Famille::Bbeh | Famille::Neufs => Domaine::Raisonnement,
             Famille::Gpqa => Domaine::Sciences,
-            Famille::Francais => Domaine::Francais,
+            Famille::Francais | Famille::Quotidien => Domaine::Francais,
             Famille::Outils => Domaine::Outils,
             Famille::Images | Famille::Photos => Domaine::Images,
             Famille::Documents => Domaine::Documents,
             Famille::Videos => Domaine::Videos,
         }
+    }
+
+    /// Posée seulement si on la nomme : l'ajouter à l'examen complet changerait sa composition,
+    /// et un examen commencé ne pourrait plus reprendre.
+    pub fn a_part(self) -> bool {
+        self == Famille::Quotidien
     }
 
     /// Demande-t-elle un lecteur d'images ?
@@ -174,6 +186,7 @@ impl Famille {
             | Famille::Gpqa
             | Famille::Neufs
             | Famille::Francais
+            | Famille::Quotidien
             | Famille::Images
             | Famille::Photos
             | Famille::Documents
@@ -216,6 +229,10 @@ impl Famille {
                 "Réponds en français. Réfléchis étape par étape, brièvement. Termine par une ligne \
                  de la forme : La réponse est : X, où X est la réponse seule (la lettre, s'il y a \
                  des choix)."
+            }
+            Famille::Quotidien => {
+                "Réponds en français, en allant à l'essentiel. Termine par une ligne de la forme : \
+                 La réponse est : X, où X est la réponse seule."
             }
             Famille::Outils => {
                 "You can call the tools provided. Call every tool needed to answer the request, \
@@ -447,6 +464,19 @@ struct LigneFrancais {
 }
 
 #[derive(Deserialize)]
+struct LigneQuotidien {
+    id: String,
+    niveau: i32,
+    question: String,
+    /// Réponse en nombre, sinon réponses acceptées.
+    nombre: Option<f64>,
+    /// Écart accepté sur ce nombre, en part de sa valeur.
+    #[serde(default)]
+    tolerance: f64,
+    acceptees: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct Message {
     role: String,
     content: String,
@@ -636,6 +666,27 @@ fn francais(d: &Path) -> Result<Vec<Epreuve>> {
         .collect())
 }
 
+/// Demandes simples (niveau 0) et difficiles (niveau 1), faites par
+/// `scripts/dev/questions-quotidien.py`.
+fn quotidien(d: &Path) -> Result<Vec<Epreuve>> {
+    Ok(lignes::<LigneQuotidien>(&d.join("quotidien.jsonl.gz"))?
+        .into_iter()
+        .map(|l| {
+            let correction = match l.nombre {
+                Some(valeur) => Correction::Nombre {
+                    valeur,
+                    tolerance: l.tolerance,
+                },
+                None => Correction::Courte(l.acceptees),
+            };
+            Epreuve {
+                niveau: l.niveau,
+                ..Epreuve::nouvelle(l.id, Famille::Quotidien, l.question, correction)
+            }
+        })
+        .collect())
+}
+
 fn outils(d: &Path) -> Result<Vec<Epreuve>> {
     Ok(lignes::<LigneOutils>(&d.join("outils.jsonl.gz"))?
         .into_iter()
@@ -798,6 +849,7 @@ pub fn charger(dossier: &Path, famille: Famille) -> Result<Vec<Epreuve>> {
         Famille::Gpqa => gpqa(dossier)?,
         Famille::Neufs => Vec::new(),
         Famille::Francais => francais(dossier)?,
+        Famille::Quotidien => quotidien(dossier)?,
         Famille::Outils => outils(dossier)?,
         Famille::Images => images(dossier)?,
         Famille::Photos => visuelles(dossier, "photos.jsonl.gz", famille)?,

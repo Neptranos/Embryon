@@ -22,6 +22,7 @@ use embryon_core::{Config, ModelSpec};
 use embryon_epreuves::banque::{self, Famille};
 use embryon_epreuves::examen::{self, Composition, Conditions, Examen, Modele, Reponse};
 use embryon_epreuves::juge::Juge;
+use embryon_epreuves::reflexion::Regle;
 use embryon_epreuves::serveur::{self, Placement, Reglages, Serveur};
 use embryon_epreuves::{pieges, rapport};
 use embryon_evolution::aiguilleur::Aiguilleur;
@@ -99,6 +100,10 @@ struct Choix {
     /// Réflexion permise par question, en tokens (0 = réponse directe).
     #[arg(long)]
     reflexion: Option<usize>,
+    /// Qui décide de réfléchir : toujours, mots-cles (la règle d'Embryon) ou jugement (le modèle
+    /// lui-même). Moteur d'Embryon seulement.
+    #[arg(long, default_value = "toujours")]
+    regle: Regle,
     /// Part de hasard : 0 = toujours le mot le plus probable. Défaut : 0 par llama-server, pour
     /// comparer deux modèles ; 1 par le moteur d'Embryon, comme quand elle parle à Jérémie.
     #[arg(long)]
@@ -111,7 +116,8 @@ struct Choix {
     rapide: bool,
     /// Familles, séparées par des virgules : concours, python, rust, classes, raisonnement,
     /// sciences, neufs, francais, outils, images, photos, documents, videos (défaut : toutes).
-    /// Les six dernières, sauf francais, demandent llama-server.
+    /// Les six dernières, sauf francais, demandent llama-server. À part, à nommer pour l'avoir :
+    /// quotidien (demandes simples et difficiles, en français).
     #[arg(long, value_delimiter = ',')]
     familles: Vec<String>,
     /// Graine des énigmes neuves : la même pour comparer, une autre pour des questions neuves.
@@ -120,6 +126,14 @@ struct Choix {
     /// Durée maximale, en heures ; le reste attend la prochaine fois.
     #[arg(long)]
     heures: Option<f64>,
+    /// Demander les raisonnements et les réponses en français, comme Jérémie parle à Embryon
+    /// (moteur d'Embryon seulement).
+    #[arg(long)]
+    francais: bool,
+    /// Arrêter une réponse qui se reprend plus de N fois : elle dit où elle bloque (moteur
+    /// d'Embryon seulement).
+    #[arg(long, value_name = "N")]
+    doutes_max: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -297,7 +311,7 @@ impl Choix {
     ) -> Result<Composition> {
         let mut familles = self.familles.clone();
         if familles.is_empty() {
-            for f in Famille::TOUTES {
+            for f in Famille::TOUTES.into_iter().filter(|f| !f.a_part()) {
                 match possible(f) {
                     Ok(()) => familles.push(f.id().to_owned()),
                     Err(r) => absences.push(format!("{} : {r}", f.nom())),
@@ -402,7 +416,11 @@ impl Salle {
         let rapport = f.with_extension("md");
         // Récrit après chaque question : un arrêt forcé laisse un rapport à jour.
         let tenir = || -> Result<(Examen, String)> {
-            let e = Examen::lire(&f)?;
+            let mut e = Examen::lire(&f)?;
+            // Les réponses d'avant ce compte, ou données par llama-server.
+            for r in e.resultats.iter_mut().filter(|r| r.hesitations == 0) {
+                r.hesitations = embryon_llm::doutes(&r.reponse);
+            }
             let mut absences = self.absences.clone();
             if e.resultats.len() < self.epreuves.len() {
                 absences.push(format!(
@@ -452,6 +470,15 @@ impl Salle {
 }
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
+    if a.choix.regle == Regle::Jugement {
+        bail!(SANS_JUGEMENT);
+    }
+    if a.serveur && a.choix.regle != Regle::Toujours {
+        bail!(
+            "--regle {} demande le moteur d'Embryon",
+            a.choix.regle.nom()
+        );
+    }
     // Le lecteur d'images du cœur ne va pas avec un autre modèle.
     let lecteur = match a.modele {
         None => cfg.core.mmproj.as_ref().map(|m| cfg.model_path(m)),
@@ -504,7 +531,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
             }
         }
     }
-    let session = model.chat(
+    let mut session = model.chat(
         &SessionOptions {
             n_ctx: CONTEXTE,
             ..SessionOptions::default()
@@ -512,6 +539,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
         "",
         temperature,
     )?;
+    session.arreter_les_doutes(a.choix.doutes_max);
     // Chargé seulement si des questions s'en servent : il prend de la mémoire.
     let vision = match lecteur {
         Some(f) if salle.epreuves.iter().any(|e| !e.images.is_empty()) => Some(model.vision(&f)?),
@@ -525,6 +553,9 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
         actif: None,
         fichier: nom,
         reflexion,
+        regle: a.choix.regle,
+        francais: a.choix.francais,
+        doutes_max: a.choix.doutes_max,
     };
     salle.passer(cfg, &mut m, a.choix.limite(1.0))
 }
@@ -538,7 +569,15 @@ struct Local<'m> {
     actif: Option<usize>,
     fichier: String,
     reflexion: usize,
+    regle: Regle,
+    francais: bool,
+    doutes_max: Option<usize>,
 }
+
+/// Consigne ajoutée par `--francais`.
+const EN_FRANCAIS: &str = " Rédige tout en français : ton raisonnement, tes vérifications et les \
+                           commentaires du code. Garde telle quelle la forme demandée pour la \
+                           réponse finale.";
 
 impl Modele for Local<'_> {
     fn nom(&self) -> String {
@@ -554,8 +593,11 @@ impl Modele for Local<'_> {
         Conditions {
             moteur: "moteur d'Embryon".into(),
             reflexion: self.reflexion,
+            regle: self.regle,
             contexte: CONTEXTE,
             temperature: self.temperature,
+            francais: self.francais,
+            doutes_max: self.doutes_max,
         }
     }
 
@@ -578,9 +620,20 @@ impl Modele for Local<'_> {
             }
             self.actif = voulu;
         }
-        self.session
-            .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
+        let mut systeme = famille.systeme().to_owned();
+        if self.francais {
+            systeme.push_str(EN_FRANCAIS);
+        }
+        // Le jugement coûte du temps : il compte dans la durée de la réponse.
         let (debut, avant) = (Instant::now(), crate::pauses::total());
+        let permise = match self.regle {
+            Regle::Toujours => self.reflexion,
+            Regle::MotsCles => {
+                embryon_runtime::contexte::reflexion_pour(consigne, false).min(self.reflexion)
+            }
+            Regle::Jugement => bail!(SANS_JUGEMENT),
+        };
+        self.session.preparer(&systeme, &[], Vec::new(), permise);
         let max = self.limite(e);
         let (texte, s) = if e.images.is_empty() {
             self.session.ask(consigne, max, |_| {})?
@@ -596,8 +649,12 @@ impl Modele for Local<'_> {
         // La carte est mise en pause en suspendant ce programme.
         let pause = crate::pauses::total() - avant;
         Ok(Reponse {
+            hesitations: embryon_llm::doutes(&texte),
+            doute: s.doute,
             texte,
             jetons: s.gen_tokens,
+            pensees: s.pensees,
+            permise,
             duree: debut.elapsed().as_secs_f64(),
             lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
             pause,
@@ -608,6 +665,9 @@ impl Modele for Local<'_> {
 
 /// Mémoire vive toujours laissée à Windows.
 pub(crate) const RAM_MIN: u64 = 1536 << 20;
+
+/// Le moteur ne sait pas encore faire juger la difficulté par le modèle.
+const SANS_JUGEMENT: &str = "--regle jugement : le moteur ne sait pas encore le faire";
 
 /// Pourquoi les questions en images manquent.
 const SANS_IMAGES: &str = "lecteur d'images non donné (--images)";
@@ -650,6 +710,12 @@ fn servir(
 }
 
 fn duel(cfg: &Config, a: &ArgsDuel) -> Result<()> {
+    if a.choix.regle != Regle::Toujours {
+        bail!(
+            "--regle {} demande le moteur d'Embryon",
+            a.choix.regle.nom()
+        );
+    }
     if !matches!(a.experts_ram.len(), 0 | 2) {
         bail!("--experts-ram attend deux nombres, pour A puis B (ex. 4,8)");
     }
