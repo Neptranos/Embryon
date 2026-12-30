@@ -58,6 +58,9 @@ fn par_etapes(oui: bool) {
 /// Une lecture qui commence à cette température est dosée dès le début : à fond, elle prendrait
 /// 15 degrés en 0,2 s.
 const DEJA_CHAUDE: i32 = 80;
+/// Elle le reste ce temps-là après l'avoir été : entre une longue écriture et la lecture suivante,
+/// le point chaud tombe de 81 à 75 °C en 0,1 s, puis remonte à 101 (30/12).
+const ENCORE_CHAUDE: Duration = Duration::from_secs(10);
 /// Une lecture plus courte, un message de quelques phrases, se fait toujours d'une traite.
 const TRES_COURTE: usize = 100;
 
@@ -92,7 +95,7 @@ fn repos_apres(dose: Dose, couche: u32) -> bool {
 pub(crate) enum Travail {
     /// Premier lot d'une lecture de tant de tokens.
     Lecture(usize),
-    /// Le même, lu d'avance : personne n'attend, il est donc toujours dosé.
+    /// Le même, lu d'avance ou entre deux morceaux d'un long texte : toujours dosé.
     Avance(usize),
     /// Lot suivant de la même lecture.
     Suite,
@@ -213,6 +216,8 @@ struct Garde {
     /// Dernière température lue, 0 si aucune, et son heure (millisecondes depuis `debut`).
     degres: AtomicI32,
     lue: AtomicU64,
+    /// Dernière fois à [`DEJA_CHAUDE`] ou plus, de même ; 0 : jamais.
+    chaude: AtomicU64,
     debut: Instant,
     /// Comment finir une lecture qui a trop chauffé ; rien : seulement des pauses entre les lots.
     dose: Option<Dose>,
@@ -282,6 +287,7 @@ pub fn surveiller_avec(
             avertir: Mutex::new(None),
             degres: AtomicI32::new(0),
             lue: AtomicU64::new(0),
+            chaude: AtomicU64::new(0),
             debut: Instant::now(),
             dose,
             dosee: AtomicBool::new(false),
@@ -347,8 +353,11 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
             }
             r.noter(d, t0.elapsed());
             g.degres.store(d.unwrap_or(0), Ordering::SeqCst);
-            g.lue
-                .store(g.debut.elapsed().as_millis() as u64, Ordering::SeqCst);
+            let heure = g.debut.elapsed().as_millis() as u64;
+            g.lue.store(heure, Ordering::SeqCst);
+            if d.is_some_and(|d| d >= DEJA_CHAUDE.min(seuil())) {
+                g.chaude.store(heure.max(1), Ordering::SeqCst);
+            }
         }
         if g.pause.load(Ordering::SeqCst) {
             arret += avant.elapsed();
@@ -458,9 +467,16 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
     let Some(dose) = g.dose else { return };
     let en_route = || g.pauses.load(Ordering::SeqCst) != g.avant.load(Ordering::SeqCst);
     let degres = g.degres.load(Ordering::SeqCst);
+    let encore = || match g.chaude.load(Ordering::SeqCst) {
+        0 => false,
+        t => {
+            (g.debut.elapsed().as_millis() as u64).saturating_sub(t)
+                < ENCORE_CHAUDE.as_millis() as u64
+        }
+    };
     let dosee = match travail {
         Travail::Lecture(n) => {
-            n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || en_route())
+            n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || encore() || en_route())
         }
         Travail::Avance(n) => n > TRES_COURTE,
         Travail::Suite => g.dosee.load(Ordering::SeqCst) || en_route(),

@@ -71,6 +71,10 @@ impl Discussion {
         }
     }
 
+    pub(super) fn connait_son_prenom(&self) -> bool {
+        (self.eveil.as_ref()).is_none_or(|e| e.connait_son_prenom())
+    }
+
     /// Une note du programme, avec le prénom tel qu'elle le connaît.
     pub(super) fn consigne(&self, texte: &str) -> String {
         match &self.eveil {
@@ -631,6 +635,7 @@ impl Discussion {
                         note = true;
                         images.clear();
                         on_token("\n");
+                        session.enchainer();
                         message = self.consigne(&contexte::suite_longueur(ecrits, mots_voulus));
                         continue 'demande;
                     }

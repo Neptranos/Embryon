@@ -1410,6 +1410,9 @@ fn run(
                             }
                             if contexte::question_sur_lui(&text) {
                                 prompt.push_str(&disc.consigne(contexte::NOTE_JE));
+                                if disc.connait_son_prenom() {
+                                    prompt.push_str(&disc.consigne(contexte::NOTE_NOMS));
+                                }
                             }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {

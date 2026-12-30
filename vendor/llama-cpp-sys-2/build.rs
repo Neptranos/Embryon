@@ -429,6 +429,18 @@ fn regler_attention_rdna2(llama_src: &Path) {
         "llama.cpp a changé : revoir regler_attention_rdna2 (vendor/llama-cpp-sys-2/build.rs)"
     );
     neuf = neuf.replace(REPERE, &format!("{bloc}{REPERE}"));
+    // Au-delà de 19 200 tokens de contexte, llama.cpp groupe le token écrit et la devinette : cela
+    // demande 8 lignes par bloc, lentes ici pour une tête de 512 (écriture de 61 à 46 tokens/s).
+    const GROUPER: &str = "    if (!disable_qtok_fold && gqa_ratio > 1";
+    const SAUF_RDNA2: &str = "    if (!(ctx->device->architecture == AMD_RDNA2 && HSK >= 512) && !disable_qtok_fold && gqa_ratio > 1";
+    if !neuf.contains(SAUF_RDNA2) {
+        assert_eq!(
+            neuf.matches(GROUPER).count(),
+            1,
+            "llama.cpp a changé : revoir le groupement des tokens (vendor/llama-cpp-sys-2/build.rs)"
+        );
+        neuf = neuf.replace(GROUPER, SAUF_RDNA2);
+    }
     if neuf != source {
         std::fs::write(&fichier, neuf).expect("réglage de l'attention non écrit");
     }

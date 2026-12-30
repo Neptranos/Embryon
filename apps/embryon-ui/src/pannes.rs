@@ -8,6 +8,9 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
 /// Au-delà, le journal précédent est remplacé.
 const TAILLE_MAX: u64 = 5 << 20;
 
@@ -30,10 +33,14 @@ fn ouvrir(home: &Path) -> std::io::Result<File> {
 /// Commence le journal. Sans tampon : la dernière ligne est sur le disque avant une panne.
 pub fn demarrer(home: &Path) {
     let Ok(f) = ouvrir(home) else { return };
-    let r = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new("warn,embryon=info,embryon_llm=info,embryon_runtime=info,embryon_evolution=info,embryon_fenetre=info"))
-        .with_ansi(false)
-        .with_writer(Mutex::new(f))
+    let r = tracing_subscriber::registry()
+        .with(tracing_subscriber::EnvFilter::new("warn,embryon=info,embryon_llm=info,embryon_runtime=info,embryon_evolution=info,embryon_fenetre=info"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(Mutex::new(f)),
+        )
+        .with(crate::boite_noire::Alertes)
         .try_init();
     if r.is_err() {
         return;
@@ -46,6 +53,9 @@ pub fn demarrer(home: &Path) {
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
             .unwrap_or_default();
+        if let Some(l) = info.location() {
+            crate::boite_noire::panne(l.file(), l.line());
+        }
         let fil = std::thread::current();
         tracing::error!("panne du fil « {} » en {lieu}", fil.name().unwrap_or("?"));
         avant(info);

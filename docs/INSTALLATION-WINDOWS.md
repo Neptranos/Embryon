@@ -92,6 +92,7 @@ conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souven
 | Mesures de vitesse | `<données>\mesures` |
 | Résumés de `TESTER.cmd` | `<données>\resultats` |
 | Journal technique (pannes) | `<données>\journaux\embryon.log` |
+| Boîte noire (chiffres sur un mois : chaleur, vitesse, mémoire, pannes) | `<données>\journaux\boite-noire.jsonl` |
 | Coffre chiffré (mémoire, charte) | `<données>\coffre` |
 | Sauvegardes du coffre (chiffrées : à l'ouverture une fois par jour, puis à la fermeture si quelque chose a changé) | `<données>\sauvegardes` |
 | Deuxième copie des sauvegardes (facultative, 3 jours gardés) | sous-dossier `Embryon` du dossier réglé dans `[memory] copie_sauvegardes`, par ex. `'S:\My files'` |

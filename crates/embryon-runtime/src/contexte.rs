@@ -510,6 +510,9 @@ pub const NOTE_JE: &str =
     "\n\n(Pour toi : c'est Jérémie qui parle. « Je », « moi » et « mon », dans son message, c'est \
      Jérémie, pas toi.)";
 
+/// Et quand elle sait comment il s'appelle : « Comment je m'appelle ? » lui faisait donner le sien.
+pub const NOTE_NOMS: &str = "\n\n(Pour toi : son prénom est Jérémie ; le tien est Embryon.)";
+
 /// L'outil de ses sons (fenêtre).
 pub const OUTIL_SON: &str = "exprimer_son";
 

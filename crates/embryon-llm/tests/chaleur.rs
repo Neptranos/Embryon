@@ -79,6 +79,15 @@ fn une_carte_chaude_donne_la_meme_reponse() {
     assert!(chaude > sans + Duration::from_millis(300));
     assert_eq!(rx.try_recv(), Ok(Etat::Ralentie), "et le dit");
 
+    // Le creux juste après un calcul ne la rend pas froide.
+    ENSUITE.store(72, Ordering::SeqCst);
+    CHAUD.store(72, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    let (obtenu, creux) = repondre();
+    println!("dans le creux {creux:?}");
+    assert_eq!(obtenu, attendu);
+    assert!(creux > sans + Duration::from_millis(300));
+
     // Carte froide, lu d'avance pendant qu'il écrit : étalé sans rien afficher, même réponse.
     std::thread::sleep(Duration::from_secs(6));
     ENSUITE.store(50, Ordering::SeqCst);

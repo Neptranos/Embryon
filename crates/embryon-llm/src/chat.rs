@@ -275,6 +275,8 @@ pub struct ChatSession<'m> {
     a_part: bool,
     /// Lecture faite d'avance : personne n'attend, elle s'étale pour ne pas chauffer la carte.
     d_avance: bool,
+    /// Le prochain message est une note du programme, au milieu d'un long texte.
+    enchaine: bool,
     /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
     expert: bool,
 }
@@ -343,6 +345,7 @@ impl<'e> Model<'e> {
             tete_neuve: false,
             a_part: false,
             d_avance: false,
+            enchaine: false,
             expert: false,
         })
     }
@@ -976,7 +979,12 @@ impl<'m> ChatSession<'m> {
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
     fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
-        let mut travail = if self.d_avance || (self.a_part && self.stop.is_some()) {
+        // Entre deux morceaux d'un long texte, il lit déjà : une note courte peut s'étaler (moins
+        // d'une seconde), au lieu de faire bondir une carte chaude d'avoir écrit.
+        let note = std::mem::take(&mut self.enchaine) && tokens.len() <= self.n_batch;
+        let mut travail = if note {
+            Travail::Avance(usize::MAX)
+        } else if self.d_avance || (self.a_part && self.stop.is_some()) {
             Travail::Avance(tokens.len())
         } else {
             Travail::Lecture(tokens.len())
@@ -1083,6 +1091,11 @@ impl<'m> ChatSession<'m> {
         });
         self.d_avance = false;
         r
+    }
+
+    /// Voir `enchaine`.
+    pub fn enchainer(&mut self) {
+        self.enchaine = true;
     }
 
     /// Lit d'avance un début de message, sans rien demander au modèle : comme

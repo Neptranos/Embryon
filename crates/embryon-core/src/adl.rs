@@ -1,8 +1,21 @@
-//! Point chaud de la carte AMD, lu par le pilote lui-même (ADL, `atiadlxx.dll`).
+//! Point chaud, puissance et fréquence de la carte AMD, lus par le pilote lui-même (ADL, `atiadlxx.dll`).
 //!
 //! Windows n'offre pas cette température ailleurs. La bibliothèque est prise dans le dossier
 //! système, où le pilote l'installe : rien n'est livré avec Embryon.
 //! Référence : <https://gpuopen-librariesandsdks.github.io/adl/>.
+
+/// Ce que la carte dit d'elle-même. Un capteur absent reste vide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mesure {
+    /// Degrés.
+    pub point_chaud: Option<i32>,
+    /// Watts de la puce.
+    pub watts: Option<i32>,
+    /// MHz.
+    pub frequence: Option<i32>,
+    /// Ventilateurs, en pour cent.
+    pub ventilateurs: Option<i32>,
+}
 
 /// Lecteur du point chaud, à garder ouvert. Il reste sur le fil qui l'a ouvert.
 #[cfg(not(windows))]
@@ -18,6 +31,11 @@ impl PointChaud {
     /// Degrés du point chaud.
     pub fn lire(&self) -> Option<i32> {
         None
+    }
+
+    /// Les autres capteurs utiles, d'un coup.
+    pub fn mesurer(&self) -> Mesure {
+        Mesure::default()
     }
 }
 
@@ -36,6 +54,10 @@ mod windows_adl {
 
     /// `PMLOG_TEMPERATURE_HOTSPOT` dans `adl_defines.h`.
     const CAPTEUR: usize = 27;
+    /// `PMLOG_ASIC_POWER`, `PMLOG_CLK_GFXCLK` et `PMLOG_FAN_PERCENTAGE`, au même endroit.
+    const WATTS: usize = 23;
+    const FREQUENCE: usize = 1;
+    const VENTILATEURS: usize = 15;
     /// Au-delà, ce n'est pas une température.
     const PLAUSIBLE: std::ops::RangeInclusive<i32> = 1..=130;
 
@@ -129,7 +151,29 @@ mod windows_adl {
             self.de(self.carte)
         }
 
+        /// Les autres capteurs utiles, d'un coup.
+        pub fn mesurer(&self) -> super::Mesure {
+            let Some(r) = self.relever(self.carte) else {
+                return super::Mesure::default();
+            };
+            let lu = |capteur: usize, plausible: std::ops::RangeInclusive<i32>| {
+                let c = r.capteurs[capteur];
+                (c.lisible != 0 && plausible.contains(&c.valeur)).then_some(c.valeur)
+            };
+            super::Mesure {
+                point_chaud: lu(CAPTEUR, PLAUSIBLE),
+                watts: lu(WATTS, 0..=1_000),
+                frequence: lu(FREQUENCE, 0..=5_000),
+                ventilateurs: lu(VENTILATEURS, 0..=100),
+            }
+        }
+
         fn de(&self, carte: i32) -> Option<i32> {
+            let c = self.relever(carte)?.capteurs[CAPTEUR];
+            (c.lisible != 0 && PLAUSIBLE.contains(&c.valeur)).then_some(c.valeur)
+        }
+
+        fn relever(&self, carte: i32) -> Option<Releve> {
             let mut r = Releve {
                 taille: std::mem::size_of::<Releve>() as i32,
                 capteurs: [Valeur {
@@ -139,8 +183,7 @@ mod windows_adl {
             };
             // SAFETY : contexte ouvert par `ouvrir` ; `r` a la forme de `ADLPMLogDataOutput`.
             let ok = unsafe { (self.relever)(self.contexte, carte, &mut r) } == 0;
-            let c = r.capteurs[CAPTEUR];
-            (ok && c.lisible != 0 && PLAUSIBLE.contains(&c.valeur)).then_some(c.valeur)
+            ok.then_some(r)
         }
     }
 

@@ -9,8 +9,8 @@ diff -ru a/tests/test-backend-ops/attention.cpp b/tests/test-backend-ops/attenti
 +    if (getenv("EMBRYON_OPS")) {
 +        for (int lot : {288, 512, 1}) {
 +            // attention globale, têtes de 512, conversation de 16 384 tokens ; puis glissante, têtes de 256
-+            test_cases.emplace_back(new test_flash_attn_ext(512, 512, 2, {4, 1}, 16384, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
-+            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 8, {1, 1}, 1536, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
++            test_cases.emplace_back(new test_flash_attn_ext(512, 512, 2, {8, 1}, 16384, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 8, {2, 1}, 1536, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
 +        }
 +        return;
 +    }
@@ -89,21 +89,22 @@ diff -ru a/tests/test-backend-ops/gemm.cpp b/tests/test-backend-ops/gemm.cpp
  #include "common.h"
  
  #include <algorithm>
-@@ -2042,6 +2043,20 @@
+@@ -2042,6 +2043,21 @@
  #endif
  
  void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 +    // Embryon : seulement les calculs de Gemma 4 26B, un par un
 +    if (getenv("EMBRYON_OPS")) {
 +        for (int lot : {288, 512, 1}) {
-+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 128, 8, false, 2816, lot, 704)); // experts, descente : 704 ne se divise pas par 256
++            // experts : montée (gate et up réunis), puis descente
++            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ3_XXS, GGML_TYPE_F32, 128, 8, false, 1408, lot, 2816));
++            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_NL, GGML_TYPE_F32, 128, 8, false, 2816, lot, 704));
 +        }
-+        for (ggml_type t : {GGML_TYPE_Q3_K, GGML_TYPE_Q4_K}) {
-+            for (int lot : {288, 512, 1}) {
-+                test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, 128, 8, false, 704, lot, 2816));   // experts, montée
-+            }
-+            test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, 2048, 288, 2816, {1, 1}, {1, 1}));        // projections
-+            test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, 2048, 1, 2816, {1, 1}, {1, 1}));
++        for (int lot : {288, 1}) {
++            // projections : questions, sortie de l'attention, couche dense
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 4096, lot, 2816, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2816, lot, 4096, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2112, lot, 2816, {1, 1}, {1, 1}));
 +        }
 +        return;
 +    }

@@ -1059,3 +1059,28 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   causes possibles, corrigées ensemble : le bilan ne relisait que les 20 dernières paroles ; une réponse acquise n'était pas
   gardée ; toute réponse contenant « cherche » (« pour chercher avec lui ») passait pour un aveu d'ignorance.
 - Tests : prénom jamais donné, réponse coupée, conversation sans pause, silence total, bilan illisible, réouverture.
+
+## Boîte noire et demandes dites sur un son (30/12)
+
+- `apps/embryon-ui/src/boite_noire.rs` écrit `journaux/boite-noire.jsonl` : un relevé par minute quand elle
+  travaille, un toutes les dix minutes au repos (point chaud, watts, fréquence, ventilateurs, mémoire de la carte
+  et mémoire vive : plus bas et plus haut), puis une ligne par réponse, outil, alerte, ralentissement ou panne.
+  Deux fichiers de 10 Mo au plus. Aucun texte venu d'ailleurs : une alerte n'y laisse que son lieu dans le code.
+  Un arrêt brutal se voit au démarrage suivant (`derniere_fois_bien_fermee`). Le bouton pour en faire un seul
+  fichier reste à écrire.
+- Une coupure de parole signalée moins de 0,3 s après une demande est celle que la demande a causée : elle
+  n'annule plus cette demande (`Tour`, `embryon-voice/src/dialogue.rs`). Relevé sur le PC : 22 ms d'écart, réponse
+  vide.
+- « Comment est-ce que je m'appelle ? » recevait son nom à elle avec le modèle 26B. Une note donne maintenant les
+  deux prénoms à côté des questions en « je ». Gemma E2B répondait déjà juste sans elle : l'effet n'est prouvé
+  que par un essai sur le PC.
+- Mémoire de la carte pendant une conversation : llama.cpp garde une copie en f16 du cache de l'attention
+  (`prealloc_x`, `ggml-vulkan.cpp`), qui grandit avec la longueur, par pas de 16 Mo. Sa part dans les 300 Mo
+  relevés n'est pas mesurée : `GGML_VK_MEMORY_LOGGER=1` la donnera.
+- Pic à 101 °C au début de « la suite » d'un long texte : le point chaud tombe un instant de 81 à 75 °C entre
+  l'écriture et la lecture, qui partait donc à fond. « Déjà à 80 °C » vaut maintenant pour les dix secondes qui
+  suivent (`ENCORE_CHAUDE`), et la courte note entre deux morceaux est toujours dosée (`enchainer`). Une carte restée entre 70 et 79 °C part toujours à fond : choix à soumettre.
+- Chute d'écriture vers 19 300 tokens : `ggml-vulkan.cpp` groupe deux tokens dans l'attention globale quand
+  chacune des 40 parts du cache garde 16 blocs de 32, soit 19 200 tokens, et passe alors à 8 lignes par bloc.
+  Le groupement est désactivé pour les têtes de 512 sur RDNA2 (`build.rs`). Cause lue dans le code, à confirmer sur
+  la carte avec `GGML_VK_FA_QTOK_FOLD_DISABLE=1`.
