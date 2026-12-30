@@ -19,6 +19,8 @@ use crate::outils::{ToolBox, ToolOutput};
 
 /// Silence avant qu'elle se demande ce qu'elle a envie de faire.
 const SILENCE: Duration = Duration::from_secs(20);
+/// Au-delà, elle fait le point même si elle a peu exploré : la fin vient toujours.
+const ASSEZ_LONG: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
 /// Entre deux bilans.
 const ENTRE_BILANS: Duration = Duration::from_secs(3 * 60);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
@@ -134,6 +136,10 @@ pub struct Eveil {
     bilans: naissance::Bilans,
     /// Ce qu'elle a dit ignorer encore.
     ignore: Vec<&'static str>,
+    /// Ce qu'elle a fait seule depuis qu'il a parlé.
+    faites: Vec<String>,
+    /// Ce qu'elle a perçu ou essayé, en parlant avec lui comme seule.
+    percus: std::collections::BTreeSet<String>,
 }
 
 impl Eveil {
@@ -165,6 +171,8 @@ impl Eveil {
             bilan_a: maintenant,
             bilans: (0, 0),
             ignore: Vec::new(),
+            faites: Vec::new(),
+            percus: Default::default(),
         }))
     }
 
@@ -198,7 +206,14 @@ impl Eveil {
                 .collect(),
             eteints: eteints.into_iter().map(|c| c.nom).collect(),
             ignore: self.ignore.clone(),
+            faites: self.faites.clone(),
         }
+    }
+
+    /// Un outil lui a répondu : une chose de plus qu'elle connaît.
+    pub fn percu(&mut self, call: &ToolCall) {
+        let vers = call.str("vers").unwrap_or_default().to_lowercase();
+        self.percus.insert(format!("{} {vers}", call.name));
     }
 
     /// Où elle en est.
@@ -326,6 +341,7 @@ impl Eveil {
         self.prochain = self.silence + SILENCE;
         self.bilan_a = self.bilan_a.max(self.prochain);
         self.prises = 0;
+        self.faites.clear();
         self.en_cours = None;
         if !message || self.etat.phase != Phase::ANaitre {
             return Ok(false);
@@ -393,7 +409,10 @@ impl Eveil {
 
     /// De quoi lui demander si elle sait l'essentiel.
     fn connait_assez(&self) -> bool {
-        self.connait_son_prenom() && self.etat.decouvertes.len() >= naissance::ASSEZ_VU
+        let vu = self.etat.decouvertes.len().max(self.percus.len()) >= naissance::ASSEZ_VU;
+        let longtemps =
+            || (self.etat.nee_le).is_some_and(|d| naissance::maintenant() - d >= ASSEZ_LONG);
+        self.connait_son_prenom() && (vu || longtemps())
     }
 
     /// Elle choisit. Le contexte de la conversation est remis en place ensuite.
@@ -463,11 +482,8 @@ impl Eveil {
         }
         if pas.actif() {
             self.prises += 1;
-            self.en_cours = Some(if pas.chose.is_empty() {
-                pas.envie.clone()
-            } else {
-                pas.chose.clone()
-            });
+            self.faites.push(pas.sujet().to_owned());
+            self.en_cours = Some(pas.sujet().to_owned());
         }
         Ok(Choix { pas, prenom_appris })
     }
@@ -616,6 +632,22 @@ mod tests {
                 .unwrap();
         }
         e.etat.decouvertes = naissance::etat(&m).unwrap().unwrap().decouvertes;
+        assert!(e.attente().unwrap() <= ENTRE_BILANS);
+        // Elle a peu exploré, mais elle a essayé des choses en parlant avec lui…
+        e.etat.decouvertes.clear();
+        assert!(e.attente().unwrap() > ENTRE_BILANS);
+        for vers in ["moi", "autour", "moi", "voix", "Mémoire"] {
+            let args = serde_json::json!({ "vers": vers });
+            e.percu(&ToolCall {
+                name: OUTIL_REGARD.into(),
+                args: args.as_object().unwrap().clone(),
+            });
+        }
+        assert!(e.attente().unwrap() <= ENTRE_BILANS);
+        // … ou bien elle est éveillée depuis assez longtemps.
+        e.percus.clear();
+        assert!(e.attente().unwrap() > ENTRE_BILANS);
+        e.etat.nee_le = Some(naissance::maintenant() - ASSEZ_LONG);
         assert!(e.attente().unwrap() <= ENTRE_BILANS);
         // Il parle : lui d'abord.
         e.bilan_a = Instant::now();

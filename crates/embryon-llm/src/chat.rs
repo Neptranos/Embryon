@@ -1179,6 +1179,15 @@ impl<'m> ChatSession<'m> {
             if vocab.is_eog(tok) || vocab.is_control(tok) {
                 break;
             }
+            // Un outil ou une réflexion : ces marques ne comptent pas comme jetons de contrôle,
+            // et l'appel, coupé par la limite, passerait pour une phrase à dire.
+            let brut = vocab.token_to_piece(tok, true, None);
+            if [self.famille.appel().0, self.famille.pensee().0]
+                .iter()
+                .any(|m| brut == m.as_bytes())
+            {
+                break;
+            }
             avis.push_str(&utf8.push(&vocab.token_to_piece(tok, false, None)));
             batch.clear();
             batch.add(tok, pos, &[0], true)?;

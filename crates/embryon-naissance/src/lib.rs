@@ -271,10 +271,30 @@ pub fn prochain_pas(
     };
     let recentes = &paroles[paroles.len().saturating_sub(6)..];
     let invite = pas::invite(&n.situation(), recentes, silence, autour);
-    let Some(p) = pas::lire(&penser(&invite, PAS_JETONS)?) else {
+    let Some(mut p) = pas::lire(&penser(&invite, PAS_JETONS)?) else {
         tracing::warn!("naissance : pas illisible, elle attend");
         return Ok(None);
     };
+    if autour.refait(&p) {
+        // Une seule fois : si elle y tient encore, elle se repose au lieu de recommencer.
+        let autre = format!(
+            "{invite}\n\nTu avais choisi : « {} ». Tu l'as déjà fait tout à l'heure, et rien n'a changé \
+             depuis. {}Choisis autre chose, ou rien.",
+            pas::couper(p.sujet(), 80),
+            if autour.reste.is_empty() {
+                String::new()
+            } else {
+                format!("Tu n'as pas encore exploré : {}. ", autour.reste.join(", "))
+            }
+        );
+        let (prenom, finie) = (p.prenom.take(), p.finie);
+        p = pas::lire(&penser(&autre, PAS_JETONS)?).unwrap_or_default();
+        if autour.refait(&p) {
+            p = Pas::default();
+        }
+        p.prenom = p.prenom.or(prenom);
+        p.finie |= finie;
+    }
     // Relu : un message a pu arriver pendant qu'elle réfléchissait.
     if let Some(prenom) = p.prenom.as_deref().filter(|p| pas::entendu(p, paroles)) {
         if let Some(mut n) = etat(m)? {
@@ -548,6 +568,21 @@ mod tests {
             .unwrap();
         assert_eq!(p.chose, "navigateur");
         assert_eq!(n().consigne("L'écran de Jérémie."), "L'écran de Jérémie.");
+        // Elle le refait : on lui demande autre chose, une fois, puis elle se repose.
+        let deja = Autour {
+            reste: vec!["micro".into()],
+            faites: vec!["navigateur".into()],
+            ..Default::default()
+        };
+        let mut fois = 0;
+        let mut tetue = |invite: &str, _: usize| -> Result<String> {
+            fois += 1;
+            assert_eq!(fois == 2, invite.contains("Tu l'as déjà fait"));
+            assert_eq!(fois == 2, invite.contains("pas encore exploré : micro"));
+            Ok(r#"{"envie":"y retourner","chose":"le navigateur"}"#.into())
+        };
+        let p = prochain_pas(&m, &dit, (120, 1), &deja, &mut tetue).unwrap();
+        assert!(!p.unwrap().actif() && fois == 2);
         decouvrir(&m, "navigateur", "une fenêtre sur le monde", t(10, 6)).unwrap();
         decouvrir(&m, "navigateur", "immense", t(10, 7)).unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().decouvertes.len(), 1);

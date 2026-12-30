@@ -43,6 +43,15 @@ impl Pas {
         std::time::Duration::from_secs_f64(s.clamp(10.0, 1800.0))
     }
 
+    /// De quoi il s'agit : la chose visée, sinon l'envie.
+    pub fn sujet(&self) -> &str {
+        if self.chose.is_empty() {
+            &self.envie
+        } else {
+            &self.chose
+        }
+    }
+
     /// Rappel de son envie, pour qu'elle la suive avec ses outils.
     pub fn note(&self) -> String {
         let mut s = String::from("tu as un moment à toi, et tu as eu envie de ");
@@ -76,9 +85,16 @@ pub struct Autour {
     pub eteints: Vec<String>,
     /// Ce qu'elle a dit ne pas savoir, au dernier bilan.
     pub ignore: Vec<&'static str>,
+    /// Ce qu'elle a déjà fait seule depuis qu'il a parlé ([`Pas::sujet`]).
+    pub faites: Vec<String>,
 }
 
 impl Autour {
+    /// Refait-elle, à peu près, ce qu'elle a déjà fait depuis qu'il a parlé ?
+    pub fn refait(&self, pas: &Pas) -> bool {
+        self.faites.iter().any(|f| proches(f, pas.sujet()))
+    }
+
     /// Vise-t-elle une chose qu'elle n'a pas encore explorée ?
     pub fn nouveau(&self, pas: &Pas) -> bool {
         let cle = pas.chose.to_lowercase();
@@ -86,6 +102,23 @@ impl Autour {
             && (self.reste.iter().map(|r| r.to_lowercase()))
                 .any(|r| r.contains(&cle) || cle.contains(&r))
     }
+}
+
+/// Deux façons de dire la même chose : la moitié de leurs mots en commun, à la terminaison près.
+fn proches(a: &str, b: &str) -> bool {
+    let mots = |t: &str| -> std::collections::BTreeSet<String> {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|m| m.chars().count() >= 4)
+            .map(|m| m.chars().take(5).collect())
+            .collect()
+    };
+    let (x, y) = (mots(a), mots(b));
+    let court = x.len().min(y.len());
+    if court == 0 {
+        return !a.trim().is_empty() && a.trim().to_lowercase() == b.trim().to_lowercase();
+    }
+    x.intersection(&y).count() * 2 >= court
 }
 
 /// Repos minimal quand elle a déjà parlé `prises` fois sans réponse et n'a rien de neuf à
@@ -308,7 +341,18 @@ mod tests {
             reste: vec!["ton navigateur".into(), "Micro".into()],
             eteints: vec!["écran".into()],
             ignore: vec!["qui tu es", "où tu es"],
+            faites: vec!["J'écoute les sons autour de moi".into(), "moi".into()],
         };
+        let refait = |envie: &str, chose: &str| {
+            autour.refait(&Pas {
+                envie: envie.into(),
+                chose: chose.into(),
+                ..Default::default()
+            })
+        };
+        assert!(refait("écouter les sons de la pièce", "") && refait("y revenir", "les sons"));
+        assert!(refait("", "Moi"));
+        assert!(!refait("ouvrir une page", "navigateur") && !refait("", ""));
         let i = |prises| invite("", &[], (40, prises), &autour);
         assert!(!i(1).contains("navigateur") && i(2).contains("ton navigateur, Micro"));
         assert!(i(0).contains("hors de ta portée pour l'instant : écran"));

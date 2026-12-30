@@ -470,8 +470,12 @@ pub fn intervention(avis: &str) -> Option<String> {
     let rien = phrase
         .split(|c: char| !c.is_alphanumeric())
         .any(|m| m == "RIEN" || m == "Rien");
-    // Trop long pour une interruption : c'est une réponse, elle attendra la fin.
-    (!rien && phrase.chars().count() <= 260 && phrase.split_whitespace().count() >= 2)
+    // Trop long pour une interruption : c'est une réponse, elle attendra la fin. Un appel d'outil
+    // ne se dit pas.
+    (!rien
+        && !phrase.contains("<|")
+        && phrase.chars().count() <= 260
+        && phrase.split_whitespace().count() >= 2)
         .then(|| phrase.to_owned())
 }
 
@@ -952,6 +956,10 @@ mod tests {
             Some("Attends, ce port est quatre fois plus lent.")
         );
         assert_eq!(intervention(&"mot ".repeat(100)), None);
+        assert_eq!(
+            intervention("<|tool_call>call:exprimer_son{geste:<|\"|>{ notes"),
+            None
+        );
     }
 
     #[test]

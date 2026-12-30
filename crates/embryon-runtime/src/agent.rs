@@ -152,7 +152,8 @@ fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
     {
         tracing::warn!("sauvegarde du coffre : {e:#}");
         emit(Event::Info {
-            message: format!("Je n'ai pas pu sauvegarder mon coffre : {e:#}"),
+            // Dit ce qui manque : la copie du coffre, ou seulement la deuxième.
+            message: format!("Sauvegarde de mon coffre : {e:#}"),
         });
     }
 }
@@ -169,8 +170,6 @@ const COPIE_EVEIL: Duration = Duration::from_secs(5 * 60);
 /// Copie du coffre s'il a changé depuis la dernière : à la fermeture et à la fin de la naissance.
 /// Sans cela, la copie du premier jour daterait d'avant le premier message.
 fn sauvegarder_changements(cfg: &Config, memory: &Memory, attendre: Duration) {
-    // Une seule deuxième copie à la fois : la précédente finit peut-être derrière.
-    static COPIE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let debut = Instant::now();
     match memory.sauvegarder_si_change(&cfg.vault_dir()) {
         Ok(None) => return,
@@ -184,7 +183,6 @@ fn sauvegarder_changements(cfg: &Config, memory: &Memory, attendre: Duration) {
         let coffre = cfg.vault_dir();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _une = COPIE.lock().unwrap_or_else(|e| e.into_inner());
             let r = embryon_memory::sauvegarde::copier(&coffre, &d);
             if let Err(e) = &r {
                 tracing::warn!("deuxième copie du coffre : {e:#}");

@@ -603,6 +603,9 @@ impl Discussion {
                 );
                 if out.ok {
                     rates.clear();
+                    if let Some(e) = self.eveil.as_mut() {
+                        e.percu(&call);
+                    }
                     if [crate::naissance::OUTIL_REGARD, "ecouter_sons"].contains(&&*call.name) {
                         percus.push(call.clone());
                     }

@@ -131,7 +131,25 @@ pub fn copier_maintenant(coffre: &Path, destination: &Path) -> Result<Option<Pat
     copier_si(coffre, destination, true)
 }
 
+/// Une copie à la fois dans le programme, et plusieurs essais : la sauvegarde recopiée peut être
+/// remplacée par une plus récente, et un logiciel de synchronisation tenir un fichier un instant.
 fn copier_si(coffre: &Path, destination: &Path, demandee: bool) -> Result<Option<PathBuf>> {
+    static UNE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _une = UNE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut essai = 0;
+    loop {
+        match copier_une_fois(coffre, destination, demandee) {
+            Err(e) if essai < 3 && destination.is_dir() => {
+                essai += 1;
+                tracing::info!("deuxième copie du coffre, essai {essai} : {e:#}");
+                std::thread::sleep(Duration::from_millis(250 << essai));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn copier_une_fois(coffre: &Path, destination: &Path, demandee: bool) -> Result<Option<PathBuf>> {
     let Some(source) = lister(&dossier(coffre)).pop() else {
         return Ok(None);
     };
@@ -519,6 +537,35 @@ mod tests {
         assert!(m.sauvegarder_et_copier(&c, Some(&drive)).is_err());
         assert_eq!(std::fs::read_dir(&drive).unwrap().count(), 1);
         assert_eq!(m.count_memories().unwrap(), 0);
+    }
+
+    #[test]
+    fn plusieurs_copies_en_meme_temps() {
+        let (d, c, _, m) = coffre();
+        let drive = d.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        m.sauvegarder(&c).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| copier_maintenant(&c, &drive).unwrap());
+            }
+            // Pendant ce temps, le coffre est sauvegardé de nouveau.
+            for i in 0..3 {
+                m.add_memory(MemoryKind::Fait, &format!("fait {i}"), 3, None, None)
+                    .unwrap();
+                m.sauvegarder(&c).unwrap();
+            }
+        });
+        copier_maintenant(&c, &drive).unwrap();
+        let derniere = lister(&dossier(&c)).pop().unwrap();
+        let copie = lister(&dossier_copies(&drive)).pop().unwrap();
+        assert_eq!(copie.file_name(), derniere.file_name());
+        for f in [DB_FILE, HEADER_FILE] {
+            assert_eq!(
+                empreinte(&copie.join(f)).unwrap(),
+                empreinte(&derniere.join(f)).unwrap()
+            );
+        }
     }
 
     #[test]
