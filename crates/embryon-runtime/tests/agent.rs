@@ -258,6 +258,31 @@ fn aucune_limite_de_longueur() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Un texte arrêté trop tôt est poursuivi, mais pas sans fin quand elle n'écrit presque plus rien.
+#[test]
+fn un_texte_trop_court_est_poursuivi() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("rallonge");
+    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    let morceaux = |id, texte: &str| {
+        e.envoyer(id, texte);
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. }));
+        let coupes = (v.iter())
+            .filter(|e| matches!(e, Event::Token { text } if text == "\n"))
+            .count();
+        match v.last() {
+            Some(Event::Answer { text, .. }) => (text.split_whitespace().count(), coupes),
+            _ => unreachable!(),
+        }
+    };
+    let (court, _) = morceaux(1, "Ecris un conte.");
+    let (long, coupes) = morceaux(2, "Ecris un conte de 3 000 mots.");
+    println!("{court} mots, puis {long} en {} fois", coupes + 1);
+    assert!(coupes >= 1 && long > 0);
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// Une note par échange à la place du gros résumé : écrite au calme, gardée dans le coffre, et la
 /// conversation continue une fois le contexte plein.
 #[test]

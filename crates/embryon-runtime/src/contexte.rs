@@ -539,6 +539,31 @@ pub fn refuse_un_long_texte(reponse: &str) -> bool {
     .any(|p| s.contains(p))
 }
 
+/// Mots voulus d'après la note jointe à la demande ; 0 si elle ne le dit pas.
+pub fn mots_voulus(prompt: &str) -> usize {
+    prompt
+        .rsplit_once(" Il veut ")
+        .and_then(|(_, t)| t.split_once(" mots : "))
+        .and_then(|(n, _)| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Dite quand un long texte s'arrête avant la longueur demandée.
+pub fn suite_longueur(ecrits: usize, voulus: usize) -> String {
+    let reste = voulus.saturating_sub(ecrits);
+    let fin = if reste > 1_200 {
+        "Ne conclus pas encore."
+    } else {
+        "Conclus seulement à la toute fin."
+    };
+    format!(
+        "[Note du système, pas écrite par Jérémie : ton texte fait {ecrits} mots sur les {voulus} \
+         demandés. Écris maintenant la suite, encore {reste} mots au moins, en reprenant juste après \
+         ta dernière phrase : de nouvelles scènes ou de nouveaux points, sans répéter, sans saluer, \
+         sans commenter ni parler de ce compte. {fin}]"
+    )
+}
+
 /// La note d'un long texte, avec un plan à sa mesure : sans lui, elle s'arrête aux deux tiers
 /// (1 600 et 2 200 mots pour 3 000 demandés, 30/12).
 pub fn note_longueur(mots: u32) -> String {
@@ -1148,6 +1173,9 @@ mod tests {
         assert_eq!(longueur_demandee("un conte de 3 000 mots"), Some(3000));
         assert!(note_longueur(3000).starts_with(NOTE_LONGUEUR.trim_end_matches(')')));
         assert!(note_longueur(3000).contains("12 parties"));
+        assert_eq!(mots_voulus(&note_longueur(3000)), 3000);
+        assert_eq!(mots_voulus(&note_longueur(0)), 0);
+        assert!(suite_longueur(1_359, 3_000).contains("encore 1641 mots"));
         assert_eq!(note_longueur(0), NOTE_LONGUEUR);
         assert!(groupes_pour("Range ma clé USB").contains("appareils"));
         // « encodeur » ne commence pas par « code ».

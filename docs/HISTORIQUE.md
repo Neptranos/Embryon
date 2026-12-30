@@ -958,6 +958,9 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Ce qui est lu sans que personne n'attende (message en cours d'écriture ou de parole, pensées de fond) est toujours étalé de la
   même façon, même carte froide, sans bandeau. Dès qu'un message part, le lot en cours finit sans repos et le reste se lit à
   pleine vitesse. Pas encore mesuré sur la carte.
+- `EMBRYON_COUCHES_RAM=N` et `EMBRYON_ASSISTANT=0|1` (essais) imposent la place des experts et l'assistant, pour comparer vitesse,
+  joules par token et température. Relevé du 30/12 en écriture : 3 couches et l'assistant, 77 °C au plus et 167 W en 80 s ; aucune
+  couche ni assistant, 80 °C en quelques secondes. Comparaison pas encore valable (textes et pauses différents).
 - `memory.reprise_au_calme_s` (essai, 0 : éteint) : une conversation presque pleine est résumée et relue pendant un silence, étalée,
   au lieu de faire attendre au message suivant. Interrompue par un message, elle revient comme elle était. Le résumé vient au plus
   2 000 tokens environ plus tôt (contexte de 32K). Petit modèle : 10 reprises, aucune attente. À comparer avec l'essai de mémoire avant de l'allumer.
@@ -974,11 +977,18 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
 - Au-delà de 20 000 tokens, l'assistant devine aussi bien (62 % contre 59) : la baisse de vitesse vient d'ailleurs.
 
+### Un texte de 3 000 mots s'arrêtait à 1 359 (30/12)
+
+- Elle refusait, était relancée, écrivait un morceau et concluait. Maintenant, si le texte n'atteint pas 90 % des mots demandés, une
+  note lui dit combien il en reste et elle continue, tant qu'elle avance d'au moins 100 mots et sans se répéter. Le refus quitte
+  l'écran et le texte gardé. Pas encore essayé avec Gemma 4.
+
 ### « [image : …] » encore affiché (30/12)
 
 - C'est la fenêtre qui l'écrivait : devant `![description](fichier inventé)`, elle montrait « [image : description] ».
-- Une image sans symbole ni adresse web est maintenant retirée de la réponse gardée et de la page ; une image du web devient un
-  lien. Seule, sa description reste, pour qu'une réponse ne soit jamais vide. Cause déduite du code, pas du texte brut de Gemma.
+- Une image sans symbole est maintenant retirée de la réponse gardée et de la page. Une image du web devient un lien si son adresse
+  vient de Jérémie ou d'un outil ; sinon elle est inventée (vu sur le PC : une adresse d'émoji) et disparaît. Seule, sa
+  description reste, pour qu'une réponse ne soit jamais vide.
 
 ### Ses propres sons pris pour des paroles (30/12)
 

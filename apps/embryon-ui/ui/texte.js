@@ -138,9 +138,10 @@ const Texte = (() => {
   // `avant`, juste avant la mise en forme.
   const prevues = new WeakMap();
   // « [image : …] » n'est qu'une image décrite, rien ne s'affichera à sa place : caché dès les
-  // premières lettres, comme une image pas encore finie d'écrire. La réponse finale arrive déjà nettoyée.
+  // premières lettres, comme une image pas encore finie d'écrire. Une image du web ne se montre qu'à la fin, si
+  // l'adresse est vraie. La réponse finale arrive déjà nettoyée.
   function sansImageDecrite(t) {
-    return t.replace(/(```[\s\S]*?(?:```|$))|\[image\s*:[^\]\n]*(?:\](?!\()|$)|!\[[^\]\n]*(?:\](?:\([^)\n]*)?)?$/gi, (_, code) => code || "");
+    return t.replace(/(```[\s\S]*?(?:```|$))|\[image\s*:[^\]\n]*(?:\](?!\()|$)|!\[[^\]\n]*\]\(https?:[^)\n]*\)|!\[[^\]\n]*(?:\](?:\([^)\n]*)?)?$/gi, (_, code) => code || "");
   }
 
   function ecrire(el, texte, avant, apres) {

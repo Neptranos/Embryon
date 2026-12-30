@@ -352,6 +352,7 @@ fn run(
         ),
         reflexion: 0,
         fil: Fil::default(),
+        adresses: Default::default(),
         notes: (cfg.memory.notes_par_echange).then(|| Notes::lire(&memory)),
         groupes: BTreeSet::new(),
         poses: Vec::new(),
@@ -645,7 +646,7 @@ fn run(
                     session.set_stop(Some(Arc::clone(&signaux.stop)));
                     match r {
                         Ok((texte, stats)) => {
-                            let texte = crate::illustrations::sans_image_decrite(&texte);
+                            let texte = disc.au_propre(&texte);
                             let cede = stats.interrompue && signaux.en_attente();
                             if cede {
                                 tracing::info!("elle s'interrompt : Jérémie lui écrit");
@@ -924,7 +925,10 @@ fn run(
                         };
                         let pleine = moins_de(PLACE_SERREE);
                         carte_pleine = if pleine { carte_pleine + 1 } else { 0 };
-                        if moins_de(PLACE_JUSTE) && session.acceleree() {
+                        if moins_de(PLACE_JUSTE)
+                            && session.acceleree()
+                            && assistant_force().is_none()
+                        {
                             tracing::info!("carte presque pleine : assistant débranché");
                             session.ralentir();
                             carte_pleine = 0;
@@ -939,6 +943,7 @@ fn run(
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
                         let auto = spec.moe_couches_ram.is_none()
+                            && couches_forcees().is_none()
                             && !spec.moe_on_cpu
                             && spec.file != cfg.reflex.file;
                         // Ce programme est parti : reprendre toute la carte. Dix minutes de
@@ -1227,7 +1232,9 @@ fn run(
                                 carte_vue = Instant::now();
                                 carte_pleine += 1;
                             }
-                            session.faire_place(PLACE_JUSTE);
+                            if assistant_force().is_none() {
+                                session.faire_place(PLACE_JUSTE);
+                            }
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
@@ -1500,7 +1507,7 @@ fn run(
                                     emit,
                                 )?
                             };
-                            let answer = crate::illustrations::sans_image_decrite(&answer);
+                            let answer = disc.au_propre(&answer);
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,

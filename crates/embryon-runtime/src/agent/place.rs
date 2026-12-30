@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Pour comparer deux placements : `EMBRYON_COUCHES_RAM` (0 à 12) et `EMBRYON_ASSISTANT` (0 : jamais
+/// branché, 1 : branché même avec peu de marge) remplacent le choix automatique.
+pub(super) fn essai(variable: &str) -> Option<u32> {
+    std::env::var(variable).ok()?.trim().parse().ok()
+}
+pub(super) fn couches_forcees() -> Option<u32> {
+    essai("EMBRYON_COUCHES_RAM").map(|n| n.min(COUCHES_MAX))
+}
+pub(super) fn assistant_force() -> Option<bool> {
+    essai("EMBRYON_ASSISTANT").map(|n| n > 0)
+}
+
 /// Place sur la carte : tout le cœur dessus si possible, sinon quelques couches d'experts en
 /// RAM (`min` au moins). Choisi de nouveau à chaque chargement.
 pub(super) fn placer_couches(
@@ -18,12 +30,14 @@ pub(super) fn placer_couches(
     } else {
         0
     };
-    spec.moe_couches_ram.unwrap_or_else(|| {
-        Poids::lire(chemin)
-            .unwrap_or_default()
-            .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre(), en_plus)
-            .max(min)
-    })
+    couches_forcees()
+        .or(spec.moe_couches_ram)
+        .unwrap_or_else(|| {
+            Poids::lire(chemin)
+                .unwrap_or_default()
+                .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre(), en_plus)
+                .max(min)
+        })
 }
 
 /// Charge un modèle, en réessayant : juste après une création d'image ou une séance, la
@@ -136,6 +150,7 @@ pub(super) fn brancher_assistant<'m>(
     let place = engine
         .gpu_free_memory()
         .is_none_or(|l| l >= PLACE_ASSISTANT);
+    let place = assistant_force().unwrap_or(place);
     if session.acceleree() || !place || !chemin.is_file() {
         return;
     }

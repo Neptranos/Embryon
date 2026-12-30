@@ -28,7 +28,8 @@ la façon dont tu la fais.\n";
 /// « ![une lumière douce](lumiere.png) », un fichier qui n'existe pas) : rien ne s'affiche à
 /// leur place. Le code n'est pas touché. Si la réponse n'était que cela, la description reste,
 /// sans ses crochets : une réponse n'est jamais vide.
-pub fn sans_image_decrite(texte: &str) -> String {
+/// `connue` : cette adresse web vient de Jérémie ou d'une page lue ; sinon, elle l'a inventée.
+pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(texte.len());
     let mut dites = Vec::new();
     let mut code = false;
@@ -45,7 +46,7 @@ pub fn sans_image_decrite(texte: &str) -> String {
             let (avant, apres) = reste.split_at(i);
             out.push_str(avant);
             let vue = if avant.ends_with('!') {
-                sans_fichier(apres)
+                sans_fichier(apres, connue)
             } else {
                 decrite(apres)
             };
@@ -84,20 +85,47 @@ fn decrite(t: &str) -> Option<(&str, usize)> {
         .then_some((dit.trim(), fin + 1))
 }
 
-/// `t` suit un « ! » et commence par « [description](adresse) », sans symbole ni adresse web :
+/// Adresses web écrites dans un texte, ou dans une réponse d'outil.
+pub fn adresses(texte: &str) -> impl Iterator<Item = &str> {
+    texte
+        .split(|c: char| c.is_whitespace() || "\"'<>()[]{}|\\`".contains(c))
+        .filter(|m| m.starts_with("https://") || m.starts_with("http://"))
+        .map(|m| m.trim_end_matches(['.', ',', ';', ':', '!', '?']))
+}
+
+/// `t` suit un « ! » et commence par « [description](adresse) », sans symbole ni adresse connue :
 /// sa description et sa longueur.
-fn sans_fichier(t: &str) -> Option<(&str, usize)> {
+fn sans_fichier<'a>(t: &'a str, connue: &dyn Fn(&str) -> bool) -> Option<(&'a str, usize)> {
     let milieu = t.find("](")?;
     let fin = milieu + t[milieu..].find(')')?;
     let (dit, vers) = (&t[1..milieu], t[milieu + 2..fin].trim());
     let symbole = !vers.is_ascii() && !vers.contains(|c: char| c.is_alphabetic());
-    let web = ["http://", "https://"].iter().any(|w| vers.starts_with(w));
+    let web = adresses(vers)
+        .next()
+        .is_some_and(|a| a == vers && connue(a));
     (!symbole && !web && !dit.contains(['\n', '['])).then_some((dit.trim(), fin + 1))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sans_image_decrite as f;
+    use super::{adresses, sans_image_decrite};
+
+    fn f(t: &str) -> String {
+        sans_image_decrite(t, &|a| a == "https://exemple.fr/a.png")
+    }
+
+    #[test]
+    fn une_adresse_inventee_n_est_pas_proposee() {
+        assert_eq!(
+            f("Bonjour. ![un cercle bleu](https://inventee.example/cercle.png)"),
+            "Bonjour."
+        );
+        let t = r#"{"url":"https://exemple.fr/a.png","t":"voir (http://b.fr/x), ftp://c"}"#;
+        assert_eq!(
+            adresses(t).collect::<Vec<_>>(),
+            ["https://exemple.fr/a.png", "http://b.fr/x"]
+        );
+    }
 
     #[test]
     fn une_image_seulement_decrite_ne_s_affiche_pas() {

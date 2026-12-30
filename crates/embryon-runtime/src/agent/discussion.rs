@@ -14,6 +14,8 @@ pub(super) struct Discussion {
     /// Une note par échange, si c'est réglé ainsi (`None` : gros résumé).
     pub(super) notes: Option<Notes>,
     pub(super) groupes: BTreeSet<&'static str>,
+    /// Adresses web vues dans ses messages ou rendues par un outil : les autres sont inventées.
+    pub(super) adresses: std::collections::HashSet<String>,
     /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
     pub(super) poses: Vec<serde_json::Value>,
     /// Coffre né d'une naissance : ce qu'elle y sait d'elle-même et de l'utilisateur.
@@ -192,6 +194,20 @@ impl Discussion {
         }
         tracing::info!("échange noté en {:.1} s", debut.elapsed().as_secs_f32());
         Ok(())
+    }
+
+    /// Retient les adresses web de ce texte.
+    fn retenir_adresses(&mut self, texte: &str) {
+        if self.adresses.len() > 5_000 {
+            self.adresses.clear();
+        }
+        self.adresses
+            .extend(crate::illustrations::adresses(texte).map(str::to_owned));
+    }
+
+    /// La réponse à garder et à montrer, sans les images qui n'existent pas.
+    pub(super) fn au_propre(&self, reponse: &str) -> String {
+        crate::illustrations::sans_image_decrite(reponse, &|a| self.adresses.contains(a))
     }
 
     /// Remet le contexte à neuf : invite, outils, résumé du début si le fil est trop
@@ -387,6 +403,7 @@ impl Discussion {
         if let Some(t) = tools.as_mut() {
             t.debut_reponse();
         }
+        self.retenir_adresses(prompt);
         let _duree = Duree {
             debut,
             premier: &premier,
@@ -397,6 +414,13 @@ impl Discussion {
         let mut appels_coupes = 0;
         let mut relancee = false;
         let mut long_attendu = prompt.contains(contexte::NOTE_LONGUEUR.trim_end_matches(')'));
+        let mots_voulus = if long_attendu {
+            contexte::mots_voulus(prompt)
+        } else {
+            0
+        };
+        // Mots écrits quand elle a été priée de continuer, et où est cette note dans `acquis`.
+        let mut rallonge: Option<(usize, usize)> = None;
         let mut vide = false;
         let mut suites = 0;
         let mut ecrit = DejaEcrit::default();
@@ -469,6 +493,7 @@ impl Discussion {
                 }
                 Err(e) => return Err(e),
             };
+            let deja_dit = answer.len();
             ajouter(&mut answer, &texte);
 
             // ---------------------------------------------------- outils demandés
@@ -544,8 +569,44 @@ impl Discussion {
                         long_attendu = false;
                         note = true;
                         images.clear();
-                        on_token("\n\n");
+                        // Ce refus n'est pas une réponse : il quitte l'écran et le texte gardé.
+                        answer.truncate(deja_dit);
+                        on_token("");
+                        if !answer.is_empty() {
+                            on_token(&format!("{answer}\n"));
+                        }
                         message = self.consigne(contexte::RELANCE_LONGUEUR);
+                        continue 'demande;
+                    }
+                    // Arrêtée loin de la longueur demandée : elle continue, tant qu'elle avance.
+                    let ecrits = answer.split_whitespace().count();
+                    if ecrits * 10 < mots_voulus * 9
+                        // Écrit dans un fichier par un outil, le texte n'est pas dans la réponse.
+                        && (etapes == 0 || ecrits >= 300)
+                        && rallonge.is_none_or(|(avant, _)| ecrits >= avant + 100)
+                        && !contexte::refuse_un_long_texte(&texte)
+                        && !radote(&answer)
+                        && !peu_de_neuf(&answer)
+                    {
+                        tracing::info!("texte de {ecrits} mots sur {mots_voulus} : la suite");
+                        // Si le contexte doit être refait, elle saura où elle en était.
+                        let fin = fin_de(&answer, session.n_ctx() / 8, &|t| session.compter(t));
+                        let ou = format!("ton texte, dont voici la fin :\n{fin}");
+                        let place = match rallonge {
+                            Some((_, i)) => {
+                                acquis[i] = ou;
+                                i
+                            }
+                            None => {
+                                acquis.push(ou);
+                                acquis.len() - 1
+                            }
+                        };
+                        rallonge = Some((ecrits, place));
+                        note = true;
+                        images.clear();
+                        on_token("\n");
+                        message = self.consigne(&contexte::suite_longueur(ecrits, mots_voulus));
                         continue 'demande;
                     }
                     // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.
@@ -779,6 +840,7 @@ impl Discussion {
                         o.insert(cle.into(), rappel.into());
                     }
                 }
+                self.retenir_adresses(&response.to_string());
                 if let Some(e) = &self.eveil {
                     e.reponse(&mut response);
                 }
