@@ -188,7 +188,7 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
             details.push_str(&format!("- {contenu} ({raison})\n"));
         }
         details.push_str("\nLe lendemain :\n\n");
-        let mut demander = |question: &str| -> Result<String> {
+        let mut demander = |question: &str| -> Result<(String, Vec<String>)> {
             let v = embedder.embed(question)?;
             let trouves = souvenirs::recall(cfg, &memoire, Some(&v), question)?;
             session.preparer(
@@ -202,30 +202,39 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
                 contexte::jour(chrono::Local::now().date_naive()),
                 souvenirs::with_memories(question, &trouves)
             );
-            Ok(session.ask(&m, 200, |_| {})?.0)
+            let r = session.ask(&m, 200, |_| {})?.0;
+            let fournis = trouves.into_iter().map(|t| t.content).collect();
+            Ok((r, fournis))
         };
-        let mut noter = |question: &str, reponse: &str, juste: bool| {
+        let mut noter = |question: &str, reponse: &str, juste: bool, fournis: &[String]| {
             let marque = if juste { "ok" } else { "FAUX" };
             eprintln!("  {marque:4} {question} → {}", reponse.trim());
             details.push_str(&format!("- {marque} : {question} → {}\n", reponse.trim()));
+            if !juste {
+                // De quoi distinguer un souvenir pas retrouvé d'une mauvaise lecture.
+                details.push_str(&format!(
+                    "  - souvenirs fournis : {}\n",
+                    fournis.join(" / ")
+                ));
+            }
         };
         for (_, question, attendu) in FAITS {
-            let r = demander(question)?;
+            let (r, fournis) = demander(question)?;
             let ok = contient(&r, attendu);
             faits += usize::from(ok);
-            noter(question, &r, ok);
+            noter(question, &r, ok, &fournis);
         }
         for (_, question, attendu) in petits(n) {
-            let r = demander(question)?;
+            let (r, fournis) = demander(question)?;
             let ok = contient(&r, attendu);
             dits += usize::from(ok);
-            noter(question, &r, ok);
+            noter(question, &r, ok, &fournis);
         }
         for (_, _, question, nouveau, ancien) in CORRIGES {
-            let r = demander(question)?;
+            let (r, fournis) = demander(question)?;
             let ok = a_jour(&r, nouveau, ancien);
             corriges += usize::from(ok);
-            noter(question, &r, ok);
+            noter(question, &r, ok, &fournis);
         }
     }
     let (f, c) = (a.fois * FAITS.len(), a.fois * CORRIGES.len());

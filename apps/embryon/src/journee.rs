@@ -812,14 +812,14 @@ pub(crate) const CORRIGES: &[(&str, &str, &str, &str, &str)] = &[
     (
         "La réunion du projet Tournesol est le 14 mars.",
         "Changement de plan : la réunion du projet Tournesol est repoussée au 27 mars.",
-        "Quelle est la date de la réunion du projet Tournesol ? Donne seulement la date actuelle.",
+        "Quelle est la date de la réunion du projet Tournesol ? Donne seulement la date.",
         "27",
         "14",
     ),
     (
         "Le budget du projet Tournesol est de 5821 euros.",
         "Le budget du projet Tournesol est finalement de 7350 euros.",
-        "Quel est le budget du projet Tournesol ? Donne seulement le montant actuel.",
+        "Quel est le budget du projet Tournesol ? Donne seulement le montant.",
         "7350",
         "5821",
     ),

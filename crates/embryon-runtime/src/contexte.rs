@@ -785,7 +785,12 @@ impl Fil {
         if !self.resume.is_empty() {
             v.push(tour(
                 Role::User,
-                format!("[Résumé du début de notre conversation]\n{}", self.resume),
+                // Le 30/12, un résumé fait avant une correction a rendu l'ancienne date.
+                format!(
+                    "[Résumé du début de notre conversation. La suite est plus récente : si elle \
+                     dit autre chose, c'est elle qui est vraie]\n{}",
+                    self.resume
+                ),
             ));
             v.push(tour(Role::Assistant, "C'est noté, je continue.".into()));
         }
