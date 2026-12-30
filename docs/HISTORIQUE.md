@@ -710,8 +710,9 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
   le petit modèle ensemble la remplissaient encore (15 734 Mo) : le pilote annonce ~225 Mo de trop, et les calculs en
   prennent ~200 par moments ; 256 Mo sont donc retirés à ce qu'annonce le pilote. Le contexte passe avant le petit
   modèle : 16K avec lui faisait résumer la discussion au bout de 3 min 30, et il était débranché aussitôt. Après le
-  cœur, 32K à partir de 1 900 Mo libres, 24K à partir de 1 600 (32K y a tenu une journée, mais à 15 690 Mo), 16K à
-  partir de 1 350. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
+  cœur, 32K à partir de 1 600 Mo libres, 24K à partir de 1 500 (il ne rend que 90 Mo, mesuré), 16K à partir de 1 350.
+  Pendant le chargement, le cœur prenait ~720 Mo de plus, rendus d'un coup à la fin : hypothèse, les ordres d'envoi
+  gardés par le pilote (un par Mio). Il est maintenant lu en direct, par morceaux de 64 Mio ; gain à mesurer sur la carte. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
   il est rendu sous 900 Mo, ou sous 1 100 avant de charger le lecteur d'images. 32K passe à 24K puis 16K sous 700 Mo, 8K sous
   450, experts en RAM sous 300. Le contexte regrandit quand 1 100 Mo sont libres pendant 10 min. Le journal note la place
   libre à chaque message.
