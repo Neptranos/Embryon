@@ -28,7 +28,8 @@ const NOM: &str = "%Y-%m-%d_%H-%M-%S";
 const HEURES: i64 = 20;
 /// Derniers jours d'utilisation gardés ; au-delà, une sauvegarde par mois.
 const RECENTES: usize = 7;
-/// Sauvegardes gardées pour chacun de ces jours, les dernières.
+/// Sauvegardes gardées pour chacun de ces jours : la première et les dernières. Pendant la
+/// naissance, il s'en fait une toutes les cinq minutes : trois de suite ne couvriraient rien.
 const PAR_JOUR: usize = 3;
 const MOIS: usize = 6;
 /// Marque la copie faite avant un changement de format : elle seule se relit avec l'ancienne
@@ -202,20 +203,22 @@ fn copier_une_fois(coffre: &Path, destination: &Path, demandee: bool) -> Result<
     Ok(Some(fini))
 }
 
-/// Choisit les sauvegardes à effacer : garde les `par_jour` dernières de chacun des `jours`
-/// derniers jours d'utilisation, puis la dernière de chacun des `mois` mois précédents.
+/// Choisit les sauvegardes à effacer : garde `par_jour` sauvegardes de chacun des `jours`
+/// derniers jours d'utilisation (les dernières et, s'il en faut plusieurs, la première), puis la dernière de chacun des `mois` mois précédents.
 /// Compter en jours évite que plusieurs fermetures d'une même journée chassent les jours d'avant.
 fn superflues(toutes: &[PathBuf], jours: usize, par_jour: usize, mois: usize) -> Vec<PathBuf> {
     let periode = |p: &PathBuf, f: &str| date(p).map(|d| d.format(f).to_string());
     let mut vus: Vec<(Option<String>, usize)> = Vec::new();
     let mut gardes: Vec<Option<String>> = Vec::new();
     let mut trop = Vec::new();
-    for p in toutes.iter().rev() {
+    for (i, p) in toutes.iter().enumerate().rev() {
         let j = periode(p, "%Y-%m-%d");
+        let premiere = i == 0 || periode(&toutes[i - 1], "%Y-%m-%d") != j;
         if let Some((_, n)) = vus.iter_mut().find(|(v, _)| *v == j) {
             *n += 1;
-            if *n > par_jour {
+            if *n > par_jour || (*n == par_jour && !premiere) {
                 trop.push(p.clone());
+                *n -= 1;
             }
         } else if vus.len() < jours {
             vus.push((j, 1));
@@ -623,7 +626,16 @@ mod tests {
         std::fs::create_dir_all(&reste).unwrap();
         let neuve = m.sauvegarder(&c).unwrap();
         let l = lister(&racine);
-        assert_eq!(l.len(), 1 + PAR_JOUR * 2 + 1, "{l:?}");
+        // Celle à l'ancien format est aussi la première de son jour.
+        assert_eq!(l.len(), PAR_JOUR * 2 + 1, "{l:?}");
+        assert!(
+            l.contains(&racine.join("2020-01-02_08-00-00")),
+            "la première"
+        );
+        assert!(
+            l.contains(&racine.join("2020-01-02_17-00-00")),
+            "la dernière"
+        );
         assert!(l.contains(&ancien_format) && l.contains(&neuve));
         assert!(l.contains(&racine.join("2020-01-01_17-00-00")));
         assert!(!reste.exists());
