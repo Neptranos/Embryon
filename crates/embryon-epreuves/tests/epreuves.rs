@@ -266,7 +266,10 @@ fn examen_repris_apres_une_panne() {
             .any(|x| x.id == r.id && x.debut == r.debut));
     }
     let t = rapport::questions(&e);
-    assert!(t.contains("6 posées") && t.contains("à vérifier : 4"), "{t}");
+    assert!(
+        t.contains("6 posées") && t.contains("à vérifier : 4"),
+        "{t}"
+    );
     assert!(e.resultats.iter().all(|r| t.contains(&r.id)), "{t}");
     let t = rapport::rediger(&e, &absences);
     assert!(t.contains("2 / 6") && t.contains("Non mesuré"), "{t}");
