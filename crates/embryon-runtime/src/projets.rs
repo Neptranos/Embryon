@@ -56,6 +56,9 @@ pub fn ecrire(racine: &Path, nom: &str, fichiers: &[(String, String)]) -> Result
         bail!("projet trop gros ({total} octets)");
     }
     let dossier = racine.join(&nom);
+    let date = chrono::Local::now()
+        .format("%Y-%m-%d_%H%M%S%3f")
+        .to_string();
     let mut chemins = Vec::new();
     for (c, _) in fichiers {
         chemins.push(chemin_sur(c)?);
@@ -64,6 +67,16 @@ pub fn ecrire(racine: &Path, nom: &str, fichiers: &[(String, String)]) -> Result
         let f = dossier.join(p);
         if let Some(d) = f.parent() {
             std::fs::create_dir_all(d)?;
+        }
+        // Un fichier remplacé garde sa version d'avant.
+        if let Ok(avant) = std::fs::read(&f) {
+            if avant != contenu.as_bytes() {
+                let garde = racine.join(".versions").join(&nom).join(&date).join(p);
+                if let Some(d) = garde.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::write(garde, avant)?;
+            }
         }
         std::fs::write(&f, contenu)?;
     }

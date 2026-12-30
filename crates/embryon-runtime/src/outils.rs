@@ -78,6 +78,10 @@ pub trait ToolBox: Send {
     fn contenu_externe(&self) -> bool {
         false
     }
+    /// Ce que la discussion a lu, pour juger aussi les outils de l'agent.
+    fn barriere(&mut self) -> Option<&mut crate::barriere::Barriere> {
+        None
+    }
     /// Travaux qui ont besoin de toute la carte graphique (création d'image, de
     /// vidéo), demandés pendant la réponse. L'agent les lance après sa réponse,
     /// modèle déchargé, puis recharge le modèle et reprend la conversation telle quelle.

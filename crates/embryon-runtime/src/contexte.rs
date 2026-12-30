@@ -246,7 +246,7 @@ pub const GROUPES: &[Groupe] = &[
 ];
 
 /// Texte en minuscules et sans accents, pour chercher des mots.
-fn simplifier(t: &str) -> String {
+pub(crate) fn simplifier(t: &str) -> String {
     t.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

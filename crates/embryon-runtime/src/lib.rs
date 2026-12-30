@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod apprentissage;
+pub mod barriere;
 pub mod contexte;
 pub mod docs;
 pub mod esprit;

@@ -1055,6 +1055,14 @@ impl Discussion {
                             .and_then(|e| e.appel(&call, &self.cfg, t.as_ref()));
                         eveil
                             .or_else(|| {
+                                if !crate::outils_agent::est_le_mien(&call.name) {
+                                    return None;
+                                }
+                                if let Some(refus) =
+                                    crate::barriere::passer_outil(t.as_mut(), &call)
+                                {
+                                    return Some(refus);
+                                }
                                 crate::outils_agent::call(
                                     &call,
                                     &self.cfg,
