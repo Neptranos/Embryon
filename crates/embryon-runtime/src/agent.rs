@@ -78,9 +78,9 @@ pub fn spawn_with_tools(
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
-            embryon_llm::chaleur::surveiller(move |ralenti| {
+            embryon_llm::chaleur::surveiller(move |etat| {
                 if let Some(f) = faible.upgrade() {
-                    f.lock().unwrap_or_else(|p| p.into_inner())(Event::Chaleur { ralenti });
+                    f.lock().unwrap_or_else(|p| p.into_inner())(Event::Chaleur { etat });
                 }
             });
             if let Err(e) = run(&cfg, use_reflex, tools, &rx, &s, &emit) {

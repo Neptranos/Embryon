@@ -25,6 +25,20 @@ const CALME: Duration = Duration::from_secs(3);
 /// Sans calcul depuis ce temps, il n'y a plus rien à surveiller.
 const REPOS: Duration = Duration::from_secs(1);
 
+/// Lecture perdue depuis ce temps : le dire, et rouvrir le thermomètre (le pilote a pu repartir).
+const PERDUE: Duration = Duration::from_secs(2);
+
+/// Ce que la fenêtre doit montrer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Etat {
+    Normale,
+    /// La carte est trop chaude, le calcul ralentit.
+    Ralentie,
+    /// La température ne se lit plus : rien ne ralentira.
+    Illisible,
+}
+
 /// Décide des pauses, sans horloge ni carte : `t` est le temps écoulé.
 struct Regulateur {
     seuil: i32,
@@ -36,6 +50,8 @@ struct Regulateur {
     reprise: Duration,
     /// Il faut le dire à l'écran.
     ralenti: bool,
+    /// Première lecture manquée de la série en cours.
+    sans: Option<Duration>,
 }
 
 impl Regulateur {
@@ -46,11 +62,23 @@ impl Regulateur {
             fin: None,
             reprise: Duration::ZERO,
             ralenti: false,
+            sans: None,
+        }
+    }
+
+    fn etat(&self, t: Duration) -> Etat {
+        if self.sans.is_some_and(|s| t - s >= PERDUE) {
+            Etat::Illisible
+        } else if self.ralenti {
+            Etat::Ralentie
+        } else {
+            Etat::Normale
         }
     }
 
     /// Tient compte d'une lecture. Sans température, jamais de pause.
     fn noter(&mut self, degres: Option<i32>, t: Duration) {
+        self.sans = degres.is_none().then(|| self.sans.unwrap_or(t));
         match (self.pause, degres) {
             (None, Some(d)) if d >= self.seuil && t >= self.reprise => {
                 self.pause = Some(t);
@@ -71,13 +99,15 @@ impl Regulateur {
         }
     }
 
-    /// Plus aucun calcul : rien n'est ralenti.
+    /// Plus aucun calcul : rien n'est ralenti. Un thermomètre perdu le reste.
     fn reposer(&mut self) {
+        let sans = self.sans;
         *self = Self::new(self.seuil);
+        self.sans = sans;
     }
 }
 
-type Avertir = Box<dyn Fn(bool) + Send>;
+type Avertir = Box<dyn Fn(Etat) + Send>;
 
 struct Garde {
     /// Dernier signe d'un calcul.
@@ -103,9 +133,8 @@ pub fn lisible() -> bool {
     matches!(GARDE.get(), Some(Some(_)))
 }
 
-/// Commence à surveiller la carte, si sa température se lit. `avertir(true)` quand le calcul
-/// ralentit, `avertir(false)` quand il reprend.
-pub fn surveiller(avertir: impl Fn(bool) + Send + 'static) {
+/// Commence à surveiller la carte, si sa température se lit. `avertir` reçoit chaque changement.
+pub fn surveiller(avertir: impl Fn(Etat) + Send + 'static) {
     let garde = GARDE.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let garde = Arc::new(Garde {
@@ -122,7 +151,7 @@ pub fn surveiller(avertir: impl Fn(bool) + Send + 'static) {
                 let premier = carte.as_ref().and_then(PointChaud::lire);
                 let _ = tx.send(premier);
                 if let (Some(carte), Some(_)) = (carte, premier) {
-                    veiller(&g, &carte);
+                    veiller(&g, carte);
                 }
             })
             .ok()?;
@@ -142,10 +171,12 @@ pub fn surveiller(avertir: impl Fn(bool) + Send + 'static) {
     }
 }
 
-fn veiller(g: &Garde, carte: &PointChaud) {
+fn veiller(g: &Garde, carte: PointChaud) {
+    let mut carte = Some(carte);
+    let mut essai = Instant::now();
     let t0 = Instant::now();
     let mut r = Regulateur::new(seuil());
-    let mut dit = false;
+    let mut dit = Etat::Normale;
     let mut pic = 0;
     let mut arret = Duration::ZERO;
     let mut avant = Instant::now();
@@ -155,7 +186,11 @@ fn veiller(g: &Garde, carte: &PointChaud) {
         if repos {
             r.reposer();
         } else {
-            let d = carte.lire();
+            let d = carte.as_ref().and_then(PointChaud::lire);
+            if dit == Etat::Illisible && d.is_none() && essai.elapsed() >= 2 * PERDUE {
+                carte = PointChaud::ouvrir();
+                essai = Instant::now();
+            }
             pic = pic.max(d.unwrap_or(0));
             r.noter(d, t0.elapsed());
         }
@@ -164,10 +199,13 @@ fn veiller(g: &Garde, carte: &PointChaud) {
         }
         avant = Instant::now();
         g.pause.store(r.pause.is_some(), Ordering::SeqCst);
-        if r.ralenti != dit {
-            dit = r.ralenti;
-            if dit {
+        let etat = r.etat(t0.elapsed());
+        if etat != dit {
+            dit = etat;
+            if dit == Etat::Ralentie {
                 tracing::warn!("carte à {pic} °C : le calcul ralentit");
+            } else if dit == Etat::Illisible {
+                tracing::warn!("point chaud perdu en route : aucune pause possible");
             } else {
                 tracing::info!(
                     "vitesse normale : pic {pic} °C, {:.1} s de pause",
@@ -194,6 +232,7 @@ fn veiller(g: &Garde, carte: &PointChaud) {
 /// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`.
 pub(crate) fn souffler(stop: Option<&AtomicBool>) {
     let Some(Some(g)) = GARDE.get() else { return };
+    let debut = Instant::now();
     loop {
         {
             let mut a = g.actif.lock().unwrap_or_else(|e| e.into_inner());
@@ -203,7 +242,11 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>) {
                 g.reveil.notify_one();
             }
         }
-        if !g.pause.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+        // Un pilote figé ne doit pas figer la réponse avec lui.
+        if !g.pause.load(Ordering::SeqCst)
+            || stop.is_some_and(|s| s.load(Ordering::SeqCst))
+            || debut.elapsed() >= PAUSE_MAX + REPRISE
+        {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -270,6 +313,25 @@ mod tests {
         r.noter(Some(103), ms(150));
         r.reposer();
         assert!(r.pause.is_none() && !r.ralenti);
+    }
+
+    /// Le pilote ne répond plus en route : on le dit, puis plus rien une fois la lecture revenue.
+    #[test]
+    fn thermometre_perdu_en_route() {
+        let mut r = Regulateur::new(100);
+        r.noter(Some(80), ms(0));
+        r.noter(None, ms(50));
+        assert_eq!(
+            r.etat(ms(50)),
+            Etat::Normale,
+            "une lecture manquée n'est rien"
+        );
+        r.noter(None, ms(2050));
+        assert_eq!(r.etat(ms(2050)), Etat::Illisible);
+        r.reposer();
+        assert_eq!(r.etat(ms(2100)), Etat::Illisible, "toujours perdu");
+        r.noter(Some(80), ms(2150));
+        assert_eq!(r.etat(ms(2150)), Etat::Normale);
     }
 
     /// Sans carte lisible, l'appel ne coûte rien et n'attend jamais.

@@ -895,7 +895,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 97 °C. En dessous,
   rien ne change. Mêmes calculs, donc mêmes réponses.
 - Le point chaud vient du pilote AMD (ADL, `atiadlxx.dll`, déjà installé), lu toutes les 50 ms pendant un calcul seulement.
-  Illisible : elle le dit au démarrage au lieu de supposer que tout va bien.
+  Illisible : elle le dit au démarrage au lieu de supposer que tout va bien. Perdu en route pendant 2 s de calcul : un
+  bandeau le dit, aucune pause n'est faite, et le thermomètre est rouvert toutes les 4 s jusqu'à ce qu'il réponde.
 - Un seul thermomètre (`embryon-core/src/adl.rs`) : le travail de fond et la nuit s'en servent aussi pour leur limite de
   85 °C, qui ne lisait jusque-là que les capteurs généraux de Windows.
 - Une pause de 3 s sans effet laisse 1 s de travail : si la chaleur vient d'un jeu, la réponse finit quand même.

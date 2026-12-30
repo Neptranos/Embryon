@@ -162,8 +162,8 @@ pub enum Event {
     Suite { id: u64 },
     /// Embryon réfléchit avant de répondre (sa réflexion n'est pas montrée).
     Reflexion,
-    /// La carte est trop chaude, le calcul ralentit ; `false` : vitesse normale.
-    Chaleur { ralenti: bool },
+    /// La carte est trop chaude et le calcul ralentit, ou sa température ne se lit plus.
+    Chaleur { etat: embryon_llm::chaleur::Etat },
     /// Morceau de réponse.
     Token { text: String },
     /// Réponse terminée.
