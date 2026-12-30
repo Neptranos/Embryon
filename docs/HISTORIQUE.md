@@ -112,7 +112,9 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   Cause probable : la réflexion, arrêtée au budget au milieu d'une ligne, continuait dans la réponse. Elle finit
   maintenant sa ligne et annonce la réponse ; une réponse qui répète le même passage sur 6 000 octets est arrêtée. Gemma
   E2B ne montre pas ce défaut (4 réponses saines sur 4 dans les deux cas) : `EPREUVES.cmd reflexion` compare les
-  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte.
+  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte. Sur la carte
+  (19bc6ec, 24 réflexions coupées par façon) : 2 réponses abîmées en coupant net, 1 en finissant la ligne, 0 avec la
+  phrase de transition, qui reste en service. L'écart est petit : il ne prouve pas à lui seul qu'elle est la meilleure.
 - **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
   maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
