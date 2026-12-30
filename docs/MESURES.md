@@ -180,6 +180,24 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
   à 16 000, 200 → 676 tokens/s par 256 et 217 → 801 par 512 ; à 24 000, 144 → 519 par 256, et 615 par 512 avec réglage.
   Temps d'attention à 16 000 : tête 512, 1 972 → 427 ms ; tête 256, 295 → 34 ms.
 - Justesse (`test-backend-ops`, `FLASH_ATTN_EXT`) : tête 512, 41 sur 41 ; tête 256, 145 sur 145.
-- Watts inchangés, point chaud de 92 à 95 °C dans les deux cas.
 - Lots de 512 : carte à 14 129 Mo à vide, 14 480 à 16 000, 14 579 à 24 000, sans le petit modèle ni la fenêtre.
-- Fait avec le patch d'essai, pas encore dans Embryon.
+- Tableau fait avec le patch d'essai. Dans Embryon (`embryon bench --courbe`) : écriture +5 % à 1 000, +22 % à 16 000
+  (45 → 54,7) et +27 % à 24 000 (41,5 → 52,8).
+
+### Chaleur d'une lecture
+
+`llama-bench`, 3 couches en RAM, lots de 288 sauf mention : 1 000 lus, 2 000 écrits, puis 4 000 lus et mesurés. Trois passes.
+
+| Tête 512 / tête 256 | Pic (°C) | Lecture (tokens/s) | Énergie |
+|---|---|---|---|
+| réglages gardés | 95, 94, 96 | 1 368 | 1,2 kJ |
+| gardé / `256,8,32,4,8,32,128` | 95, 95, 95 | 1 378 | 0,9 à 1,2 kJ |
+| gardé / `256,8,32,2,8,32,64` | 92, 92, 92 | 765 | 1,6 kJ |
+| réglages gardés, lots de 128 | 94, 94, 95 | 636 | non relevé |
+| réglages gardés, lots de 64 | 93, 95, 95 | 466 | non relevé |
+| origine / origine | 90, 92, 91 | 435 | 2,5 kJ |
+
+- Les réglages gardés montent 4 °C plus haut, mais lisent environ 3 fois plus vite avec deux fois moins d'énergie.
+- Le script fait une pause dès 90 °C : le pic sans pause est inconnu pour les deux, et les vitesses, pauses retirées,
+  sont un peu flattées. Les trois variantes de la tête 512 presque aussi rapides ne chauffent pas moins.
+- Pendant une conversation, rien dans Embryon ne regarde la température.
