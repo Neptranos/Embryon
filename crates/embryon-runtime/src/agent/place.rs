@@ -1,0 +1,172 @@
+//! Place sur la carte : couches d'experts, contexte et assistant suivent la mémoire libre.
+
+use super::*;
+
+/// Place sur la carte : tout le cœur dessus si possible, sinon quelques couches d'experts en
+/// RAM (`min` au moins). Choisi de nouveau à chaque chargement.
+pub(super) fn placer_couches(engine: &Engine, chemin: &Path, spec: &ModelSpec, min: u32) -> u32 {
+    spec.moe_couches_ram.unwrap_or_else(|| {
+        Poids::lire(chemin)
+            .unwrap_or_default()
+            .couches_en_ram(engine.gpu_free_memory(), embryon_llm::ram_libre())
+            .max(min)
+    })
+}
+
+/// Charge un modèle, en réessayant : juste après une création d'image ou une séance, la
+/// carte graphique peut mettre quelques secondes à rendre sa mémoire.
+pub(super) fn charger_modele<'e>(
+    engine: &'e Engine,
+    chemin: &Path,
+    spec: &ModelSpec,
+    couches_ram: u32,
+) -> Result<embryon_llm::Model<'e>> {
+    let mut essai = 0;
+    loop {
+        essai += 1;
+        match engine.load(
+            chemin,
+            &LoadOptions {
+                experts_ram: if spec.moe_on_cpu {
+                    ExpertsRam::Toutes
+                } else {
+                    ExpertsRam::Couches(couches_ram)
+                },
+                ..crate::options_chargement(spec)
+            },
+        ) {
+            Ok(m) => return Ok(m),
+            Err(e) if essai >= 3 || !chemin.is_file() => return Err(e),
+            Err(e) => {
+                tracing::warn!("chargement du modèle, essai {essai} : {e:#}");
+                std::thread::sleep(Duration::from_secs(2 * essai));
+            }
+        }
+    }
+}
+
+// Place réelle, telle que Windows la compte (voir `embryon_core::carte`).
+
+/// Place libre qu'il faut sur la carte pour brancher l'assistant : il prend ~400 Mo (30/12), et
+/// il doit en rester plus que `PLACE_IMAGE`, sinon il serait débranché aussitôt.
+pub(super) const PLACE_ASSISTANT: usize = 1_500 << 20;
+/// En dessous, l'assistant est rendu : une pointe (calculs, autres programmes) de 400 Mo
+/// remplirait presque la carte.
+pub(super) const PLACE_JUSTE: usize = 850 << 20;
+/// Avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même quand il travaille
+/// sur le processeur (30/12).
+pub(super) const PLACE_IMAGE: usize = 1_050 << 20;
+/// Pour un palier de contexte en plus, en restant loin de `PLACE_SERREE`.
+pub(super) const PLACE_CONTEXTE: usize = 950 << 20;
+/// En dessous, il faut rendre de la place : le contexte d'abord, s'il suffit. Un autre programme
+/// prend parfois 200 Mo d'un coup (30/12), et une carte pleine fait tomber le pilote.
+pub(super) const PLACE_SERREE: usize = 750 << 20;
+/// Après une réponse, on n'attend pas deux minutes de calme en dessous de cette place.
+pub(super) const PLACE_URGENTE: usize = 700 << 20;
+/// Place à retrouver quand des experts partent en mémoire vive : de quoi rouvrir tout le
+/// contexte et rester loin de `PLACE_SERREE`.
+pub(super) const PLACE_VOULUE: usize = 1_300 << 20;
+/// Ce que rend un palier de contexte (90 Mo mesurés de 32K à 24K, le 30/12).
+pub(super) const GAIN_PALIER: usize = 90 << 20;
+/// Minutes de suite où la place doit être là avant de la reprendre.
+pub(super) const MINUTES_ASSISTANT: u32 = 3;
+pub(super) const MINUTES_REPRISE: u32 = 10;
+
+/// Tailles du contexte, d'un palier à l'autre : rien n'est coupé en deux d'un coup.
+pub(super) const PALIERS: [u32; 4] = [8_192, 16_384, 24_576, 32_768];
+
+/// Taille du contexte selon la place libre du moment (`None` : garder celle-ci). `pleine` et
+/// `aise` : minutes de suite passées avec trop peu, ou assez de place.
+pub(super) fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> Option<u32> {
+    if libre < PLACE_SERREE && pleine >= 2 {
+        if !paliers_suffisent(n, libre) {
+            return None;
+        }
+        PALIERS.into_iter().rev().find(|p| *p < n)
+    } else if (8_192..32_768).contains(&n) && libre >= PLACE_CONTEXTE && aise >= MINUTES_REPRISE {
+        PALIERS.into_iter().find(|p| *p > n)
+    } else {
+        None
+    }
+}
+
+/// Couches d'experts à laisser en mémoire vive pour rendre `manque` octets de plus à la carte.
+pub(super) fn couches_pour(poids: &Poids, deja: u32, manque: usize) -> u32 {
+    let avant = poids.experts_des_couches(deja);
+    (deja + 1..COUCHES_MAX)
+        .find(|n| poids.experts_des_couches(*n) - avant >= manque)
+        .unwrap_or(COUCHES_MAX)
+}
+
+/// Raccourcir le contexte rendrait-il assez de place ? Sinon, le couper ne servirait à rien : des
+/// experts vont en mémoire vive, ce qui rend bien plus de place, mais ralentit l'écriture.
+pub(super) fn paliers_suffisent(n: u32, libre: usize) -> bool {
+    let restants = PALIERS.into_iter().filter(|p| *p < n).count();
+    libre + restants * GAIN_PALIER >= PLACE_SERREE
+}
+
+/// Le contexte passe avant l'assistant : celui-ci attend que la discussion ait toute sa place.
+pub(super) fn contexte_entier(regle: u32, n: u32) -> bool {
+    regle > 0 || n >= 32_768
+}
+
+/// Branche le petit modèle qui fait écrire plus vite, s'il est là et si la carte a la place.
+pub(super) fn brancher_assistant<'m>(
+    engine: &'m Engine,
+    cfg: &Config,
+    spec: &ModelSpec,
+    session: &mut ChatSession<'m>,
+) {
+    let Some(chemin) = spec.assistant.as_ref().map(|a| cfg.model_path(a)) else {
+        return;
+    };
+    let place = engine
+        .gpu_free_memory()
+        .is_none_or(|l| l >= PLACE_ASSISTANT);
+    if session.acceleree() || !place || !chemin.is_file() {
+        return;
+    }
+    let options = LoadOptions {
+        n_gpu_layers: spec.n_gpu_layers,
+        ..LoadOptions::default()
+    };
+    match engine
+        .load(&chemin, &options)
+        .and_then(|a| session.accelerer(a))
+    {
+        Ok(()) => tracing::info!("assistant branché : écriture plus rapide"),
+        Err(e) => tracing::warn!("assistant non branché : {e:#}"),
+    }
+}
+
+/// Reste-t-il assez de mémoire vive pour le second niveau, sans gêner le reste du PC ?
+pub(super) fn place_pour_second(chemin: &Path) -> bool {
+    let besoin = Poids::lire(chemin).map_or(0, |p| p.ram_sur_processeur()) + (1 << 30);
+    let libre = embryon_llm::ram_libre();
+    let ok = libre.is_none_or(|l| l as u64 >= besoin);
+    if !ok {
+        tracing::info!("second niveau : {libre:?} octets libres, il en faut {besoin}");
+    }
+    ok
+}
+
+/// Ouvre la session, avec un contexte plus petit si la carte n'a pas la place.
+pub(super) fn ouvrir_session<'m>(
+    model: &'m embryon_llm::Model<'_>,
+    n_ctx: &mut u32,
+) -> Result<ChatSession<'m>> {
+    loop {
+        let opts = SessionOptions {
+            n_ctx: *n_ctx,
+            ..SessionOptions::default()
+        };
+        match model.chat(&opts, "", 1.0) {
+            Ok(s) => return Ok(s),
+            Err(e) if *n_ctx <= 4096 => return Err(e),
+            Err(e) => {
+                tracing::warn!("contexte de {n_ctx} tokens impossible : {e:#}");
+                *n_ctx /= 2;
+            }
+        }
+    }
+}
