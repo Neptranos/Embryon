@@ -12,7 +12,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use embryon_core::{Config, ModelSpec};
 use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
@@ -1445,6 +1445,12 @@ fn run(
                         }
                         Request::Sauvegarder => {
                             let copie = memory.sauvegarder(&cfg.vault_dir())?;
+                            if let Some(d) = &cfg.memory.copie_sauvegardes {
+                                embryon_memory::sauvegarde::copier_maintenant(&cfg.vault_dir(), d)
+                                    .context(
+                                        "la sauvegarde est faite, mais pas sa deuxième copie",
+                                    )?;
+                            }
                             emit(Event::Info {
                                 message: format!("Coffre copié et vérifié : {}", copie.display()),
                             });

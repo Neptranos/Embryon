@@ -179,7 +179,7 @@ pub fn run(cfg: &Config, args: Args) -> Result<()> {
         let s = Memory::open(&vault)?.sauvegarder(&dir)?;
         println!("Sauvegarde vérifiée : {}", s.display());
         if let Some(copie) = &cfg.memory.copie_sauvegardes {
-            match sauvegarde::copier(&dir, copie)? {
+            match sauvegarde::copier_maintenant(&dir, copie)? {
                 Some(c) => println!("Copiée dans {}", c.display()),
                 None => println!("Une copie récente existe déjà dans {}", copie.display()),
             }

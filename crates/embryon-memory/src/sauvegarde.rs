@@ -122,6 +122,16 @@ pub fn dossier_copies(destination: &Path) -> PathBuf {
 /// garde que les `COPIES` dernières. `None` : déjà à jour. `destination` doit exister :
 /// un disque absent est une erreur, jamais un dossier créé au mauvais endroit.
 pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    copier_si(coffre, destination, false)
+}
+
+/// Comme [`copier`], sans attendre le délai des gros coffres : une sauvegarde demandée à la main
+/// est toujours recopiée.
+pub fn copier_maintenant(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    copier_si(coffre, destination, true)
+}
+
+fn copier_si(coffre: &Path, destination: &Path, demandee: bool) -> Result<Option<PathBuf>> {
     let Some(source) = lister(&dossier(coffre)).pop() else {
         return Ok(None);
     };
@@ -138,7 +148,7 @@ pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
     } else {
         0
     };
-    if lister(&racine).contains(&fini) || recente(&racine, heures) {
+    if lister(&racine).contains(&fini) || (!demandee && recente(&racine, heures)) {
         return Ok(None);
     }
     let existait = fini.exists();
@@ -570,6 +580,28 @@ mod tests {
         assert!(l.contains(&ancien_format) && l.contains(&neuve));
         assert!(l.contains(&racine.join("2020-01-01_17-00-00")));
         assert!(!reste.exists());
+    }
+
+    /// Demandée à la main, la deuxième copie suit toujours, même pour un gros coffre.
+    #[test]
+    fn copie_demandee_a_la_main() {
+        let (d, c, _, m) = coffre();
+        let drive = d.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        m.sauvegarder(&c).unwrap();
+        copier(&c, &drive).unwrap().unwrap();
+        // Un gros coffre : la copie automatique attendrait demain.
+        m.add_memory(MemoryKind::Fait, "Le chat s'appelle Pixel", 3, None, None)
+            .unwrap();
+        m.set_meta("lourd", &"x".repeat(PETITE as usize + 1))
+            .unwrap();
+        m.sauvegarder(&c).unwrap();
+        assert_eq!(copier(&c, &drive).unwrap(), None);
+        let copie = copier_maintenant(&c, &drive).unwrap().unwrap();
+        drop(m);
+        restaurer(&copie, &c, |d| Ok(Vault::open(d, MDP)?)).unwrap();
+        let m = Memory::open(&Vault::open(&c, MDP).unwrap()).unwrap();
+        assert_eq!(m.search_text("chat", 5).unwrap().len(), 1);
     }
 
     #[test]
