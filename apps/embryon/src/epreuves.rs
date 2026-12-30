@@ -63,6 +63,10 @@ enum Action {
     Journee(journee::Args),
     /// Fait tourner Embryon des heures et cherche ralentissements, fuites et plantages.
     Endurance(journee::ArgsEndurance),
+    /// Compare des façons de fermer une réflexion trop longue.
+    Reflexion(crate::reflexion::Args),
+    /// Ce qu'elle retient d'une journée écrite d'avance, plusieurs fois de suite.
+    Lendemain(crate::lendemain::Args),
     /// Processus sacrifié par les pièges.
     #[command(hide = true)]
     EnfantCoffre { dossier: PathBuf },
@@ -206,6 +210,8 @@ pub fn run(cfg: &Config, config_path: Option<&Path>, args: Args, verbose: bool) 
         Action::Journee(a) => journee::run(cfg, config_path, a),
         Action::Endurance(a) => journee::endurance(cfg, a),
         Action::EnfantCoffre { dossier } => pieges::enfant_coffre(&dossier),
+        Action::Lendemain(a) => crate::lendemain::run(cfg, &a, verbose),
+        Action::Reflexion(a) => crate::reflexion::run(cfg, &a, verbose),
         Action::EnfantAgent { dossier } => journee::enfant(&dossier),
     }
 }
@@ -219,10 +225,16 @@ pub(crate) fn mesures(cfg: &Config) -> Result<PathBuf> {
 
 /// Affiche un rapport et le range à côté des mesures.
 pub(crate) fn enregistrer(cfg: &Config, nom: &str, texte: &str) -> Result<()> {
-    let f = mesures(cfg)?.join(format!("{nom}_{}.md", stamp()));
-    std::fs::write(&f, texte)?;
+    let f = ecrire(cfg, nom, texte)?;
     println!("\n{texte}\nRapport : {}", f.display());
     Ok(())
+}
+
+/// Écrit un rapport sans l'afficher.
+pub(crate) fn ecrire(cfg: &Config, nom: &str, texte: &str) -> Result<PathBuf> {
+    let f = mesures(cfg)?.join(format!("{nom}_{}.md", stamp()));
+    std::fs::write(&f, texte)?;
+    Ok(f)
 }
 
 /// Dossier de travail effacé à la fin, sur le même disque que les données d'Embryon.
@@ -230,10 +242,11 @@ pub(crate) struct Temporaire(pub PathBuf);
 
 impl Temporaire {
     pub fn nouveau(cfg: &Config, nom: &str) -> Result<Self> {
-        let d = cfg
-            .home
-            .join("essais")
-            .join(format!("{nom}-{}", std::process::id()));
+        let d = cfg.home.join("essais").join(format!(
+            "{nom}-{}-{}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S%3f"),
+            std::process::id()
+        ));
         std::fs::create_dir_all(&d).with_context(|| format!("création de {}", d.display()))?;
         Ok(Self(d))
     }
@@ -386,6 +399,21 @@ impl Salle {
 
     fn passer(&self, cfg: &Config, m: &mut dyn Modele, limite: Option<Instant>) -> Result<Examen> {
         let f = self.journal(cfg, m)?;
+        let rapport = f.with_extension("md");
+        // Récrit après chaque question : un arrêt forcé laisse un rapport à jour.
+        let tenir = || -> Result<(Examen, String)> {
+            let e = Examen::lire(&f)?;
+            let mut absences = self.absences.clone();
+            if e.resultats.len() < self.epreuves.len() {
+                absences.push(format!(
+                    "{} questions pas encore posées : relance la même commande pour continuer",
+                    self.epreuves.len() - e.resultats.len()
+                ));
+            }
+            let t = rapport::rediger(&e, &absences);
+            std::fs::write(&rapport, format!("{t}{}", rapport::questions(&e)))?;
+            Ok((e, t))
+        };
         eprintln!("=== Examen de {} ===", m.nom());
         let e = examen::passer(
             m,
@@ -395,24 +423,30 @@ impl Salle {
             &self.composition,
             &f,
             limite,
-            &mut |faites, total, reussies, reste| {
-                if faites % 5 == 0 || faites == total {
+            &mut |faites, total, _, reste| match tenir() {
+                Ok((e, _)) if faites % 5 == 0 || faites == total => {
+                    let n = |v| e.resultats.iter().filter(|r| r.reussi == v).count();
+                    let attente = match n(None) {
+                        0 => String::new(),
+                        k => format!(", {k} énigmes notées plus tard"),
+                    };
                     eprintln!(
-                        "  {faites} / {total}, {reussies} réussies cette fois, encore {:.0} min environ",
+                        "  {faites} / {total} : {} justes, {} ratées{attente} ; encore {:.0} min environ",
+                        n(Some(true)),
+                        n(Some(false)),
                         reste / 60.0
                     );
                 }
+                Ok(_) => {}
+                Err(x) => eprintln!("  rapport non écrit : {x:#}"),
             },
         )?;
-        let mut absences = self.absences.clone();
-        if e.resultats.len() < self.epreuves.len() {
-            absences.push(format!(
-                "{} questions pas encore posées : relance la même commande pour continuer",
-                self.epreuves.len() - e.resultats.len()
-            ));
-        }
-        enregistrer(cfg, "examen", &rapport::rediger(&e, &absences))?;
-        println!("Réponses : {}", f.display());
+        let (_, t) = tenir()?;
+        println!(
+            "\n{t}\nRapport, question par question : {}\nRéponses : {}",
+            rapport.display(),
+            f.display()
+        );
         Ok(e)
     }
 }
@@ -525,6 +559,11 @@ impl Modele for Local<'_> {
         }
     }
 
+    /// Autant qu'à Jérémie : une limite plus basse mesurerait la limite.
+    fn limite(&self, _: &banque::Epreuve) -> usize {
+        embryon_runtime::agent::REPONSE_MAX
+    }
+
     fn repondre(&mut self, e: &banque::Epreuve) -> Result<Reponse> {
         let (famille, consigne) = (e.famille, e.consigne.as_str());
         let voulu = Aiguilleur::default()
@@ -541,8 +580,8 @@ impl Modele for Local<'_> {
         }
         self.session
             .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
-        let debut = Instant::now();
-        let max = famille.max_tokens() + self.reflexion;
+        let (debut, avant) = (Instant::now(), crate::pauses::total());
+        let max = self.limite(e);
         let (texte, s) = if e.images.is_empty() {
             self.session.ask(consigne, max, |_| {})?
         } else {
@@ -554,12 +593,14 @@ impl Modele for Local<'_> {
             self.session
                 .ask_with_images(vision, &images, &message, max, |_| {})?
         };
+        // La carte est mise en pause en suspendant ce programme.
+        let pause = crate::pauses::total() - avant;
         Ok(Reponse {
             texte,
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
             lecture: s.prompt_tokens as f64 / s.prompt_tps.max(1e-9),
-            pause: 0.0,
+            pause,
             coupee: s.tronquee,
         })
     }

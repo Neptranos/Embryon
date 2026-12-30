@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod affichage;
+mod ambiance;
 mod appareils;
 mod avatar;
 mod bureau;
@@ -18,6 +19,7 @@ mod ecran_direct;
 mod essai_nav;
 mod hello;
 mod humeur;
+mod langage;
 mod medias;
 mod outils;
 mod pannes;
@@ -69,6 +71,7 @@ fn agent_send(
     pieces: tauri::State<'_, creation::PiecesPartagees>,
     humeur: tauri::State<'_, Arc<humeur::Humeur>>,
     avatar: tauri::State<'_, Arc<avatar::Avatar>>,
+    voix: tauri::State<'_, Arc<Voix>>,
     request: Request,
     frappe: Option<humeur::Frappe>,
 ) {
@@ -79,12 +82,14 @@ fn agent_send(
             if let Some(i) = &image {
                 pieces.lock().unwrap().image = Some(i.clone());
             }
+            voix.message_recu(&text);
             let indices = humeur.indices_ecrit(&text, frappe.as_ref());
             let (note_vision, image) = vision.joindre(&text, image);
             let contexte = humeur::reunir([
                 avatar.message_envoye(&text),
                 note_vision,
                 humeur::note(&indices),
+                ambiance::note(),
             ]);
             Request::Send {
                 text,
@@ -93,7 +98,12 @@ fn agent_send(
                 contexte,
             }
         }
-        r => r,
+        r => {
+            if matches!(r, Request::Reset) {
+                voix.nouvelle_conversation();
+            }
+            r
+        }
     };
     agent.send(request);
 }
@@ -231,7 +241,12 @@ fn capteur_basculer(
 ) {
     capteurs.basculer(capteur, allume);
     match capteur {
-        Capteur::Micro => voix.actualiser(),
+        Capteur::Micro => {
+            voix.actualiser();
+            if let Some(a) = ambiance::ecoute() {
+                a.suivre_interrupteur();
+            }
+        }
         Capteur::Camera => vision.suivre_interrupteur(),
         Capteur::Ecran => {
             // L'accord de Jérémie vaut jusqu'à ce qu'il le coupe, redémarrages compris.
@@ -477,6 +492,8 @@ fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
 }
 
 fn main() {
+    embryon_core::preparer_portable();
+    std::thread::spawn(|| embryon_core::effacer_restes(&std::env::temp_dir()));
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     let commandes: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
@@ -621,6 +638,12 @@ fn main() {
             let humeur = Arc::new(humeur::Humeur::new());
             let mut cfg_voix = cfg_voix;
             cfg_voix.en_cours = cfg.fenetre.interventions;
+            let ecoute = ambiance::Ambiance::new(
+                cfg.home.clone(),
+                cfg_voix.clone(),
+                capteurs.clone(),
+                handle.clone(),
+            );
             let voix = Voix::new(
                 cfg_voix,
                 handle.clone(),
@@ -641,6 +664,7 @@ fn main() {
             let voix_agent = voix.clone();
             let humeur_agent = humeur.clone();
             let avatar_agent = avatar.clone();
+            let ecoute_agent = ecoute.clone();
             let livrer: hello::Livrer = Arc::new(move |event: Event| {
                 match &event {
                     Event::Ready { .. } => verrou.coffre_ouvert(),
@@ -648,6 +672,7 @@ fn main() {
                     _ => {}
                 }
                 if avatar_agent.evenement_agent(&event)
+                    && ecoute_agent.evenement_agent(&event)
                     && humeur_agent.evenement_agent(&event)
                     && voix_agent.evenement_agent(&event)
                 {
@@ -682,6 +707,8 @@ fn main() {
             voix.set_agent(agent.clone());
             humeur.set_agent(agent.clone());
             avatar.set_agent(agent.clone());
+            ecoute.set_agent(agent.clone());
+            ecoute.suivre_interrupteur();
             avatar.demarrer();
             app.manage(avatar);
             app.manage(humeur);

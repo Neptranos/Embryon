@@ -108,7 +108,7 @@ impl ToolSpec {
 }
 
 fn q(s: &str) -> String {
-    format!("{QUOTE}{s}{QUOTE}")
+    format!("{QUOTE}{}{QUOTE}", crate::format::neutre(s))
 }
 
 /// Rend une déclaration d'outil (`<|tool>declaration:…<tool|>`).

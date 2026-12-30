@@ -59,14 +59,28 @@ pub trait ToolBox: Send {
     fn consignes_groupe(&self, _groupe: &str) -> String {
         String::new()
     }
+    /// Ce qui entoure Embryon en plus de ses outils (capteurs, avatar, PC), pour sa naissance.
+    fn environnement(&self) -> Vec<embryon_naissance::Chose> {
+        Vec::new()
+    }
     /// Exécute un appel (peut attendre une validation de Jérémie).
     fn call(&mut self, call: &ToolCall) -> ToolOutput;
     /// Un nouveau message de Jérémie commence.
     fn debut_reponse(&mut self) {}
+    /// Ce que Jérémie vient d'écrire, après [`Self::debut_reponse`].
+    fn message_recu(&mut self, _texte: &str) {}
+    /// Une image ou un extrait de document accompagnent le message.
+    fn contenu_joint(&mut self) {}
+    /// Une autre discussion commence : ce qui a été lu avant n'est plus sous les yeux du modèle.
+    fn nouvelle_discussion(&mut self) {}
     /// Cette réponse a-t-elle lu un contenu venu de l'extérieur (page web…), où des
     /// consignes piégées peuvent se cacher ?
     fn contenu_externe(&self) -> bool {
         false
+    }
+    /// Ce que la discussion a lu, pour juger aussi les outils de l'agent.
+    fn barriere(&mut self) -> Option<&mut crate::barriere::Barriere> {
+        None
     }
     /// Travaux qui ont besoin de toute la carte graphique (création d'image, de
     /// vidéo), demandés pendant la réponse. L'agent les lance après sa réponse,

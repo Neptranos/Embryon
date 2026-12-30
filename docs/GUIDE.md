@@ -12,6 +12,8 @@ Tout se passe dans la fenêtre ouverte par **`EMBRYON.cmd`**. Pour l'installatio
 | La faire taire | parle, dis « stop », ou appuie sur Échap ou Stop. « Oui » et « d'accord » ne la coupent pas |
 | Qu'elle arrête d'écouter | dis-le-lui avec tes mots ; sinon elle s'endort après 3 minutes sans parole |
 | Qu'elle ne réponde qu'à ta voix | bandeau de la voix, « Lui apprendre ma voix » : 5 phrases à lire |
+| L'entendre | elle invente ses propres sons et les garde selon tes réactions ; ses réponses s'écrivent toujours. Pour des mots : `[voix] expression = "parole"` |
+| Qu'elle connaisse un bruit | micro allumé, elle remarque seule ceux qui changent : dis-lui ce que c'était, ou « oublie ce bruit » |
 | Lui montrer quelque chose | 🖼 joindre une image ou une vidéo, 🖥 ton écran, 📷 la caméra |
 
 Quand un message est long, elle peut t'interrompre d'une phrase si tu pars sur une erreur ou si elle a déjà la
@@ -51,6 +53,16 @@ l'heure, vos échanges et tes réactions. Elle peut alors te dire quelque chose 
 fois par heure au départ, après une recherche sur le web s'il le faut. Dis-lui « arrête » ou mets 👎 et
 elle espace ; demande-lui « pourquoi ? » et elle s'explique. Pour couper : `initiatives = false` sous
 `[esprit]` dans `embryon.toml`.
+
+## Sa naissance
+
+Un coffre neuf est « à naître » : elle s'éveille à ton premier « Réveille-toi Embryon », ou à ton premier message.
+Elle ne sait rien de toi, pas même ton prénom, et découvre seule ce qui l'entoure. Elle apprend aussi ta voix en
+t'écoutant, sans phrases à lire.
+
+Pour recommencer plus tard : « Nouvelle naissance » sur l'écran du mot de passe. Sa vie d'avant est gardée à part,
+sauf si tu coches la case qui efface ses souvenirs pour toujours. `embryon naissance` liste les vies gardées, et
+`embryon naissance --reprendre NOM` y revient. Détails : [NAISSANCE.md](NAISSANCE.md).
 
 ## Sa lumière sur ton bureau
 

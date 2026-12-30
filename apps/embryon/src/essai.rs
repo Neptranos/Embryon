@@ -134,15 +134,16 @@ const PAIRES: &[(&str, &str)] = &[
 ];
 
 pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("embryon-essai-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
+    // Dans le dossier d'Embryon, jamais sur un autre disque ; effacé en sortant.
+    let dossier = crate::epreuves::Temporaire::nouveau(cfg, "essai")?;
+    let tmp = dossier.0.clone();
     let resultat = (|| {
         let mut verdicts = Vec::new();
         verdicts.push(("mémoire par le sens", essai_memoire(cfg, &tmp, verbose)?));
         verdicts.extend(essai_agent(cfg, &tmp, &args)?);
         Ok::<_, anyhow::Error>(verdicts)
     })();
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(dossier);
     let verdicts = resultat?;
 
     println!("\n=== Bilan de l'essai ===");
@@ -338,6 +339,7 @@ fn essai_agent(
     let a = Agent::start(&cfg, reflex, delai);
     a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
     a.handle.send(Request::Create {
+        naissance: false,
         password: MOT_DE_PASSE.into(),
     });
     a.attendre(|ev| matches!(ev, Event::Unlocked { .. }).then_some(()))?;
@@ -429,7 +431,7 @@ fn essai_agent(
         println!("  (outil avec image sauté)");
     } else {
         let r = a.demander(
-            "Regarde mon écran : quel nombre et quelle couleur y vois-tu ?",
+            "Regarde mon écran : quel nombre y vois-tu, et de quelle couleur est le cercle ?",
             None,
         )?;
         verdicts.push((
@@ -447,6 +449,7 @@ fn essai_agent(
     let a = Agent::start(&cfg, reflex, delai);
     a.attendre(|ev| matches!(ev, Event::Status { .. }).then_some(()))?;
     a.handle.send(Request::Create {
+        naissance: false,
         password: MOT_DE_PASSE.into(),
     });
     a.attendre(|ev| matches!(ev, Event::Ready { .. }).then_some(()))?;

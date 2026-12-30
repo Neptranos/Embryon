@@ -151,6 +151,11 @@ pub fn lire_taches(m: &Memory) -> Taches {
     taches(m)
 }
 
+/// Cet outil est-il exécuté ici ?
+pub fn est_le_mien(nom: &str) -> bool {
+    specs().iter().any(|s| s.name == nom)
+}
+
 /// Exécute l'appel s'il est pour l'agent (`None` sinon).
 pub fn call(
     call: &ToolCall,
@@ -163,17 +168,6 @@ pub fn call(
             let consigne = call.str("consigne").unwrap_or_default();
             if consigne.trim().is_empty() {
                 return Some(ToolOutput::erreur("consigne vide"));
-            }
-            // Une page web lue juste avant a pu souffler cette tâche.
-            if tools.is_some_and(|t| {
-                t.contenu_externe()
-                    && !t.accord(
-                        "prudence",
-                        "Embryon veut s'enregistrer une tâche de fond",
-                        consigne,
-                    )
-            }) {
-                return Some(ToolOutput::erreur("Jérémie n'a pas accepté cette tâche"));
             }
             let Some(f) = Frequence::lire(call.str("frequence").unwrap_or("une fois")) else {
                 return Some(ToolOutput::erreur(

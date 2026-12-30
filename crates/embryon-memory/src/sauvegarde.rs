@@ -186,6 +186,22 @@ fn superflues(toutes: &[PathBuf]) -> Vec<PathBuf> {
     trop
 }
 
+/// Le nom de la prochaine sauvegarde : l'heure, à la seconde. Si une autre vient d'être faite
+/// dans la même seconde, on attend la suivante au lieu d'échouer.
+fn nom_libre(racine: &Path) -> Result<String> {
+    for _ in 0..30 {
+        let nom = chrono::Local::now().format(NOM).to_string();
+        if !racine.join(&nom).exists() {
+            return Ok(nom);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!(
+        "aucun nom libre pour la sauvegarde dans {}",
+        racine.display()
+    )
+}
+
 impl Memory {
     /// Sauvegarde le coffre si la dernière copie a plus de 20 heures. `None` : rien à
     /// faire. À appeler après le déverrouillage puis de temps en temps ; sans danger
@@ -210,11 +226,8 @@ impl Memory {
     /// Sauvegarde le coffre maintenant, vérifie la copie, puis fait le ménage.
     pub fn sauvegarder(&self, coffre: &Path) -> Result<PathBuf> {
         let racine = dossier(coffre);
-        let nom = chrono::Local::now().format(NOM).to_string();
+        let nom = nom_libre(&racine)?;
         let fini = racine.join(&nom);
-        if fini.exists() {
-            bail!("la sauvegarde {nom} existe déjà");
-        }
         let partiel = racine.join(format!("{nom}.partiel"));
         std::fs::create_dir_all(&partiel)
             .with_context(|| format!("création de {}", partiel.display()))?;
@@ -313,6 +326,15 @@ mod tests {
         let mut m = Memory::open(&v).unwrap();
         m.set_embedding_dim(3, "test").unwrap();
         (d, c, code, m)
+    }
+
+    /// Une sauvegarde automatique peut tomber juste avant une autre, demandée.
+    #[test]
+    fn deux_sauvegardes_de_suite() {
+        let (_d, c, _, m) = coffre();
+        let une = m.sauvegarder(&c).unwrap();
+        let deux = m.sauvegarder(&c).unwrap();
+        assert!(une != deux && une.exists() && deux.exists());
     }
 
     #[test]

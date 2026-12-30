@@ -151,6 +151,9 @@ impl Modele for Eleve {
     fn conditions(&self) -> Conditions {
         Conditions::default()
     }
+    fn limite(&self, _: &Epreuve) -> usize {
+        100
+    }
     fn repondre(&mut self, e: &Epreuve) -> anyhow::Result<Reponse> {
         self.n += 1;
         assert_ne!(Some(self.n), self.panne, "panne simulée");
@@ -216,7 +219,21 @@ fn examen_repris_apres_une_panne() {
         )
     }));
     assert!(r.is_err());
-    assert_eq!(Examen::lire(&f).unwrap().resultats.len(), 3);
+    let coupe = Examen::lire(&f).unwrap();
+    assert_eq!(coupe.resultats.len(), 3);
+    // Une note refusée à tort avant une correction du juge est revue à la reprise.
+    let mut mal_jugee = coupe
+        .resultats
+        .iter()
+        .find(|r| r.reussi == Some(true))
+        .unwrap()
+        .clone();
+    mal_jugee.reussi = Some(false);
+    std::fs::write(
+        &f,
+        std::fs::read_to_string(&f).unwrap() + &serde_json::to_string(&mal_jugee).unwrap() + "\n",
+    )
+    .unwrap();
     // Ligne coupée en deux par la panne.
     use std::io::Write;
     std::fs::OpenOptions::new()
@@ -244,9 +261,44 @@ fn examen_repris_apres_une_panne() {
             .count(),
         2
     );
+    // Rien n'est reposé : les trois premières gardent leur heure.
+    for r in &coupe.resultats {
+        assert!(e
+            .resultats
+            .iter()
+            .any(|x| x.id == r.id && x.debut == r.debut));
+    }
+    let t = rapport::questions(&e);
+    assert!(
+        t.contains("6 posées") && t.contains("à vérifier : 4"),
+        "{t}"
+    );
+    assert!(e.resultats.iter().all(|r| t.contains(&r.id)), "{t}");
     let t = rapport::rediger(&e, &absences);
     assert!(t.contains("2 / 6") && t.contains("Non mesuré"), "{t}");
     assert!(rapport::comparer(&e, &e).contains("pas de différence établie"));
+    // Coupée quand la limite était plus basse : reposée. Coupée à la limite d'aujourd'hui : non.
+    let mut lignes = std::fs::read_to_string(&f).unwrap();
+    for (r, limite) in e.resultats.iter().zip([50, 100]) {
+        let mut r = r.clone();
+        (r.coupee, r.limite) = (true, limite);
+        lignes += &(serde_json::to_string(&r).unwrap() + "\n");
+    }
+    std::fs::write(&f, lignes).unwrap();
+    let mut el = eleve(None);
+    let e = examen::passer(
+        &mut el,
+        &juge,
+        &donnees(),
+        &ep,
+        &c,
+        &f,
+        None,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
+    assert_eq!((el.n, e.resultats.len()), (1, 6));
+    assert!(!e.resultats[0].coupee && e.resultats[1].coupee);
     std::fs::remove_dir_all(&d).ok();
 }
 

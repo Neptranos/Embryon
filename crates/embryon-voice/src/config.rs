@@ -47,11 +47,17 @@ pub struct VoiceConfig {
     pub input_device: Option<String>,
     /// Sortie audio à utiliser (début du nom) ; sinon la sortie par défaut.
     pub output_device: Option<String>,
+    /// Comment Embryon s'exprime à l'oral : « sons » (son langage sonore, sans mots, qu'elle
+    /// invente ; choisi par Jérémie le 29/12) ou « parole » (la voix, mise de côté).
+    pub expression: String,
+    /// Autorise les sons qui surgissent d'un coup ; volume et aigus restent plafonnés. Seul
+    /// Jérémie le change, ici.
+    pub sons_surprise: bool,
     /// Voix Phonon par défaut : « coralie » (choisie par Jérémie le 2026-12-26) ou « tiphaine ».
     pub voix_phonon: String,
-    /// Moteur de synthèse : « phonon » (Phonon 40M de Gradium, choisi par Jérémie le 2026-12-26),
-    /// « pocket » (Pocket TTS de Kyutai, voix Estelle, en secours si Phonon manque) ou
-    /// « supertonic » (l'ancienne voix, en dernier recours).
+    /// Moteur de la parole : « pocket » (Pocket TTS de Kyutai, voix Estelle), « phonon »
+    /// (Phonon 40M de Gradium, si son modèle est installé à la main : son téléchargement demande un
+    /// compte, refusé par Jérémie le 29/12) ou « supertonic » (l'ancienne voix, en secours).
     pub moteur: String,
     /// Pocket TTS en poids compressés (int8) : un peu plus rapide, un peu moins fidèle.
     pub pocket_int8: bool,
@@ -79,14 +85,37 @@ impl Default for VoiceConfig {
             vad_threshold: 0.5,
             input_device: None,
             output_device: None,
+            expression: "sons".into(),
+            sons_surprise: false,
             voix_phonon: "coralie".into(),
-            moteur: "phonon".into(),
+            moteur: "pocket".into(),
             pocket_int8: false,
         }
     }
 }
 
 impl VoiceConfig {
+    /// Vrai si Embryon parle avec des mots (voix réactivée), faux pour son langage sonore.
+    pub fn parole(&self) -> bool {
+        self.expression == "parole"
+    }
+
+    /// Modèles absents dont cette façon de s'exprimer a besoin : sans mots, pas de synthèse.
+    pub fn manquants(&self) -> Vec<&'static Download> {
+        let mut m = self.paths().missing();
+        if !self.parole() {
+            m.retain(|d| [VAD_FILE, SPEAKER_FILE, STT_DIR].contains(&d.target));
+        }
+        m
+    }
+
+    /// Réglages de sortie de ses sons, fixés par Jérémie.
+    pub fn reglages_sons(&self) -> crate::sons::Reglages {
+        crate::sons::Reglages {
+            surprise: self.sons_surprise,
+        }
+    }
+
     /// Lit la section `[voix]` d'un fichier TOML (valeurs par défaut si absent).
     pub fn from_file(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path.filter(|p| p.is_file()) else {

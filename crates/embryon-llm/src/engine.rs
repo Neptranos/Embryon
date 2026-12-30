@@ -227,7 +227,8 @@ impl Engine {
             .collect()
     }
 
-    /// Mémoire libre sur la première carte graphique.
+    /// Mémoire libre sur la première carte graphique : celle que compte Windows, tous
+    /// programmes compris, sinon celle qu'annonce Vulkan, moins [`ECART_WINDOWS`].
     pub fn gpu_free_memory(&self) -> Option<usize> {
         self.devices()
             .into_iter()
@@ -237,6 +238,10 @@ impl Engine {
             .map(|d| {
                 if d.memory_free > d.memory_total {
                     0
+                } else if let Some(o) = embryon_core::carte::occupee() {
+                    d.memory_free.min(d.memory_total.saturating_sub(o))
+                } else if cfg!(windows) {
+                    d.memory_free.saturating_sub(ECART_WINDOWS)
                 } else {
                     d.memory_free
                 }
@@ -274,6 +279,12 @@ impl Engine {
             // Même sans aucune couche sur la carte, llama.cpp y réserve de quoi calculer et
             // prend sa RAM au pilote Vulkan : autant de place en moins pour le cœur.
             params = params.with_devices(self.backend, &[])?;
+        } else {
+            // Vers la carte, la lecture ordinaire envoie le modèle par morceaux de 1 Mio, et le
+            // pilote ne rend les ordres d'envoi qu'à la fin : ~13 000 pour 13 Go, et ~720 Mo pris
+            // en trop pendant le chargement (30/12). Par morceaux de 64 Mio, il en faut ~20 fois
+            // moins. Le fichier ne passe plus non plus par le cache de Windows.
+            params = params.with_direct_io();
         }
         let mut params = pin!(params);
         // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
@@ -309,16 +320,24 @@ pub fn ram_libre() -> Option<usize> {
     Some(s.available_memory() as usize).filter(|&m| m > 0)
 }
 
+/// Le pilote annonce plus de place que Windows n'en voit : 1 102 Mo contre 876 le 30/12.
+const ECART_WINDOWS: usize = 600 << 20;
+
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
-/// Mesuré sur la RX 6900 XT (25/12) : 32K ne coûte que ~370 Mo de plus que 8K, à vitesse
-/// égale (~1,15 Go en tout, lots de 288). Il reste alors 500 Mo pour le bureau ; le lecteur
-/// d'images va sur le processeur s'il n'a pas la place.
+/// Mesuré sur la RX 6900 XT le 30/12 : ouvrir 32K prend 696 Mo, le premier calcul 252 de plus et
+/// la première minute de conversation une centaine. Il doit rester 800 Mo : une carte pleine fait
+/// tomber le pilote. Le placement des couches ([`crate::placement`]) vise cette place avant
+/// le chargement ; les paliers ne servent que s'il n'a pas pu la faire. Le contexte passe avant l'assistant
+/// d'écriture : se souvenir de la discussion compte plus que la vitesse. L'agent rend ou
+/// reprend de la place ensuite, selon ce qui est libre. Passer de 32K à 24K ne rend
+/// que 90 Mo (mesuré le 30/12) : 32K dès que possible.
 /// `None` (pas de carte) : la taille sûre.
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_700 * MO => 32_768,
-        Some(l) if l >= 1_450 * MO => 16_384,
+        Some(l) if l >= 1_850 * MO => 32_768,
+        Some(l) if l >= 1_760 * MO => 24_576,
+        Some(l) if l >= 1_670 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -392,6 +411,11 @@ impl<'e> Model<'e> {
         let n = taille_auto(libre).min(self.model.n_ctx_train().max(512));
         tracing::info!("contexte : {n} tokens (mémoire libre : {libre:?})");
         n
+    }
+
+    /// Plus grand contexte pour lequel le modèle est fait.
+    pub fn contexte_entraine(&self) -> u32 {
+        self.model.n_ctx_train()
     }
 
     /// Mémoire libre sur la carte graphique.
@@ -581,7 +605,10 @@ mod tests {
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_500 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_700 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
+        // Ouvrir 32K et s'en servir prend environ 1 050 Mo : il doit rester 800 Mo réels.
+        assert_eq!(taille_auto(Some(1_900 << 20)), 32_768);
+        assert_eq!(taille_auto(Some(1_800 << 20)), 24_576);
     }
 }

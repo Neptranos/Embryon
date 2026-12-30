@@ -38,7 +38,7 @@ fn modele(dossier: &Path) -> Result<&'static AudioTagging> {
                 .to_string_lossy()
                 .into_owned(),
         );
-        c.top_k = 8;
+        c.top_k = 30;
         AudioTagging::create(&c)
     });
     m.as_ref().ok_or_else(|| {
@@ -60,6 +60,22 @@ pub fn etiqueter(dossier: &Path, echantillons: &[f32]) -> Result<Vec<(String, f3
     Ok(m.compute(&flux, 8)
         .into_iter()
         .filter(|e| e.prob >= 0.05)
+        .map(|e| (e.name, e.prob))
+        .collect())
+}
+
+/// Profil d'un son : jusqu'à 30 catégories avec leur probabilité (au moins 2 %), de la plus
+/// probable à la moins probable. Sert à l'écoute de l'ambiance.
+pub fn profil(dossier: &Path, echantillons: &[f32]) -> Result<Vec<(String, f32)>> {
+    if !dossier.join("model.int8.onnx").exists() {
+        bail!("modèle de reconnaissance des sons absent : lance INSTALLER.cmd");
+    }
+    let m = modele(dossier)?;
+    let flux = m.create_stream();
+    flux.accept_waveform(FREQUENCE as i32, echantillons);
+    Ok(m.compute(&flux, 30)
+        .into_iter()
+        .filter(|e| e.prob >= 0.02)
         .map(|e| (e.name, e.prob))
         .collect())
 }

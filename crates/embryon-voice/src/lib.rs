@@ -13,6 +13,7 @@
 //! [`micro`] (option `micro`), [`text`], [`dialogue`].
 
 pub mod allure;
+pub mod apprise;
 pub mod coupure;
 pub mod dialogue;
 pub mod graphie;
@@ -38,6 +39,8 @@ pub mod listener;
 #[cfg(feature = "moteurs")]
 pub mod prosodie;
 #[cfg(feature = "moteurs")]
+pub mod sons;
+#[cfg(feature = "moteurs")]
 pub mod stt;
 #[cfg(feature = "moteurs")]
 pub mod tts;
@@ -49,6 +52,7 @@ pub mod audio;
 #[cfg(all(feature = "moteurs", feature = "audio"))]
 pub mod session;
 
+pub use apprise::{Avancee, VoixApprise};
 pub use dialogue::{Dialogue, Outcome, Speaker};
 
 #[cfg(feature = "moteurs")]

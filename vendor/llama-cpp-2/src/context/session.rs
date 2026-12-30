@@ -688,6 +688,19 @@ impl SeqState {
         self.flags
     }
 
+    /// The serialized state (embryon: kept on disk, sealed, between two launches).
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Rebuilds a state from [`Self::as_bytes`]. The bytes must come from the same build and
+    /// the same model: llama.cpp checks their layout, not their origin.
+    #[must_use]
+    pub fn from_bytes(bytes: Vec<u8>, flags: LlamaStateSeqFlags) -> Self {
+        Self { bytes, flags }
+    }
+
     /// Size in bytes of the serialized state.
     #[must_use]
     pub fn byte_len(&self) -> usize {

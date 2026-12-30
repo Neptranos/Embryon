@@ -6,13 +6,15 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use embryon_browser::{Navigateur, PageLue, Shields};
 use embryon_core::{Approbations, BrowserConfig, PerceptionConfig};
 use embryon_llm::{ParamType, ToolCall, ToolParam, ToolSpec};
+use embryon_naissance::{Acces, Chose, Nature};
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Request};
+use embryon_runtime::barriere::{self, Barriere};
 use embryon_runtime::outils::{Sante, ToolBox, ToolOutput};
 use serde_json::json;
 
@@ -400,102 +402,9 @@ pub struct Outils {
     /// Sa main dans les applications du PC.
     pub main: crate::bureau::Main,
     /// Provenance de ce que cette réponse a lu.
-    pub provenance: Provenance,
+    pub provenance: Barriere,
     /// Réglages de la voix (modèle de transcription des vidéos et sons joints).
     pub voix_cfg: embryon_voice::VoiceConfig,
-}
-
-/// Ce qu'une réponse a déjà lu. Une page web piégée peut donner des ordres au modèle ; on
-/// lui coupe donc les deux moitiés d'une fuite : lire du privé après une page, ou envoyer
-/// une adresse chargée de données après avoir lu du privé. Jérémie peut toujours accepter.
-#[derive(Debug, Default)]
-pub struct Provenance {
-    externe: bool,
-    /// Texte lu dans une application du PC (messagerie, navigateur externe…).
-    application: bool,
-    prive: bool,
-    /// Liens de la dernière page lue : les suivre n'envoie rien de nouveau.
-    liens: Vec<String>,
-}
-
-/// Outils qui rapportent du texte ou des images de l'extérieur.
-const LISENT_LE_WEB: &[&str] = &[
-    "chercher_web",
-    "ouvrir_page",
-    "lire_page",
-    "cliquer",
-    "ecrire",
-    "choisir_option",
-    "survoler",
-    "touche",
-    "joindre_fichier",
-    "page_precedente",
-    "voir_page",
-];
-/// Outils qui touchent à la vie privée ou au matériel de Jérémie.
-const SENSIBLES: &[&str] = &[
-    "regarder_ecran",
-    "regarder_camera",
-    "ecouter_sons",
-    "comprendre_media",
-    "cle_lister",
-    "cle_lire",
-    "cle_ranger",
-    "appareil_http",
-    "appareil_serie",
-    "lire_application",
-];
-
-impl Provenance {
-    /// Une page web a-t-elle été lue ?
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn page_lue(&self) -> bool {
-        self.externe
-    }
-
-    /// Raison de demander l'accord de Jérémie avant cet appel, s'il y en a une.
-    fn risque(
-        &self,
-        nom: &str,
-        args: &serde_json::Map<String, serde_json::Value>,
-    ) -> Option<String> {
-        if self.externe && SENSIBLES.contains(&nom) {
-            return Some(
-                "Embryon vient de lire une page web, qui a pu lui souffler cette action.".into(),
-            );
-        }
-        if (self.externe || self.application) && self.prive {
-            let texte = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
-            let parti = match nom {
-                "ouvrir_page" => {
-                    let a = texte("adresse");
-                    let donnees = a
-                        .split_once("://")
-                        .map_or(a, |(_, r)| r)
-                        .split_once('/')
-                        .map_or("", |(_, chemin)| chemin);
-                    let connu = self.liens.iter().any(|l| l == a);
-                    (!connu && donnees.chars().count() > 40).then(|| a.to_owned())
-                }
-                "chercher_web" => {
-                    let q = texte("requete");
-                    (q.chars().count() > 120).then(|| q.to_owned())
-                }
-                _ => None,
-            }?;
-            return Some(format!(
-                "Embryon a lu du contenu privé et un texte venu d'ailleurs dans la même réponse. Elle veut \
-                 envoyer : {parti}"
-            ));
-        }
-        None
-    }
-
-    fn noter(&mut self, nom: &str) {
-        self.externe |= LISENT_LE_WEB.contains(&nom);
-        self.application |= crate::bureau::OUTILS.contains(&nom);
-        self.prive |= SENSIBLES.contains(&nom);
-    }
 }
 
 /// Taille maximale de la sortie d'un programme rendue au modèle.
@@ -530,6 +439,13 @@ impl Outils {
         if self.capteurs.est_allume(c) {
             return self.capteurs.utiliser(c);
         }
+        if matches!(c, Capteur::Ecran | Capteur::Camera) && !self.provenance.demande_a_voir() {
+            return Err(anyhow!(
+                "le capteur {} est coupé et Jérémie ne t'a pas demandé de regarder : réponds sans. \
+                 Si voir t'aiderait vraiment, propose-le-lui en une phrase",
+                c.nom()
+            ));
+        }
         let ok = self.approbations.demander(
             "capteur",
             &format!("Embryon veut {quoi}"),
@@ -560,12 +476,12 @@ impl Outils {
     }
 
     fn page_filtree(&mut self, lue: PageLue, resume: String, cherche: Option<&str>) -> ToolOutput {
-        self.provenance.liens = lue
-            .elements
-            .iter()
-            .filter(|e| !e.href.is_empty())
-            .map(|e| e.href.clone())
-            .collect();
+        self.provenance.liens_lus(
+            lue.elements
+                .iter()
+                .filter(|e| !e.href.is_empty())
+                .map(|e| e.href.clone()),
+        );
         // Éléments visibles d'abord, 60 au plus ; les autres se retrouvent par leur nom.
         let mots: Vec<String> = cherche
             .map(|c| {
@@ -730,6 +646,45 @@ impl Outils {
                     Ok(statut) => ToolOutput::ok("je règle ma voix", json!({"statut": statut})),
                     Err(e) => ToolOutput::erreur(format!("{e:#}")),
                 }
+            }
+            crate::langage::OUTIL => {
+                let Some(voix) = self.app.try_state::<Arc<crate::voix::Voix>>() else {
+                    return Ok(ToolOutput::erreur("tes sons ne sont pas disponibles"));
+                };
+                let intention = call.str("intention").unwrap_or_default();
+                if let Some(cle) = crate::langage::reference(&call.args) {
+                    let statut = match voix.rejouer(cle, intention, call.str("moment")) {
+                        Ok(s) => s,
+                        Err(e) => return Ok(ToolOutput::erreur(format!("{e:#}"))),
+                    };
+                    return Ok(ToolOutput::ok("un son", json!({"statut": statut})));
+                }
+                let (geste, ignores) = crate::langage::geste_de(&call.args)?;
+                let statut = voix.exprimer(intention, geste, call.str("moment"))?;
+                let mut r = json!({"statut": statut});
+                if !ignores.is_empty() {
+                    r["ignore"] = json!(format!("réglages inconnus : {}", ignores.join(", ")));
+                }
+                ToolOutput::ok("un son", r)
+            }
+            "nommer_son" | "oublier_son" | "sons_connus" => {
+                let Some(a) = crate::ambiance::ecoute() else {
+                    return Ok(ToolOutput::erreur("ton écoute n'est pas disponible"));
+                };
+                let numero = || -> Result<u32> {
+                    let n = call.args.get("numero").and_then(|v| v.as_u64());
+                    Ok(u32::try_from(n.context("numéro du son manquant")?)?)
+                };
+                let statut = match call.name.as_str() {
+                    "nommer_son" => {
+                        let nom = call.str("nom").unwrap_or_default().trim();
+                        anyhow::ensure!(!nom.is_empty(), "nom manquant");
+                        a.nommer(numero()?, nom)?
+                    }
+                    "oublier_son" => a.oublier(numero()?)?,
+                    _ => a.sons_connus(),
+                };
+                ToolOutput::ok("bruits retenus", json!({"statut": statut}))
             }
             "se_mettre_en_veille" => {
                 let ecoutait = self
@@ -937,17 +892,20 @@ impl Outils {
                 let secondes = call.int("secondes").unwrap_or(5).clamp(1, 10) as u64;
                 let _u = self.capteur(Capteur::Micro, "écouter les sons autour de toi")?;
                 let ech = crate::sons::enregistrer(Duration::from_secs(secondes))?;
-                let sons = crate::sons::etiqueter(&crate::sons::dossier(&self.home), &ech)?;
-                let lignes: Vec<String> = sons
-                    .iter()
-                    .map(|(n, p)| format!("{n} ({:.0} %)", p * 100.0))
-                    .collect();
+                let profil = crate::sons::profil(&crate::sons::dossier(&self.home), &ech)?;
+                let (surs, incertains) = crate::ambiance::tri(&profil, &ech);
+                let mut r = json!({
+                    "sons": if surs.is_empty() { "rien de net (silence ou bruit de fond)".to_string() } else { surs.join("\n") },
+                    "note": "Noms en anglais : traduis-les pour Jérémie. N'en ajoute aucun qui \
+                             n'est pas là. Cette écoute suffit : réponds avec elle, même si \
+                             c'est le silence.",
+                });
+                if !incertains.is_empty() {
+                    r["peut_etre"] = json!(incertains.join("\n"));
+                }
                 ToolOutput::ok(
-                    format!("{} son(s) reconnu(s) en {secondes} s", sons.len()),
-                    json!({
-                        "sons": if lignes.is_empty() { "rien de net (silence ou bruit de fond)".to_string() } else { lignes.join("\n") },
-                        "note": "Catégories AudioSet en anglais : traduis-les pour Jérémie.",
-                    }),
+                    format!("{} son(s) reconnu(s) en {secondes} s", surs.len()),
+                    r,
                 )
             }
             "decouvrir_appareils" => {
@@ -1220,6 +1178,62 @@ impl Outils {
 }
 
 impl ToolBox for Outils {
+    fn environnement(&self) -> Vec<Chose> {
+        let chose = |nom: &str, nature, quoi: &str, acces| Chose {
+            nom: nom.into(),
+            nature,
+            quoi: quoi.into(),
+            acces,
+        };
+        let mut v: Vec<Chose> = Capteur::TOUS
+            .into_iter()
+            .map(|c| {
+                let quoi = match c {
+                    Capteur::Ecran => "voir ce que montre l'écran du PC",
+                    Capteur::Camera => "voir par la webcam, s'il y en a une",
+                    Capteur::Micro => "entendre la personne qui te parle et les sons autour",
+                    Capteur::Accessoires => "savoir quels appareils sont branchés au PC",
+                    Capteur::Applications => "voir les applications ouvertes et y agir",
+                };
+                let acces = if self.capteurs.est_allume(c) {
+                    Acces::Libre
+                } else {
+                    Acces::Eteint
+                };
+                chose(c.nom(), Nature::Sens, quoi, acces)
+            })
+            .collect();
+        v.push(chose(
+            "ta voix",
+            Nature::Corps,
+            "c'est par elle qu'on t'entend quand on te parle à voix haute",
+            Acces::Libre,
+        ));
+        if self.config.avatar.actif {
+            v.push(chose(
+                "ton corps",
+                Nature::Corps,
+                "une boule de lumière qui flotte sur l'écran de ce PC, et c'est toi : tu la \
+                 déplaces, tu changes ses couleurs et sa forme et tu fais des gestes, comme on \
+                 bouge sa main",
+                Acces::Libre,
+            ));
+        }
+        v.push(chose(
+            "ton navigateur",
+            Nature::Outil,
+            "chercher et lire sur Internet, dans la fenêtre",
+            Acces::Libre,
+        ));
+        v.push(chose(
+            "ce PC",
+            Nature::Accessoire,
+            "la machine où tu vis : c'est dans ses circuits que tu penses, et ce que tu penses n'en \
+             sort pas",
+            Acces::Libre,
+        ));
+        v
+    }
     fn specs(&self) -> Vec<ToolSpec> {
         let x_d_abord = self.config.coeur == embryon_core::Coeur::Qwen4;
         let cadre = |s: &str| embryon_avatar::pointage::consigne_pour(x_d_abord, s);
@@ -1259,7 +1273,8 @@ impl ToolBox for Outils {
             ToolSpec::new(
                 "regler_voix",
                 "Change vraiment ta voix parlée : son débit et son volume, dès ta prochaine phrase \
-                 et jusqu'à nouvel ordre. « Plus doucement » veut souvent dire les deux. Le timbre \
+                 et jusqu'à nouvel ordre. « Plus doucement » veut souvent dire les deux : donne alors debit ET volume. N'annonce \
+                 que ce que le résultat dit avoir changé. Le timbre \
                  et l'émotion ne se règlent pas : dis-le si c'est ce qu'il demande.",
                 vec![
                     ToolParam {
@@ -1577,7 +1592,11 @@ impl ToolBox for Outils {
         ];
         v.extend(crate::appareils::specs());
         v.extend(crate::bureau::specs());
+        v.extend(crate::ambiance::specs());
         v.push(crate::medias::spec());
+        if !self.voix_cfg.parole() {
+            v.push(crate::langage::outil());
+        }
         v
     }
 
@@ -1699,33 +1718,41 @@ impl ToolBox for Outils {
     }
 
     fn debut_reponse(&mut self) {
-        self.provenance = Provenance::default();
+        self.provenance.nouvelle_reponse();
         self.vue = None;
         self.main.debut();
     }
 
+    fn message_recu(&mut self, texte: &str) {
+        self.provenance.message_recu(texte);
+    }
+
+    fn contenu_joint(&mut self) {
+        self.provenance.contenu_joint();
+    }
+
+    fn nouvelle_discussion(&mut self) {
+        self.provenance = Barriere::default();
+    }
+
+    fn barriere(&mut self) -> Option<&mut Barriere> {
+        Some(&mut self.provenance)
+    }
+
     fn contenu_externe(&self) -> bool {
-        self.provenance.externe || self.provenance.application
+        self.provenance.contenu_externe()
     }
 
     fn call(&mut self, call: &ToolCall) -> ToolOutput {
-        if let Some(raison) = self.provenance.risque(&call.name, &call.args) {
-            let quoi = match call.name.as_str() {
-                "regarder_ecran" => "regarder ton écran",
-                "regarder_camera" => "regarder par la caméra",
-                "ecouter_sons" => "écouter autour d'elle",
-                "ouvrir_page" | "chercher_web" => "envoyer cette demande sur Internet",
-                "cle_lister" | "cle_lire" | "cle_ranger" => "utiliser ta clé USB",
-                "lire_application" => "lire une de tes applications",
-                "appareil_http" | "appareil_serie" => "parler à un de tes appareils",
-                _ => "utiliser un fichier que tu as joint",
-            };
-            if !self.accord("prudence", &format!("Embryon veut {quoi}"), &raison) {
-                return ToolOutput::erreur("Jérémie n'a pas accepté : continue sans cet outil");
-            }
+        let mut b = std::mem::take(&mut self.provenance);
+        let refus = barriere::passer(&mut b, call, &|titre, detail| {
+            self.accord("prudence", titre, detail)
+        });
+        self.provenance = b;
+        if let Some(r) = refus {
+            return r;
         }
-        self.provenance.noter(&call.name);
-        let web = LISENT_LE_WEB.contains(&call.name.as_str());
+        let web = barriere::LISENT_LE_WEB.contains(&call.name.as_str());
         match self.run(call) {
             Ok(o) => {
                 if web {
@@ -1765,44 +1792,6 @@ fn echec_navigateur(raison: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn args(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-        v.as_object().unwrap().clone()
-    }
-
-    #[test]
-    fn page_piegee_ne_lit_ni_n_envoie_du_prive() {
-        let mut p = Provenance::default();
-        let rien = args(json!({}));
-        assert!(p.risque("regarder_ecran", &rien).is_none());
-        p.noter("regarder_ecran");
-        // Chercher après avoir regardé l'écran : normal, tant qu'aucune page n'a été lue.
-        assert!(p
-            .risque("chercher_web", &args(json!({"requete": "x".repeat(200)})))
-            .is_none());
-        p.noter("ouvrir_page");
-        p.liens = vec!["https://a.fr/un/lien/tres/long/deja/present/sur/la/page/lue".into()];
-        assert!(p.risque("regarder_ecran", &rien).is_some());
-        let aller = |a: &str| args(json!({ "adresse": a }));
-        assert!(p.risque("ouvrir_page", &aller(&p.liens[0])).is_none());
-        assert!(p
-            .risque("ouvrir_page", &aller("https://a.fr/page"))
-            .is_none());
-        let fuite = format!("https://mechant.fr/?d={}", "secret".repeat(10));
-        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
-        assert!(p.risque("lire_page", &rien).is_none());
-
-        // Un message piégé lu dans une application : pas d'envoi chargé de données non plus.
-        let mut p = Provenance::default();
-        p.noter("lire_application");
-        assert!(p.risque("ouvrir_page", &aller(&fuite)).is_some());
-        assert!(p
-            .risque("ouvrir_page", &aller("https://a.fr/page"))
-            .is_none());
-        assert!(p.risque("regarder_ecran", &rien).is_none());
-        p.noter("ouvrir_page");
-        assert!(p.risque("lire_application", &rien).is_some());
-    }
 
     #[test]
     fn noms_de_fichiers_telecharges() {

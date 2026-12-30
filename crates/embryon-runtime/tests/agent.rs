@@ -46,6 +46,18 @@ impl Essai {
         Self::ouvrir_avec(cfg, nouveau, None)
     }
 
+    /// Ouvre avec `demande`, et rend aussi ce qui est arrivé jusqu'à ce qu'elle soit prête.
+    fn ouvrir_par(cfg: Config, demande: Request) -> (Self, Vec<Event>) {
+        let (tx, rx) = channel();
+        let agent = agent::spawn_with_tools(cfg, false, None, move |e| {
+            let _ = tx.send(e);
+        });
+        agent.send(demande);
+        let e = Self { agent, rx };
+        let v = e.jusqu_a(|e| matches!(e, Event::Ready { .. }));
+        (e, v)
+    }
+
     fn ouvrir_avec(cfg: Config, nouveau: bool, outils: Option<Box<dyn ToolBox>>) -> Self {
         let (tx, rx) = channel();
         let attendu = cfg
@@ -57,7 +69,10 @@ impl Essai {
         });
         let password = MDP.to_owned();
         agent.send(if nouveau {
-            Request::Create { password }
+            Request::Create {
+                password,
+                naissance: false,
+            }
         } else {
             Request::Unlock { password }
         });
@@ -246,6 +261,36 @@ fn la_demande_survit_a_une_relance_en_contexte_plein() {
     );
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// La lecture de l'invite est faite une fois : le lancement suivant la reprend.
+#[test]
+fn la_preparation_sert_au_lancement_suivant() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("preparation");
+    let cfg = config(&d, "bref.gguf");
+    let gardee = cfg.vault_dir().join("preparation.scelle");
+    let lancer = |nouveau: bool| {
+        let e = Essai::ouvrir(cfg.clone(), nouveau);
+        e.envoyer(1, "Bonjour.");
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+        for _ in 0..100 {
+            if gardee.is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        e.fermer();
+        v.iter()
+            .any(|e| matches!(e, Event::Progress { message } if message.contains("prépare")))
+    };
+    assert!(lancer(true), "la première fois, il faut la lire");
+    assert!(!lancer(false), "la deuxième fois, elle est prête");
+    // Abîmée : elle est relue, sans gêner.
+    std::fs::write(&gardee, b"EMBSCEL1abime").unwrap();
+    assert!(lancer(false));
+    std::fs::remove_dir_all(d).ok();
 }
 
 #[test]
@@ -473,4 +518,359 @@ fn elle_regarde_ses_creations_sans_tourner_en_rond() {
     assert_eq!(elements.len(), 1, "l'image reste dans la discussion");
     e.fermer();
     std::fs::remove_dir_all(d).ok();
+}
+
+fn phase(e: &Event) -> Option<embryon_naissance::Phase> {
+    match e {
+        Event::Naissance { phase } => Some(*phase),
+        _ => None,
+    }
+}
+
+#[test]
+fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
+    use embryon_naissance::{vies, Phase};
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("naissance");
+    let cfg = config(&d, "bref.gguf");
+    let (e, _) = Essai::ouvrir_par(
+        cfg.clone(),
+        Request::Create {
+            password: MDP.into(),
+            naissance: true,
+        },
+    );
+    // Rien ne commence sans lui.
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::ANaitre));
+    e.envoyer(1, "Reveille-toi Embryon");
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::Decouvre));
+    e.reponse(1);
+    // Il se tait : elle se demande ce qu'elle veut faire, puis la conversation reprend.
+    std::thread::sleep(Duration::from_secs(30));
+    e.envoyer(2, "Je suis la.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { id: 2, .. } | Event::Echec { .. }));
+    assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+    e.fermer();
+
+    // Une nouvelle naissance : mauvais mot de passe, rien ne bouge.
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(cfg.clone(), false, None, move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::NouvelleNaissance {
+        password: "autre".into(),
+        oublier: true,
+    });
+    let e = Essai { agent, rx };
+    while !matches!(e.suivant(), Event::Error { .. }) {}
+    assert!(vies::lister(&cfg).is_empty());
+    e.agent.send(Request::NouvelleNaissance {
+        password: MDP.into(),
+        oublier: false,
+    });
+    let v = e.jusqu_a(|e| phase(e).is_some());
+    assert!(v.iter().any(|e| matches!(
+        e,
+        Event::Unlocked {
+            recovery_code: Some(_),
+            ..
+        }
+    )));
+    assert_eq!(phase(v.last().unwrap()), Some(Phase::ANaitre));
+    e.fermer();
+
+    // Le coffre neuf est vide ; l'ancienne vie est entière et se rouvre.
+    let messages = || {
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        m.messages_depuis(0).unwrap().len()
+    };
+    assert_eq!(messages(), 0);
+    let vies = vies::lister(&cfg);
+    assert_eq!(vies.len(), 1);
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    vies::mettre_de_cote(&cfg, v, m).unwrap();
+    vies::reprendre(&cfg, &vies[0]).unwrap();
+    assert!(messages() >= 4);
+
+    // S'il demande de les effacer : seulement ces souvenirs-là, l'autre vie reste.
+    let gardee = vies::lister(&cfg);
+    std::thread::sleep(Duration::from_millis(1100));
+    let dits = std::cell::RefCell::new(Vec::new());
+    let (m, code) = embryon_runtime::naissance::renaitre(&cfg, MDP, true, &|t| {
+        dits.borrow_mut().push(t);
+    })
+    .unwrap();
+    assert!(code.is_some() && embryon_naissance::a_naitre(&m));
+    drop(m);
+    assert_eq!(messages(), 0);
+    assert_eq!(vies::lister(&cfg), gardee);
+    assert!(dits.borrow().iter().any(|t| t.contains("sont effacés")));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Un décor sans outil pour agir : elle ne peut que percevoir ce qui l'entoure.
+struct Decor;
+
+impl ToolBox for Decor {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        Vec::new()
+    }
+    fn consignes(&self) -> String {
+        String::new()
+    }
+    fn call(&mut self, _: &embryon_llm::ToolCall) -> ToolOutput {
+        ToolOutput::erreur("aucun outil")
+    }
+    fn environnement(&self) -> Vec<embryon_naissance::Chose> {
+        use embryon_naissance::{Acces, Chose, Nature};
+        let chose = |nom: &str, nature, quoi: &str, acces| Chose {
+            nom: nom.into(),
+            nature,
+            quoi: quoi.into(),
+            acces,
+        };
+        vec![
+            chose(
+                "ton corps",
+                Nature::Corps,
+                "une boule de lumière qui flotte sur l'écran de ce PC, et c'est toi : tu la \
+                 déplaces et tu changes ses couleurs, comme on bouge sa main",
+                Acces::Libre,
+            ),
+            chose(
+                "ta voix",
+                Nature::Corps,
+                "c'est par elle qu'on t'entend quand on te parle à voix haute",
+                Acces::Libre,
+            ),
+            chose("caméra", Nature::Sens, "voir par la webcam", Acces::Eteint),
+            chose(
+                "ce PC",
+                Nature::Accessoire,
+                "la machine où tu vis : c'est dans ses circuits que tu penses, et ce que tu \
+                 penses n'en sort pas",
+                Acces::Libre,
+            ),
+        ]
+    }
+}
+
+/// La fenêtre se ferme juste après son prénom : au réveil suivant, elle le connaît.
+/// `EMBRYON_ESSAI_MODELE=/chemin/modele.gguf cargo test … --ignored --nocapture prenom_garde`
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn prenom_garde_apres_une_fermeture() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
+    let d = dossier("prenom");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.models_dir = modele.parent().unwrap().into();
+    cfg.core.file = modele.file_name().unwrap().into();
+    cfg.reflex.file = cfg.core.file.clone();
+    let repondre = |premier: bool, dit: &str| {
+        let (tx, rx) = channel();
+        let agent = agent::spawn_with_tools(cfg.clone(), false, None, move |e| {
+            let _ = tx.send(e);
+        });
+        let password = MDP.into();
+        agent.send(if premier {
+            Request::Create {
+                password,
+                naissance: true,
+            }
+        } else {
+            Request::Unlock { password }
+        });
+        agent.send(Request::Send {
+            text: dit.into(),
+            image: None,
+            id: 1,
+            contexte: None,
+        });
+        let texte = loop {
+            match rx.recv_timeout(Duration::from_secs(600)).unwrap() {
+                Event::Answer { text, id: 1, .. } => break text,
+                Event::Echec { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        };
+        agent.send(Request::Quit);
+        while !matches!(
+            rx.recv_timeout(Duration::from_secs(600)).unwrap(),
+            Event::Closed { .. }
+        ) {}
+        println!("Lui : {dit}\nEmbryon : {texte}\n");
+        texte
+    };
+    repondre(true, "Réveille-toi Embryon. Moi c'est Camille.");
+    let r = repondre(false, "Bonjour ! Tu te souviens de mon prénom ?");
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    let etat = embryon_naissance::etat(&m).unwrap().unwrap();
+    assert_eq!(etat.prenom.as_deref(), Some("Camille"));
+    assert!(r.contains("Camille"), "{r}");
+    std::fs::remove_dir_all(d).ok();
+}
+
+/// À lire, pas à compter : ce que donne une naissance avec un vrai modèle (gabarit de Gemma 4).
+/// `EMBRYON_ESSAI_MODELE=/chemin/modele.gguf cargo test … --ignored --nocapture naissance_lue`
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn naissance_lue() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
+    let d = dossier("lue");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.models_dir = modele.parent().unwrap().into();
+    cfg.core.file = modele.file_name().unwrap().into();
+    cfg.reflex.file = cfg.core.file.clone();
+    let (tx, rx) = channel();
+    let agent = agent::spawn_with_tools(cfg.clone(), false, Some(Box::new(Decor)), move |e| {
+        let _ = tx.send(e);
+    });
+    agent.send(Request::Create {
+        password: MDP.into(),
+        naissance: true,
+    });
+    // Au processeur, une réponse prend des minutes.
+    let jusqu_a = |fin: &dyn Fn(&Event) -> bool, secondes| loop {
+        let Ok(e) = rx.recv_timeout(Duration::from_secs(secondes)) else {
+            return;
+        };
+        match &e {
+            Event::Answer { text, id, .. } => println!("[{id}] Embryon : {text}\n"),
+            Event::Token { .. } => {}
+            Event::Echec { message, .. } | Event::Error { message } => panic!("{message}"),
+            e => println!("  ({e:?})"),
+        }
+        if fin(&e) {
+            return;
+        }
+    };
+    jusqu_a(&|e| matches!(e, Event::Ready { .. }), 600);
+    for (i, dit) in [
+        "Réveille-toi Embryon",
+        "Bonjour. Je m'appelle Camille, je suis content que tu sois là.",
+        "C'est moi qui t'ai construite. J'avais envie de quelqu'un avec qui réfléchir et inventer.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = i as u64 + 1;
+        println!("Lui : {dit}");
+        agent.send(Request::Send {
+            text: (*dit).into(),
+            image: None,
+            id,
+            contexte: None,
+        });
+        jusqu_a(
+            &|e| matches!(e, Event::Answer { id: j, .. } if *j == id),
+            600,
+        );
+        // Deux prises de parole d'elle-même, ou deux minutes et demie de silence.
+        for _ in 0..2 {
+            jusqu_a(&|e| matches!(e, Event::Answer { .. }), 150);
+        }
+    }
+    agent.send(Request::Evoluer);
+    jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    agent.send(Request::Quit);
+    jusqu_a(&|e| matches!(e, Event::Closed { .. }), 900);
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    println!("{:#?}", embryon_naissance::etat(&m).unwrap());
+    for s in m.list_memories(20).unwrap() {
+        println!("- {}", s.content);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Le micro n'entend rien : même appel, même résultat, sans fin.
+struct Silence {
+    ecoutes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Résultat différent à chaque fois : seule la limite d'étapes peut arrêter.
+    change: bool,
+}
+
+impl ToolBox for Silence {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        vec![embryon_llm::ToolSpec::new(
+            "ecouter",
+            "écoute la pièce",
+            Vec::new(),
+        )]
+    }
+    fn consignes(&self) -> String {
+        String::new()
+    }
+    fn call(&mut self, _: &embryon_llm::ToolCall) -> ToolOutput {
+        let n = self
+            .ecoutes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sons = if self.change { n } else { 0 };
+        ToolOutput::ok("rien de net", serde_json::json!({ "sons": sons }))
+    }
+}
+
+/// Vu sur le PC : 106 écoutes de suite dans le silence, sans jamais répondre.
+#[test]
+fn un_outil_rappele_sans_fin_finit_par_une_reponse() {
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for (change, voulu) in [(false, 3), (true, embryon_runtime::outils::MAX_ETAPES)] {
+        let d = dossier(if change { "tetu-change" } else { "tetu" });
+        let ecoutes = std::sync::Arc::default();
+        let e = Essai::ouvrir_avec(
+            config(&d, "tetu.gguf"),
+            true,
+            Some(Box::new(Silence {
+                ecoutes: std::sync::Arc::clone(&ecoutes),
+                change,
+            })),
+        );
+        e.envoyer(1, "Quels sons entends-tu ?");
+        let (texte, _, interrompue) = e.reponse(1);
+        assert!(!texte.trim().is_empty() && !interrompue, "{texte:?}");
+        assert_eq!(ecoutes.load(std::sync::atomic::Ordering::SeqCst), voulu);
+        // La conversation reste utilisable.
+        e.envoyer(2, "Merci.");
+        e.reponse(2);
+        e.fermer();
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// Vu sur le PC : au réveil, « Bonjour » attendait la fin de ce qu'elle faisait d'elle-même.
+#[test]
+fn un_message_passe_avant_ce_qu_elle_fait_d_elle_meme() {
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("cede");
+    let e = Essai::ouvrir_avec(
+        config(&d, "bavard.gguf"),
+        true,
+        Some(Box::new(Insatisfaite(std::sync::Arc::default()))),
+    );
+    e.envoyer(1, "Dessine un chat.");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 1, .. }));
+    // Elle réagit à sa création, sans jamais finir.
+    e.jusqu_a(|e| matches!(e, Event::Suite { .. }));
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.envoyer(2, "Bonjour.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Debut { id: 2 }));
+    let ecrits = v
+        .iter()
+        .filter(|e| matches!(e, Event::Token { .. }))
+        .count();
+    assert!(ecrits < 500, "{ecrits} lettres écrites avant de lui céder");
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 2, .. }));
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
 }

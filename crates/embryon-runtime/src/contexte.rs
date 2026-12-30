@@ -211,6 +211,12 @@ pub const GROUPES: &[Groupe] = &[
         ],
     },
     Groupe {
+        nom: "bruits",
+        quoi: "nommer, revoir ou oublier les bruits que tu as retenus chez Jérémie",
+        outils: &["nommer_son", "oublier_son", "sons_connus"],
+        mots: &["bruit", "ce son", "un son", "c'etait", "entendu", "eternu"],
+    },
+    Groupe {
         nom: "apprentissage",
         quoi: "te donner un sujet à apprendre, t'exercer dessus",
         outils: &["apprendre"],
@@ -240,7 +246,7 @@ pub const GROUPES: &[Groupe] = &[
 ];
 
 /// Texte en minuscules et sans accents, pour chercher des mots.
-fn simplifier(t: &str) -> String {
+pub(crate) fn simplifier(t: &str) -> String {
     t.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -478,6 +484,15 @@ pub const NOTE_ORALE: &str = "Jérémie te parle à voix haute et ta réponse se
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
 
+/// Ajouté aux messages dits à voix haute quand elle s'exprime par des sons sans mots.
+pub const NOTE_SONS: &str =
+    "Jérémie te parle à voix haute. À l'oral, tu ne prononces pas de mots : \
+    tu t'exprimes par des sons que tu inventes, et ta réponse écrite s'affiche à l'écran. Appelle \
+    d'abord exprimer_son avec un geste inventé pour ce moment, sauf si le silence est plus juste, \
+    puis écris ta réponse, courte s'il n'a pas demandé quelque chose de long. Ses paroles sont \
+    transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
+    voulait dire.";
+
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
 
@@ -560,6 +575,116 @@ pub fn reflexion_pour(message: &str, oral: bool) -> usize {
     }
 }
 
+const JOURS: [&str; 7] = [
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
+];
+const MOIS: [&str; 12] = [
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+];
+
+/// « mardi 29/12/2026 » : sans le nom du jour, le modèle le calcule, et se trompe.
+pub fn jour(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let nom = JOURS[date.weekday().num_days_from_monday() as usize];
+    format!("{nom} {}", date.format("%d/%m/%Y"))
+}
+
+/// Ce jour et les sept suivants : de quoi dater « jeudi » ou « lundi prochain ».
+pub fn semaine(date: chrono::NaiveDate) -> String {
+    let suite: Vec<String> = date.iter_days().skip(1).take(7).map(jour).collect();
+    format!("{} (jours suivants : {})", jour(date), suite.join(", "))
+}
+
+/// Accorde le numéro au nom du jour dans ce que le modèle écrit. Même avec les sept jours sous
+/// les yeux, Gemma 26B a daté « dimanche » du 4 janvier 2027, un lundi. Le nom vient de
+/// l'utilisateur, le numéro est calculé : c'est lui qu'on corrige, de trois jours au plus, sauf
+/// si la conversation donne elle-même cette date.
+pub fn accorder_jours(texte: &str, conversation: &str) -> String {
+    use chrono::Datelike;
+    let mut s = String::with_capacity(texte.len());
+    // Dernier nom de jour lu, puis les mots de la date qui le suit.
+    let mots: Vec<&str> = texte.split_inclusive(' ').collect();
+    let mut i = 0;
+    while i < mots.len() {
+        s.push_str(mots[i]);
+        let nom = mots[i].trim().to_lowercase();
+        let nom = nom.trim_start_matches(|c: char| !c.is_alphabetic());
+        let nom = nom.rsplit(['\'', '’']).next().unwrap_or(nom);
+        i += 1;
+        let Some(voulu) = JOURS.iter().position(|j| *j == nom) else {
+            continue;
+        };
+        let Some((n, date, chiffres)) = lire_date(&mots[i..]) else {
+            continue;
+        };
+        let brut: String = mots[i..i + n].concat();
+        let cite = brut.trim_end_matches(|c: char| !c.is_alphanumeric());
+        // Sans l'année : l'utilisateur la dit rarement.
+        let cite = cite.trim_end_matches(&date.year().to_string()).trim();
+        let ecart = (voulu as i64 - i64::from(date.weekday().num_days_from_monday())).rem_euclid(7);
+        let ecart = if ecart > 3 { ecart - 7 } else { ecart };
+        let juste = date + chrono::Duration::days(ecart);
+        if ecart == 0 || conversation.contains(cite.trim_end_matches('/')) {
+            continue;
+        }
+        let reste = &brut[brut.trim_end_matches(|c: char| !c.is_alphanumeric()).len()..];
+        if chiffres {
+            s.push_str(&juste.format("%d/%m/%Y").to_string());
+        } else {
+            let numero = match juste.day() {
+                1 => "1er".to_owned(),
+                j => j.to_string(),
+            };
+            s.push_str(&format!(
+                "{numero} {} {}",
+                MOIS[juste.month0() as usize],
+                juste.year()
+            ));
+        }
+        s.push_str(reste);
+        i += n;
+    }
+    s
+}
+
+/// Date au début de ces mots (« 4 janvier 2027 », « 04/01/2027 ») : nombre de mots, date, et si
+/// elle est tout en chiffres.
+fn lire_date(mots: &[&str]) -> Option<(usize, chrono::NaiveDate, bool)> {
+    let net = |m: &str| {
+        m.trim()
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let premier = net(mots.first()?);
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(&premier, "%d/%m/%Y") {
+        return Some((1, d, true));
+    }
+    let jour: u32 = premier.trim_end_matches("er").parse().ok()?;
+    let mois = net(mots.get(1)?);
+    let mois = MOIS.iter().position(|m| *m == mois)? as u32 + 1;
+    // L'année peut être collée à la suite du texte JSON : `2027","importance"`.
+    let an: String = mots
+        .get(2)?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let an: i32 = an.parse().ok().filter(|a| (2000..2200).contains(a))?;
+    let d = chrono::NaiveDate::from_ymd_opt(an, mois, jour)?;
+    // Un mot qui continue après l'année n'est pas découpé ici.
+    (net(mots[2]) == an.to_string()).then_some((3, d, false))
+}
+
 /// Coupe un texte trop long en gardant son début et sa fin.
 pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> String {
     let n = compter(texte);
@@ -583,7 +708,7 @@ pub fn couper(texte: &str, max: usize, compter: &dyn Fn(&str) -> usize) -> Strin
 pub const SYSTEME_RESUME: &str = "Tu es Embryon. Résume le début de ta conversation avec Jérémie \
 pour pouvoir la continuer sans la relire : ce qu'il veut, les faits et chiffres donnés, les \
 décisions prises, ce qui est fait, ce qui reste à faire. Garde les noms, chemins et valeurs \
-exacts. Phrases courtes, 250 mots au plus, sans introduction.";
+exacts. Si une information a changé, écris la valeur actuelle, puis « (avant : …) ». Phrases courtes, 250 mots au plus, sans introduction.";
 
 /// Le fil de la discussion en cours, en clair (sans les notes ajoutées aux messages).
 #[derive(Debug, Default, Clone)]
@@ -660,7 +785,12 @@ impl Fil {
         if !self.resume.is_empty() {
             v.push(tour(
                 Role::User,
-                format!("[Résumé du début de notre conversation]\n{}", self.resume),
+                // Le 30/12, un résumé fait avant une correction a rendu l'ancienne date.
+                format!(
+                    "[Résumé du début de notre conversation. La suite est plus récente : si elle \
+                     dit autre chose, c'est elle qui est vraie]\n{}",
+                    self.resume
+                ),
             ));
             v.push(tour(Role::Assistant, "C'est noté, je continue.".into()));
         }
@@ -712,8 +842,53 @@ pub fn borner(
 mod tests {
     use super::*;
 
+    #[test]
+    fn les_bruits_ont_leur_groupe() {
+        for o in ["nommer_son", "oublier_son", "sons_connus"] {
+            let g = GROUPES.iter().find(|g| g.outils.contains(&o));
+            assert_eq!(g.map(|g| g.nom), Some("bruits"));
+        }
+    }
+
     fn mots(t: &str) -> usize {
         t.split_whitespace().count()
+    }
+
+    #[test]
+    fn le_numero_suit_le_nom_du_jour() {
+        let dit = "Utilisateur : J'aide Karim dimanche.";
+        for (faux, juste) in [
+            (
+                "Il aide Karim le dimanche 4 janvier 2027.",
+                "Il aide Karim le dimanche 3 janvier 2027.",
+            ),
+            (
+                "Train dimanche 04/01/2027 à 7 h 12",
+                "Train dimanche 03/01/2027 à 7 h 12",
+            ),
+            (
+                "le jeudi 1er janvier 2027, tôt",
+                "le jeudi 31 décembre 2026, tôt",
+            ),
+            (
+                "dès samedi 3 janvier 2027 puis",
+                "dès samedi 2 janvier 2027 puis",
+            ),
+        ] {
+            assert_eq!(accorder_jours(faux, dit), juste);
+            assert_eq!(accorder_jours(juste, dit), juste);
+        }
+        // Une date dite par l'utilisateur reste la sienne, et le reste ne bouge pas.
+        let t = "Il part le dimanche 4 janvier 2027.";
+        assert_eq!(accorder_jours(t, "Je pars dimanche 4 janvier."), t);
+        for t in [
+            "Rien  à dater.\n",
+            "Le lundi, 4 cafés.",
+            "mardi 31 février 2027",
+            "lundi",
+        ] {
+            assert_eq!(accorder_jours(t, ""), t);
+        }
     }
 
     #[test]
@@ -800,6 +975,14 @@ mod tests {
             ["chercher_web", "creer_image", OUTIL_ACTIVER]
         );
         assert_eq!(noms(&BTreeSet::from(["images", "code"])).len(), 3);
+    }
+
+    #[test]
+    fn jours_nommes() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        assert_eq!(jour(d), "mardi 29/12/2026");
+        assert!(semaine(d).contains("jeudi 31/12/2026, vendredi 01/01/2027"));
+        assert!(semaine(d).ends_with("mardi 05/01/2027)"));
     }
 
     #[test]

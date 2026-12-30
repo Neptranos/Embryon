@@ -12,6 +12,7 @@ default = []
 vulkan = ["llama-cpp-2/vulkan"]
 
 [dependencies]
+embryon-core.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

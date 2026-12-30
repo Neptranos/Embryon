@@ -47,6 +47,7 @@ function Assert-Gh {
             $asset = $rel.assets | Where-Object { $_.name -like 'gh_*_windows_amd64.zip' } | Select-Object -First 1
             $zip = Join-Path $env:TEMP $asset.name
             Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+            Assert-Empreinte $zip $asset.digest
             Expand-Archive -Path $zip -DestinationPath $gh -Force
             Remove-Item $zip
         }
@@ -98,6 +99,7 @@ if (-not (Test-Path (Join-Path $Dossier 'config.cmd'))) {
     New-Item -ItemType Directory -Force -Path $Dossier | Out-Null
     $zip = Join-Path $env:TEMP $asset.name
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+    Assert-Empreinte $zip $asset.digest
     Expand-Archive -Path $zip -DestinationPath $Dossier -Force
     Remove-Item $zip
     Write-Ok "Runner $($rel.tag_name) dans $Dossier"

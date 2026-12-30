@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod apprentissage;
+pub mod barriere;
 pub mod contexte;
 pub mod docs;
 pub mod esprit;
@@ -9,10 +10,12 @@ pub mod evolution;
 pub mod illustrations;
 pub mod index;
 pub mod monde;
+pub mod naissance;
 pub mod objectifs;
 pub mod octets;
 pub mod outils;
 pub mod outils_agent;
+pub mod preparation;
 pub mod projets;
 pub mod scan;
 pub mod scelles;

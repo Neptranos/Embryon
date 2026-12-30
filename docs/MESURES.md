@@ -153,3 +153,11 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 | 3 | 89 | 128 | 82 | 15 569 Mo |
 
 - Fenêtre affichée en 0,5 à 1,1 s, cœur chargé 11 à 12 s après le mot de passe, fermeture en 2,0 et 6,5 s.
+
+## Essais du 29/12 (9c20f82 et 9b62886)
+
+- Sans fenêtre : 15 071 Mo avec le petit modèle, 14 773 sans. Avec la fenêtre : pointes à 15 806 et 15 843 Mo.
+- Embryon seule : 12 977 à 13 789 Mo ; les autres programmes : environ 3 540 Mo.
+- Écriture : 80 à 91 tokens/s avec le petit modèle, 67 à 71 sans. Image : 9 à 10 s, lecteur sur le processeur.
+- Recherche web : 25,7 s, dont 12,8 s de chargement de la page et 9,6 s pour lire 2 697 tokens.
+- Endurance : 416 messages en une heure sans plantage.

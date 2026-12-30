@@ -5,11 +5,13 @@
 //! La session démarre quand l'agent est prêt, que l'empreinte vocale a été lue
 //! dans le coffre et que le micro est allumé ; couper le micro l'arrête.
 
+use crate::langage::{self, Carnet};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use embryon_core::Approbations;
+use embryon_naissance::Phase;
 use embryon_perception::capteurs::Usage;
 use embryon_perception::{Capteur, Capteurs};
 use embryon_runtime::agent::{AgentHandle, Event, Request};
@@ -49,6 +51,35 @@ fn regler_allure(a: Allure, debit: &str, volume: &str) -> anyhow::Result<Allure>
     Ok(Allure { debit, volume }.bornee())
 }
 
+/// Ce qui a changé et ce qui n'a pas changé, pour qu'elle n'annonce rien d'autre.
+fn decrire_allure(avant: Allure, apres: Allure) -> String {
+    let dire = |nom: &str, a: f32, b: f32, moins: &str, plus: &str| {
+        let sens = match b.total_cmp(&a) {
+            std::cmp::Ordering::Less => moins,
+            std::cmp::Ordering::Equal => "inchangé",
+            std::cmp::Ordering::Greater => plus,
+        };
+        format!("{nom} {sens} ({:.0} %)", b * 100.0)
+    };
+    format!(
+        "{}, {}, timbre inchangé",
+        dire(
+            "débit",
+            avant.debit,
+            apres.debit,
+            "plus lent",
+            "plus rapide"
+        ),
+        dire(
+            "volume",
+            avant.volume,
+            apres.volume,
+            "plus bas",
+            "plus fort"
+        ),
+    )
+}
+
 /// Ce qu'elle dit tout de suite avant une réflexion (`None`) ou un outil qui prend du temps.
 /// Les outils immédiats ne s'annoncent pas.
 fn annonce_orale(outil: Option<&str>, tour: usize) -> Option<&'static str> {
@@ -79,6 +110,10 @@ fn annonce_orale(outil: Option<&str>, tour: usize) -> Option<&'static str> {
     };
     Some(choix[tour % choix.len()])
 }
+
+/// Elle apprend sa voix en l'écoutant, et deux personnes parlent autant l'une que l'autre.
+const NOTE_VOIX: &str = "Tu entends deux voix différentes autour de toi et tu ne sais pas encore \
+    laquelle est celle de Jérémie : demande qui est là, avec tes mots.";
 
 /// Événement « voix » envoyé à la page.
 #[derive(Debug, Clone, Serialize)]
@@ -147,10 +182,18 @@ struct Etat {
     annonces: usize,
     /// Se mettre en veille une fois sa phrase finie.
     veille_apres: bool,
+    /// Où en est sa naissance (rien pour un coffre d'avant).
+    naissance: Option<Phase>,
+    /// L'écoute est éveillée.
+    eveillee: bool,
+    /// Deux voix se mêlent : à lui dire avec le prochain message.
+    plusieurs_voix: bool,
     /// Change à chaque outil commencé ou fini : dit si celui qu'on attend tourne encore.
     outil: u64,
     /// L'attente a déjà été dite pendant cette réponse.
     patience_dite: bool,
+    /// Ses sons inventés.
+    carnet: Carnet,
 }
 
 pub struct Voix {
@@ -198,6 +241,78 @@ impl Voix {
         self.etat.lock().unwrap().session.clone()
     }
 
+    /// Joue un son qu'elle vient d'inventer et le range. Rend ce qui s'est passé.
+    pub fn exprimer(
+        &self,
+        intention: &str,
+        geste: embryon_voice::sons::Geste,
+        moment: Option<&str>,
+    ) -> anyhow::Result<String> {
+        self.jouer(geste.clone(), |c| c.ajouter(intention, geste, moment))
+    }
+
+    /// Joue un son après l'avoir noté dans le carnet.
+    fn jouer(
+        &self,
+        geste: embryon_voice::sons::Geste,
+        noter: impl FnOnce(&mut Carnet) -> anyhow::Result<()>,
+    ) -> anyhow::Result<String> {
+        let cle = embryon_voice::sons::empreinte(&geste);
+        let duree = embryon_voice::sons::duree_rendue(&geste);
+        let mut e = self.etat.lock().unwrap();
+        noter(&mut e.carnet)?;
+        self.ranger(&e.carnet);
+        let Some(s) = e.session.clone() else {
+            return Ok(format!(
+                "gardé dans ton carnet ({cle}), mais pas joué : ta voix s'arrête avec le micro"
+            ));
+        };
+        s.definir_reflexes(e.carnet.reflexes.clone());
+        s.jouer(geste);
+        Ok(format!(
+            "joué : {duree:.1} s en tout, gardé dans ton carnet ({cle})"
+        ))
+    }
+
+    /// Rejoue à l'identique un son du carnet : son empreinte (« #a1b2c3 »), « dernier », ou des
+    /// mots de son intention.
+    pub fn rejouer(
+        &self,
+        cle: &str,
+        intention: &str,
+        moment: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let (geste, carnet) = {
+            let e = self.etat.lock().unwrap();
+            (e.carnet.retrouver(cle).cloned(), e.carnet.liste())
+        };
+        let geste = geste
+            .ok_or_else(|| anyhow::anyhow!("aucun son « {cle} » dans ton carnet. {carnet}"))?;
+        self.jouer(geste.clone(), |c| c.rejoue(intention, geste, moment))
+    }
+
+    fn ranger(&self, carnet: &Carnet) {
+        if let (Some(a), Ok(value)) = (self.agent(), serde_json::to_string(carnet)) {
+            a.send(Request::SetMeta {
+                key: langage::CLE.into(),
+                value,
+            });
+        }
+    }
+
+    /// Une autre conversation commence : elle devra relire son carnet.
+    pub fn nouvelle_conversation(&self) {
+        self.etat.lock().unwrap().carnet.oublier_lecture();
+    }
+
+    /// Message de Jérémie : si elle vient de jouer un son, c'est sa réaction.
+    pub fn message_recu(&self, texte: &str) {
+        let mut e = self.etat.lock().unwrap();
+        if e.carnet.reaction(texte) {
+            self.ranger(&e.carnet);
+        }
+    }
+
     /// Change son débit et son volume, dès la prochaine phrase. Rend ce qui a vraiment changé.
     pub fn regler(&self, debit: &str, volume: &str) -> anyhow::Result<String> {
         let avant = Allure::actuelle();
@@ -209,11 +324,8 @@ impl Voix {
                 value,
             });
         }
-        let etat = format!(
-            "débit {:.0} %, volume {:.0} %, timbre inchangé",
-            apres.debit * 100.0,
-            apres.volume * 100.0
-        );
+        let etat = decrire_allure(avant, apres);
+        tracing::info!("réglage de la voix : {etat}");
         Ok(if apres == avant {
             format!("rien n'a changé, le réglage est déjà au bout : {etat}")
         } else if self.session().is_none() {
@@ -258,7 +370,10 @@ impl Voix {
                 s.begin_answer();
                 e.commencee = true;
             }
-            if accord {
+            if !moi.cfg.parole() {
+                e.patience_dite |= !accord;
+                s.jouer_reflexe(if accord { "accord" } else { "attente" });
+            } else if accord {
                 s.say("J'ai besoin de ton accord, dans la fenêtre. ");
             } else {
                 e.patience_dite = true;
@@ -309,6 +424,9 @@ impl Voix {
                     a.send(Request::Meta {
                         key: CLE_ALLURE.into(),
                     });
+                    a.send(Request::Meta {
+                        key: langage::CLE.into(),
+                    });
                 }
             }
             Event::Meta { key, value } if key == CLE_ALLURE => {
@@ -316,6 +434,15 @@ impl Voix {
                 a.unwrap_or_else(Allure::default).appliquer();
                 return false;
             }
+            Event::Meta { key, value } if key == langage::CLE => {
+                let mut e = self.etat.lock().unwrap();
+                e.carnet = Carnet::lire(value.as_deref());
+                if let Some(s) = &e.session {
+                    s.definir_reflexes(e.carnet.reflexes.clone());
+                }
+                return false;
+            }
+            Event::Conversation { .. } => self.nouvelle_conversation(),
             Event::Meta { key, value } if key == CLE_EMPREINTE => {
                 let print = value
                     .as_deref()
@@ -329,6 +456,27 @@ impl Voix {
                 self.etat.lock().unwrap().empreinte = Some(print);
                 self.actualiser();
                 return false;
+            }
+            Event::Naissance { phase } => {
+                let mut e = self.etat.lock().unwrap();
+                e.naissance = Some(*phase);
+                if let Some(s) = &e.session {
+                    s.premier_reveil(*phase == Phase::ANaitre);
+                }
+            }
+            // Pendant sa naissance, ce qu'elle dit d'elle-même se dit aussi à voix haute, si
+            // l'écoute est éveillée.
+            Event::Suite { .. } => {
+                let ferme = self
+                    .app
+                    .try_state::<Arc<crate::verrou::Verrou>>()
+                    .is_some_and(|v| v.est_ferme());
+                let mut e = self.etat.lock().unwrap();
+                e.dire = e.naissance == Some(Phase::Decouvre)
+                    && e.eveillee
+                    && e.session.is_some()
+                    && !ferme;
+                e.commencee = false;
             }
             Event::Intervention { texte, voix: true } => {
                 let e = self.etat.lock().unwrap();
@@ -366,6 +514,9 @@ impl Voix {
                     {
                         s.begin_answer();
                         e.commencee = true;
+                        if !self.cfg.parole() {
+                            s.jouer_reflexe("reflexion");
+                        }
                         // L'espace dit que la phrase est finie : elle part tout de suite.
                         s.say(&format!("{texte} "));
                     }
@@ -399,6 +550,9 @@ impl Voix {
                             s.begin_answer();
                             if matches!(ev, Event::Echec { .. }) {
                                 s.say("Désolée, je n'ai pas réussi à répondre.");
+                                if !self.cfg.parole() {
+                                    s.jouer_reflexe("echec");
+                                }
                             }
                         }
                         // Rien à dire : pas de fin de phrase à attendre.
@@ -422,6 +576,7 @@ impl Voix {
         if !allume {
             let session = e.session.take();
             let usage = e.usage.take();
+            e.eveillee = false;
             e.a_dire.clear();
             e.dire = false;
             e.commencee = false;
@@ -448,7 +603,7 @@ impl Voix {
             .name("embryon-voix-demarrage".into())
             .spawn(move || {
                 moi.emettre(EvVoix::Demarrage);
-                let manquants = embryon_voice::config::ModelPaths::new(&cfg.models_dir).missing();
+                let manquants = cfg.manquants();
                 let resultat = if !manquants.is_empty() {
                     Err(anyhow::anyhow!(
                         "modèles vocaux absents : lance VOIX.cmd une fois pour les installer"
@@ -466,6 +621,8 @@ impl Voix {
                 match resultat {
                     Ok(s) if moi.capteurs.est_allume(Capteur::Micro) => {
                         e.usage = moi.capteurs.utiliser(Capteur::Micro).ok();
+                        s.definir_reflexes(e.carnet.reflexes.clone());
+                        s.premier_reveil(e.naissance == Some(Phase::ANaitre));
                         e.session = Some(Arc::new(s));
                     }
                     Ok(_) => {} // micro coupé pendant le chargement
@@ -496,8 +653,18 @@ impl Voix {
                 sortie: output,
                 empreinte: voiceprint,
             },
-            VoiceEvent::Awake => EvVoix::Eveillee,
-            VoiceEvent::Asleep => EvVoix::EnVeille,
+            VoiceEvent::Awake => {
+                self.etat.lock().unwrap().eveillee = true;
+                EvVoix::Eveillee
+            }
+            VoiceEvent::Asleep => {
+                self.etat.lock().unwrap().eveillee = false;
+                EvVoix::EnVeille
+            }
+            VoiceEvent::PlusieursVoix => {
+                self.etat.lock().unwrap().plusieurs_voix = true;
+                return;
+            }
             VoiceEvent::Prosody(p) => {
                 self.humeur.ton_entendu(p);
                 return;
@@ -526,12 +693,25 @@ impl Voix {
                     }
                 }
                 let Some(agent) = self.agent() else { return };
-                let id = {
+                let (id, plusieurs_voix) = {
                     let mut e = self.etat.lock().unwrap();
                     e.numero += 1;
                     let id = PREMIER_NUMERO + e.numero;
                     e.a_dire.insert(id);
-                    id
+                    // Née ici, elle apprend sa voix en l'écoutant.
+                    if e.naissance.is_some() && matches!(e.empreinte, Some(None)) {
+                        if let Some(s) = &e.session {
+                            s.retenir_voix();
+                        }
+                    }
+                    (id, std::mem::take(&mut e.plusieurs_voix))
+                };
+                self.message_recu(&texte);
+                let (note, carnet) = if self.cfg.parole() {
+                    (embryon_runtime::contexte::NOTE_ORALE, None)
+                } else {
+                    let relu = self.etat.lock().unwrap().carnet.relire();
+                    (embryon_runtime::contexte::NOTE_SONS, relu)
                 };
                 let indices = self.humeur.indices_voix();
                 let (note_vision, image) = self.vision.joindre(&texte, None);
@@ -545,9 +725,12 @@ impl Voix {
                     image,
                     id,
                     contexte: crate::humeur::reunir([
-                        Some(embryon_runtime::contexte::NOTE_ORALE.into()),
+                        Some(note.into()),
+                        carnet,
+                        plusieurs_voix.then(|| NOTE_VOIX.into()),
                         note_vision,
                         crate::humeur::note(&indices),
+                        crate::ambiance::note(),
                     ]),
                 });
                 return;
@@ -569,8 +752,12 @@ impl Voix {
             VoiceEvent::StrangerIgnored { .. } => EvVoix::VoixInconnue,
             VoiceEvent::Error(message) => EvVoix::Erreur { message },
             VoiceEvent::Overheard(_) => EvVoix::Endormie,
-            VoiceEvent::Speaking => EvVoix::Parle { oui: true },
+            VoiceEvent::Speaking => {
+                crate::ambiance::elle_joue(true);
+                EvVoix::Parle { oui: true }
+            }
             VoiceEvent::SpokenDone => {
+                crate::ambiance::elle_joue(false);
                 let mut e = self.etat.lock().unwrap();
                 if std::mem::take(&mut e.veille_apres) {
                     if let Some(s) = e.session.clone() {
@@ -677,5 +864,11 @@ mod tests {
         let bout = (0..9).fold(douce, |a, _| regler_allure(a, "plus_lent", "").unwrap());
         assert_eq!(regler_allure(bout, "plus_lent", "").unwrap(), bout);
         assert!(regler_allure(douce, "tendre", "").is_err());
+        // Un volume seul ne doit pas passer pour un débit plus lent.
+        let bas = regler_allure(Allure::default(), "", "plus_bas").unwrap();
+        assert_eq!(
+            decrire_allure(Allure::default(), bas),
+            "débit inchangé (100 %), volume plus bas (65 %), timbre inchangé"
+        );
     }
 }

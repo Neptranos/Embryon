@@ -15,8 +15,8 @@ pub mod tools;
 mod utf8;
 
 pub use chat::{
-    render_gemma4, ChatSession, ContextePlein, EtatSession, GenStats, ImageInput, Role, Turn,
-    Vision,
+    render_gemma4, ChatSession, ContextePlein, EtatSession, FinReflexion, GenStats, ImageInput,
+    Role, Turn, Vision,
 };
 pub use embed::Embedder;
 pub use engine::{

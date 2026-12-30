@@ -7,6 +7,10 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
 - `muet.gguf` la finit aussitôt, sans rien écrire ;
 - `pensif.gguf` réfléchit en majuscules, puis finit son tour sans fermer sa réflexion ; une fois
   la réflexion fermée, il répond en minuscules ;
+- `distrait.gguf` écrit en majuscules sans ouvrir de réflexion, la ferme quand même, puis
+  finit presque toujours son tour aussitôt ;
+- `ruminant.gguf` rouvre sa réflexion dès qu'elle est fermée, et n'en sort jamais seul ;
+- `tetu.gguf` appelle toujours l'outil `ecouter`, sans jamais répondre ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -27,6 +31,7 @@ SPECIAUX = [
     "<|tool>", "<tool|>", "<|tool_call>", "<tool_call|>",
     "<|tool_response>", "<tool_response|>", '<|"|>',
 ]
+APPEL = "call:ecouter{}"
 LETTRES = "▁abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'()[]{}-_/éèàùç"
 
 
@@ -56,8 +61,11 @@ def fermer(w: gguf.GGUFWriter) -> None:
     w.close()
 
 
-def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
+def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False,
+              tetu: bool = False, ruminant: bool = False) -> None:
     jetons = vocabulaire()
+    if tetu:
+        jetons.append((APPEL, gguf.TokenType.NORMAL))
     n = len(jetons)
 
     w = gguf.GGUFWriter(str(chemin), "llama")
@@ -80,8 +88,15 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
     fin = [t for t, _ in jetons].index("<turn|>")
     sortie[fin] = math.log(len(LETTRES) / longueur) / DIM
     entree = np.ones((n, DIM), dtype=np.float32)
-    if pensif:
+    if pensif or distrait:
+        entree, sortie = poids_pensif([t for t, _ in jetons], longueur, distrait)
+    if ruminant:
+        # Après toute fermeture, la réflexion se rouvre mille fois plus souvent qu'il n'écrit.
+        ouvre = [t for t, _ in jetons].index("<|channel>")
         entree, sortie = poids_pensif([t for t, _ in jetons], longueur)
+        sortie[ouvre, 1] = math.log(4000) / math.sqrt(DIM)
+    if tetu:
+        entree, sortie = poids_tetu([t for t, _ in jetons])
     zero = np.zeros((DIM, DIM), dtype=np.float32)
     un = np.ones(DIM, dtype=np.float32)
     w.add_tensor("token_embd.weight", entree)
@@ -94,7 +109,7 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False) -> None:
     fermer(w)
 
 
-def poids_pensif(noms: list, longueur: int) -> tuple:
+def poids_pensif(noms: list, longueur: int, distrait: bool = False) -> tuple:
     """Le jeton suivant ne dépend que du dernier : pensée, réponse, ou autre chose.
 
     Quatre lettres seulement : la fin, plus rare, serait écartée du tirage sinon."""
@@ -112,7 +127,31 @@ def poids_pensif(noms: list, longueur: int) -> tuple:
     sortie[minuscules, reponse] = 0.0
     sortie[fin, [pensee, reponse]] = math.log(len(minuscules) / longueur)
     sortie[ouvre, autre] = 0.0
+    if distrait:
+        vient_de_fermer = 3
+        entree[ferme] = 0.0
+        entree[ferme, vient_de_fermer] = 1.0
+        sortie[[*minuscules, fin], vient_de_fermer] = 0.0
+        sortie[fin, vient_de_fermer] = math.log(8 * len(minuscules))
+        sortie[fin, pensee] = sortie[ouvre, autre] = -30.0
+        sortie[ferme, pensee] = math.log(len(minuscules) / longueur)
+        sortie[majuscules, autre] = 0.0
     # La normalisation multiplie par racine(DIM) un état qui n'a qu'une case à 1.
+    return entree, sortie / math.sqrt(DIM)
+
+
+def poids_tetu(noms: list) -> tuple:
+    """Ouvre un appel, l'écrit, le ferme, et recommence quoi qu'il lise."""
+    ouvre, ferme = noms.index("<|tool_call>"), noms.index("<tool_call|>")
+    appel = noms.index(APPEL)
+    entree = np.zeros((len(noms), DIM), dtype=np.float32)
+    entree[:, 0] = 1.0
+    sortie = np.full((len(noms), DIM), -30.0, dtype=np.float32)
+    sortie[ouvre, 0] = 0.0
+    for etat, (lu, ecrit) in enumerate(((ouvre, appel), (appel, ferme)), 1):
+        entree[lu] = 0.0
+        entree[lu, etat] = 1.0
+        sortie[ecrit, etat] = 0.0
     return entree, sortie / math.sqrt(DIM)
 
 
@@ -164,4 +203,7 @@ if __name__ == "__main__":
     fabriquer(dossier / "bref.gguf", 60)
     fabriquer(dossier / "muet.gguf", 1e-6)
     fabriquer(dossier / "pensif.gguf", 10, pensif=True)
+    fabriquer(dossier / "distrait.gguf", 10, distrait=True)
+    fabriquer(dossier / "ruminant.gguf", 10, ruminant=True)
+    fabriquer(dossier / "tetu.gguf", 10, tetu=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

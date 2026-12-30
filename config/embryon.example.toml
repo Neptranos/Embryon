@@ -84,7 +84,9 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # Voix : tout tourne sur le processeur, hors ligne.
 [voix]
 # wake_phrase = "Réveille-toi Embryon"
-# moteur = "pocket"          # voix Estelle ; "supertonic" = l'ancienne voix
+# expression = "sons"        # son langage sonore, sans mots ; "parole" = sa voix (Estelle)
+# sons_surprise = false      # true : elle peut te surprendre par un son soudain (volume plafonné)
+# moteur = "pocket"          # voix Estelle, pour "parole" ; "supertonic" = l'ancienne voix
 # idle_timeout_s = 180       # secondes sans parole avant de se rendormir
 # barge_in = true            # tu peux lui couper la parole
 # input_device = "Casque"    # début du nom du micro ; sinon celui de Windows

@@ -7,6 +7,7 @@
 //! embryon memoire              voir, chercher, oublier des souvenirs ; relire les conversations
 //! embryon charte               voir ou modifier la charte de personnalité
 //! embryon coffre               changer le mot de passe (ou --secours)
+//! embryon naissance            où en est sa naissance, vies mises de côté
 //! embryon docs ajouter <x>     ajouter des documents (texte, code, PDF) à sa base de savoir
 //! embryon bench                mesurer la vitesse des modèles
 //! embryon epreuves tout       tests exigeants : pièges, journée complète, intelligence
@@ -23,10 +24,17 @@ mod evoluer;
 mod info;
 mod journee;
 mod langage;
+mod lendemain;
 mod lora_test;
 mod memoire;
+mod naissance;
+mod pauses;
+mod reflexion;
+mod relances;
 
 use std::path::PathBuf;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -63,6 +71,8 @@ enum Command {
     Charte(memoire::CharteArgs),
     /// Change le mot de passe du coffre (ou le réinitialise avec le code de secours).
     Coffre(coffre::Args),
+    /// Où en est sa naissance ; vies mises de côté, et retour à l'une d'elles.
+    Naissance(naissance::Args),
     /// Base documentaire : ajouter, lister, retirer, chercher des documents.
     Docs(docs::Args),
     /// Vérifie la mémoire, les images et l'agent de bout en bout (coffre temporaire).
@@ -80,6 +90,7 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    embryon_core::preparer_portable();
     let cli = Cli::parse();
 
     let filter = if cli.verbose { "info" } else { "warn" };
@@ -89,6 +100,8 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(filter)),
         )
         .with_target(false)
+        .finish()
+        .with(relances::Compteur)
         .init();
 
     let (config, config_path) = Config::load(cli.config.as_deref())?;
@@ -101,6 +114,7 @@ fn main() -> Result<()> {
         Command::Memoire(args) => memoire::run(&config, args, cli.verbose),
         Command::Charte(args) => memoire::charte(&config, args),
         Command::Coffre(args) => coffre::run(&config, args),
+        Command::Naissance(args) => naissance::run(&config, args),
         Command::Docs(args) => docs::run(&config, args, cli.verbose),
         Command::Essai(args) => essai::run(&config, args, cli.verbose),
         Command::Epreuves(args) => {

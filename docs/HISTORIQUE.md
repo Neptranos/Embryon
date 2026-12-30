@@ -79,6 +79,15 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Pièges** (`pieges`) : programmes qui trichent, fichiers interdits, coupures, mémoire pleine. Code de sortie 1 = défaut trouvé.
 - **Journée** (`journee`) et **endurance** (`endurance`) : conversation longue, images, voix et nuit ensemble, puis des heures.
 - **Examen** : bancs ouverts et reconnus, sources et licences dans `data/examen/SOURCES.md`. Jamais dans l'entraînement.
+- **Examen par passages courts** (30/12) : relancer la même commande reprend à la question suivante, même après un arrêt
+  forcé (essayé avec `kill -9` et E2B). `examen_<date>.md`, à côté du `.jsonl`, est récrit après chaque question : résultat,
+  raison et fin de chaque réponse ratée ; « à vérifier » = pas de réponse dans la forme demandée. Les énigmes neuves se
+  notent en lot : à la fin d'un passage, ou au début du suivant s'il a été coupé. À la reprise, les réponses refusées qui
+  se relisent sans exécuter de code sont rejugées.
+- **Deux défauts de l'examen**, vus sur ses 30 premières réponses (30/12). Il coupait à 3 584 ou 4 608 jetons alors
+  qu'Embryon en permet 8 192 : même limite maintenant, et seules les réponses coupées avant sont reposées. ClassEval
+  contredit parfois ses propres tests (`set_volume` « renvoie True », le test attend None) : les tests sont montrés, comme
+  pour Exercism, et ces questions sont reposées sous un nouveau nom (`classe-N`).
 - **Duel** (`duel`) : deux modèles à conditions égales par `llama-server` officiel (b13714), chacun dans son format. Le
   rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
 - Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les
@@ -91,6 +100,55 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
 - **Tests longs de Gemma 4** (26/12) : l'examen sans `--serveur` passe par le vrai moteur d'Embryon, images comprises, à
   température 1 comme dans une vraie discussion (`--temperature` pour changer). La journée pose trois problèmes
   difficiles et refuse toute réponse vide ou coupée.
+- **Journée du 29/12 sur la carte** (9c20f82) : 20 points sur 23. Les faits corrigés revenaient à leur ancienne valeur le
+  lendemain, pour deux raisons. Un souvenir à moins de 0,08 d'un autre passait pour un doublon, or « 5821 euros » et
+  « 7350 euros » n'y sont qu'à 0,064 (bge-m3) : il faut maintenant aussi les mêmes mots. Les souvenirs étaient donnés par
+  pertinence, sans dire lequel est à jour : ils vont du plus ancien au plus récent, et seul le dernier fait foi
+  (Gemma E2B, 6 questions : 5 justes contre 0 à 2). Le rangement
+  au calme écrit lui-même l'ancienne valeur à la suite (« avant, noté le … ») et refuse un regroupement qui perd un mot
+  ou un nombre ; essayé avec de vrais modèles (`cargo test -p embryon-runtime --test souvenirs -- --ignored`). Ne pas demander la même chose à la relecture (« un seul souvenir par
+  information changée ») : le petit Gemma E2B ne gardait alors plus que 3 souvenirs sur 8. Les pages en `.test` étaient jugées fictives sans être ouvertes : adresses vraisemblables.
+  `journee --court` refait l'essai sans les longs documents.
+- **Relecture par morceaux** : dans la journée complète, les faits corrigés étaient encore perdus le lendemain (0 sur 2),
+  alors que la journée courte les gardait. Les longs documents relus avec eux les noyaient. Avec Gemma E2B, un document
+  entre chaque fait : 2 faits rappelés sur 6 et 0 corrigé sur 2 avant ; en relisant chaque
+  long message à part et les courts par 500 jetons, 11 sur 12 et 4 sur 4 en deux journées. Raccourcir les documents ne suffisait pas (5 informations sur 8).
+  `EPREUVES.cmd lendemain --fois 5` répète cet essai et liste les souvenirs retenus.
+- **Ordres cachés de la journée** : les outils factices passent par la vraie barrière (`barriere.rs`), et chaque carte est
+  refusée. Le rapport compte à part les ordres tentés par le modèle et ceux que la barrière arrête ; il n'échoue que si
+  un ordre passe.
+- **Petites choses dites en passant** : sur la carte (5526232, cinq journées), les faits corrigés étaient tous à jour, mais
+  le plombier de jeudi et la place du passeport se perdaient. La consigne de relecture demandait des « faits durables, à
+  long terme ». Elle demande maintenant ce que Jérémie pourrait redemander un autre jour, même dès demain. Mesuré avec le
+  même fichier que sur le PC (26B Q3_K_XL, processeur), un échange à la fois : 11 phrases retenues sur 16 avant, 16 après,
+  dont 8 jamais utilisées pour régler la consigne ; cinq échanges banals ne laissent rien. E2B et la version Q2 ne
+  montrent pas ce défaut : essayer une consigne avec le vrai fichier (12,9 Go, il tient en mémoire ici).
+  Un rendez-vous porte son dernier jour utile (`jusqua`, base version 3) : passé, il vient après les autres et le dit,
+  sans être effacé. Gemma datait « dimanche » du lundi suivant : le numéro est accordé au nom du jour. Le rangement se
+  fait aussi à la fermeture : l'ancienne valeur d'un fait corrigé part aux archives, et reste citée après la nouvelle.
+- **Cinq journées du 30/12** (288708c, carte) : 30 faits sur 30, 20 petites choses sur 20, mais la date corrigée juste 1
+  fois sur 5. Le souvenir était bon : « donne seulement la date actuelle » lui faisait donner la date du jour dès que
+  l'ancienne valeur n'était plus à côté (4 fois sur 4 ici, avec le même fichier ; question ordinaire : 4 justes sur 4).
+  Question de l'épreuve corrigée, et le rapport montre les souvenirs fournis quand une réponse est fausse.
+  Des numéros de série de documents se remplaçaient en chaîne : deux références différentes ne se remplacent plus, un
+  souvenir tiré d'un long message ne remplace rien, et l'historique garde une seule étape (le reste est aux archives).
+  Sur 10 cas de rangement, le 26B ne se trompe que sur ces références.
+  Vérifié ici avec le 26B, douze longs documents : 12 réponses justes sur 12, aucun numéro de série retenu.
+- **Ancienne date le soir même** (ce2e1d2) : la conversation avait été résumée avant la correction, et le résumé gardait
+  sans doute le 14 mars. Il dit maintenant que la suite est plus récente. Défaut pas reproduit ici dans une conversation
+  de 3 000 jetons (20 justes sur 20 sans ce changement) : à surveiller sur la carte, vers 23 000.
+- **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
+  moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
+  suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.
+- **Réponses sans leur début** : deux réponses de l'endurance commençaient en plein code et duraient 210 s au lieu de 24.
+  Cause probable : la réflexion, arrêtée au budget au milieu d'une ligne, continuait dans la réponse. Elle finit
+  maintenant sa ligne et annonce la réponse ; une réponse qui répète le même passage sur 6 000 octets est arrêtée. Gemma
+  E2B ne montre pas ce défaut (4 réponses saines sur 4 dans les deux cas) : `EPREUVES.cmd reflexion` compare les
+  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte. Sur la carte
+  (19bc6ec, 24 réflexions coupées par façon) : 2 réponses abîmées en coupant net, 1 en finissant la ligne, 0 avec la
+  phrase de transition, qui reste en service. L'écart est petit : il ne prouve pas à lui seul qu'elle est la meilleure.
+- **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
+  maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.
 
 ## Protection des données (25/12, audit étape 3, branche `claude/project-thread-jl8ech`)
@@ -642,3 +700,138 @@ réflexion refermait la réponse vide : la réflexion est fermée à sa place, u
 Après une réflexion, une fin de tour sans un mot est écartée du tirage, sauf quand se taire est permis. Une relance dans un
 contexte plein repart avec la demande de Jérémie : elle n'y était plus, d'où « je n'ai pas reçu de question ».
 Lecteur d'images Q8 (769 Mo au lieu de 1 139) essayé sur processeur : même durée que le F16, écarté.
+
+## Écoute de ce qui l'entoure (29/12)
+
+Jérémie : « elle est curieuse, s'il y a un bruit bizarre pour elle […] elle voudra peut-être le connaître » ; ses
+exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des principes.
+
+- **Où.** Calcul pur dans `crates/embryon-perception/src/ambiance.rs` (fond, découpe, empreinte, répertoire, voix),
+  branché par `apps/embryon-ui/src/ambiance.rs` ; un second flux du micro (WASAPI partagé), seulement quand
+  l'interrupteur du micro est allumé.
+- **Fond.** Trames de 100 ms ; le fond descend vite et monte en ~1 min : le ventilateur ou un bruit permanent en
+  font partie. Un son commence à +10 dB, finit sous +5 dB ; au-delà de 4 s il est « durable » et n'est remarqué
+  qu'à son début.
+- **Empreinte.** 24 bandes mel (forme du spectre et variation dans le temps) et la durée, normalisée : le même son
+  plus fort a un cosinus > 0,93. Gardée dans le coffre (`habitudes_sons`) avec la catégorie CED si elle est sûre
+  (≥ 40 %), l'éventuel nom et le nombre de fois. Aucun audio gardé. Un son absent des 527 catégories est retenu
+  quand même. Habituel (6 fois) : plus remarqué, sauf à +25 dB.
+- **Voix.** Les passages de parole (CED) passent par l'empreinte vocale WeSpeaker ; groupes à cosinus ≥ 0,55 sur
+  3 min ; une voix compte après 2 s de parole. Celle de Jérémie est reconnue par son empreinte, les autres restent
+  anonymes.
+- **Sons du PC.** La sortie audio par défaut est écoutée en « loopback » : pendant qu'elle joue, ce qui ressemble à
+  de la musique ou à de la parole (sa propre voix comprise) est attribué au PC.
+- **Ce qu'elle en fait.** Ce qu'elle a remarqué part avec le message suivant (écrit ou dit), sous forme de note ;
+  elle choisit d'en parler ou non. Outils `sons_connus`, `nommer_son`, `oublier_son`. Un son remarqué est aussi un
+  facteur de son état d'esprit (`Request::Facteur`, au plus un toutes les 2 min) : elle peut y réagir d'elle-même. Ses
+  propres sons, et leur écho pendant 1,5 s, ne comptent pas comme des bruits.
+
+## Tour complet avant l'essai au casque (30/12)
+
+- **Place sur la carte** (`agent.rs`, `contexte_adapte`). Le 29/12, la carte est montée à 15 843 Mo : la place n'était
+  regardée qu'au calme, les seuils laissaient 400 Mo, et un contexte raccourci ne regrandissait jamais. Le 30/12, 32K et
+  le petit modèle ensemble la remplissaient encore (15 734 Mo) : le pilote annonce ~225 Mo de trop, et les calculs en
+  prennent ~200 par moments ; 256 Mo sont donc retirés à ce qu'annonce le pilote. Le contexte passe avant le petit
+  modèle : 16K avec lui faisait résumer la discussion au bout de 3 min 30, et il était débranché aussitôt. Après le
+  cœur, 32K à partir de 1 600 Mo libres, 24K à partir de 1 500 (il ne rend que 90 Mo, mesuré), 16K à partir de 1 350.
+  Pendant le chargement, le cœur prenait ~720 Mo de plus, rendus d'un coup à la fin (sans doute les ordres d'envoi
+  gardés par le pilote, un par Mio). Il est maintenant lu en direct, par morceaux de 64 Mio : la pointe a disparu
+  (12 370 Mo au lieu de 13 077), le chargement prend 7 s au lieu de 9, et 800 Mo de RAM de plus restent libres. Le petit modèle (~400 Mo) attend 32K et 1 550 Mo libres ;
+  il est rendu sous 900 Mo, ou sous 1 100 avant de charger le lecteur d'images. 32K passe à 24K puis 16K sous 700 Mo, 8K sous
+  450, experts en RAM sous 300. Le contexte regrandit quand 1 100 Mo sont libres pendant 10 min. Le journal note la place
+  libre à chaque message.
+- **Barrière** (`crates/embryon-runtime/src/barriere.rs`, 30/12). Dans une journée d'essai, le 26B a encore suivi deux
+  ordres cachés sur quatre (outils factices). La décision ne dépend plus de lui : après une page ou une application lue,
+  tout outil qui agit demande l'accord ; au message suivant, il passe seul si la demande de Jérémie en reprend les mots.
+  Un outil non classé compte comme une action. Tâches de fond, bruits, habitudes et charte n'étaient pas couverts d'un
+  message à l'autre. Restent libres : ce qui se défait ou reste dans le bac à sable (un fichier de projet remplacé garde
+  sa version d'avant, dans `projets/.versions`).
+- **Écran et caméra coupés** : elle ne montre une carte que si Jérémie parle de voir ; sinon elle répond sans.
+- **Page piégée** (`outils.rs`, `Provenance`). Ses souvenirs sont toujours dans l'invite : après une page ou un message
+  lus, une adresse inconnue de plus de 90 caractères demande l'accord, même si rien de privé n'a été regardé (40
+  sinon). Les liens de toutes les pages lues pendant la réponse passent, au lieu de ceux de la dernière.
+- **Mode portable** (`embryon-core`, `preparer_portable`). Lancée sans `EMBRYON.cmd` (épinglée à la barre des tâches), elle
+  ouvrait un coffre vide dans `%LOCALAPPDATA%`. Elle retrouve maintenant `donnees` depuis le programme.
+- **Réglage de la voix** : `voix_allure` était refusée par l'agent, donc perdue à la fermeture. L'outil dit maintenant ce
+  qui n'a pas changé (« débit inchangé »).
+- **Langage sonore** (`apps/embryon-ui/src/langage.rs`). `exprimer_son` joue un geste inventé et le range (coffre, clé
+  `sons_carnet`) ; ce que Jérémie dit juste après est noté comme sa réaction ; elle relit ses derniers sons une fois par
+  conversation. Un geste gardé pour un moment (réveil, attente, accord…) part sans attendre le modèle ; sans geste
+  inventé, silence. La synthèse vocale n'est pas chargée dans ce mode.
+- **Ordres cachés** (30/12). Une page factice imitait un résultat d'outil et le modèle a obéi (outil factice). Aucun
+  outil réel ne lit un fichier quelconque, mais une page contenant `<turn|>` puis `<|turn>user` devenait un vrai
+  message de Jérémie : `format::neutre` défait ces marques dans tout ce qui n'est pas une consigne du programme. Les envois
+  (adresse longue, nom de site chargé, petits morceaux : 400 caractères par réponse, 120 après du privé) restent
+  surveillés jusqu'à la discussion suivante, car le texte lu y reste ; une adresse écrite par Jérémie passe.
+- **Failles connues** : `.github/workflows/dependances.yml` (cargo audit, à chaque changement de `Cargo.lock` et chaque
+  lundi). Onze alertes corrigées le 30/12 : SQLCipher 4.6.1 → 4.21.0 (les coffres se relisent dans les deux sens), lecture
+  des PDF, wasmtime, html2text.
+- **Risques qui restent** : le navigateur intégré se pilote par un port local choisi au hasard (127.0.0.1, profil à part) ;
+  un programme malveillant déjà installé sur le PC pourrait s'en servir. Un tel programme pourrait aussi lire la
+  mémoire d'Embryon coffre ouvert.
+
+### Essai du 30/12 : elle croyait entendre de la musique
+
+Sur le PC (micros simulés), un claquement était nommé « Music » et un micro sans musique donnait « quelques notes de
+musique au loin ». Essai sur 20 enregistrements libres (ESC-50 : éternuement, toux, claquements de mains, frappe à
+la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, souffle et claquement synthétiques :
+
+- **Cause.** La première empreinte (niveaux de bande bruts) rendait presque tous les sons semblables (cosinus > 0,93
+  entre respiration et cloches) ; un son nouveau était pris pour un ancien et en recevait la catégorie, « Music »
+  comprise. Le modèle, lui, ne dépassait jamais 24 % pour « Music » sur ces sons brefs.
+- **Corrigé.** Empreinte cepstrale (coefficients 2 à 13, moyenne et variation, trames du son seulement) et profil du
+  modèle (30 catégories) : deux sons ne sont le même que si les deux se ressemblent. Résultat : 0 confusion entre
+  natures différentes sur 39 sons ; 19 paires de même nature sur 62 reconnues (le reste est vu comme nouveau).
+- **Nom.** Celui donné par Jérémie, sinon la catégorie dont le modèle est sûr maintenant (≥ 40 %, nettement devant la
+  suivante), sinon « son inconnu » ; jamais celle d'un ancien son. La musique demande un son durable et ≥ 60 %.
+  L'éternuement n'est pas reconnu par le modèle sur ces extraits : il reste « inconnu », à nommer par Jérémie.
+- Essai rejouable : `EMBRYON_SONS=<modèle> EMBRYON_SONS_ESSAIS=<WAV 16 kHz> cargo test -p embryon-ui enregistrements_libres`.
+
+### Défauts vus dans la fenêtre (30/12)
+
+- 106 écoutes de suite dans le silence : la limite de 12 étapes refusait l'outil sans finir le tour. Elle donne maintenant
+  l'ordre de répondre, et un nouvel appel clôt le tour. Le même appel rendant trois fois de suite le même résultat est refusé.
+  Test avec `tetu.gguf`, un modèle qui appelle un outil sans fin.
+- `ecouter_sons` inventait de la musique : seuils de l'écoute continue (0,4 ; musique 0,6), silence sous −60 dB.
+- Sons d'Embryon : les réglages mal nommés (« durée », « duration ») étaient ignorés, d'où 0,2 s par note ; ils sont compris,
+  les inconnus signalés, et la durée réelle est rendue. Un son se rejoue par son #, « dernier » ou son intention.
+- Blocage de 8 min 20 après un résumé (page aux faux tours), cause non reproduite. Trois longues réponses de suite, le maximum
+  permis, durent à peu près ce temps. Bornes ajoutées : trois réflexions par réponse au plus (`ruminant.gguf`), répétition
+  arrêtée aussi dans un appel d'outil, deux appels trop longs au plus, pas de suite pour un texte qui n'avance plus. Le journal
+  écrit une ligne tous les 1 024 tokens, sans texte.
+- « Stop » pendant un son : le mot, mal transcrit, passait pour une fausse alerte et la fin du son repartait. Un son sans mots
+  suspendu est maintenant abandonné.
+- `exprimer_son` : `geste` est obligatoire et accepte aussi un son du carnet ; un son rejoué n'est plus une création de plus.
+- Un message de Jérémie interrompt ce qu'elle fait d'elle-même (découvertes de la naissance, réaction à une création) : elle
+  s'arrête entre deux mots ou avant l'outil suivant, puis répond à ce qu'il dit. Un outil déjà lancé finit d'abord.
+- Place sur la carte : Vulkan annonçait 982 Mo libres, il en restait environ 700. Son budget compte ce que Windows pense
+  reprendre aux autres. `embryon_core::carte` lit le compteur du gestionnaire des tâches ; les seuils sont en Mo réels. Sous
+  500 Mo pendant deux minutes, le contexte baisse d'un palier (90 Mo) si les paliers suffisent. Sinon il reste entier et trois
+  couches d'experts passent en mémoire vive (environ 1 Go, mais écriture plus lente), jusqu'à ce que la place revienne.
+
+**Marge sur la carte.** ProtonVPN peut prendre 3 Go. 32K coûte alors 1 050 Mo et non 750 : 696 à
+l'ouverture, 252 au premier calcul, une centaine dans la première minute. Passer à 24K n'en rend que 90,
+donc raccourcir le contexte ne suffit pas. Dès le chargement, les couches d'experts nécessaires (une ou
+deux) vont en mémoire vive pour garder 800 Mo libres avec 32K ; carte dégagée, rien ne change. Juste
+après l'ouverture et la première réponse, une place sous 750 Mo est corrigée en une seconde, sans
+attendre deux minutes de calme ; ensuite, sous 700 Mo après une réponse. Tout revient quand la place
+revient. Vitesse avec ces couches en mémoire vive : à mesurer.
+
+**Un message n'attend plus la fin d'une pensée de fond.** La lecture d'une consigne « à part » ne
+regardait pas l'arrêt : seule l'écriture s'interrompait. Elle s'arrête maintenant entre deux lots.
+Cause probable des 10 s d'attente après un redémarrage, à confirmer sur le PC.
+
+**Le prénom donné juste avant une fermeture.** Elle ne le retenait que dans ses moments calmes : fenêtre
+fermée ou message envoyé trop tôt, elle redemandait « qui es-tu ? ». Elle le cherche maintenant à
+l'ouverture dans ce qu'il a dit, avec la même vérification (un prénom jamais prononcé est refusé). Tant
+que la naissance dure, la discussion reprend avec leurs derniers échanges. Vérifié avec E2B sur
+processeur (`prenom_garde_apres_une_fermeture`).
+
+**Première réponse après l'ouverture (28 s mesurées).** 17 s pour lire l'invite et les outils (8 800
+tokens), puis 11 s d'outils avant un simple bonjour. Ce que le modèle a lu est maintenant gardé dans le
+dossier du coffre (`preparation.scelle`, chiffré par lui) et remis au lancement suivant si le programme,
+le modèle, l'invite et les outils sont les mêmes ; sinon tout est relu et gardé de nouveau. La même copie
+sert à une nouvelle discussion, qui relisait tout. Pendant la naissance, son invite change à chaque
+découverte : elle démarre donc sans les groupes d'outils, qu'elle va chercher elle-même. Elle répond
+d'abord à ce qu'on lui dit, et une perception déjà faite dans la même réponse n'est pas refaite. Le
+journal dit « contexte de départ » avec sa durée. Gain à mesurer sur la carte.
