@@ -525,7 +525,15 @@ pub fn parle_de_ce_quil_voit(message: &str) -> bool {
 }
 
 /// Expressions courantes qui contiennent un mot « ardu » sans rien demander de difficile.
-const SANS_REFLEXION: [&str; 11] = [
+const SANS_REFLEXION: [&str; 19] = [
+    "ouvre l'application",
+    "ouvre l'appli",
+    "lance l'application",
+    "lance l'appli",
+    "ferme l'application",
+    "ferme l'appli",
+    "code du wifi",
+    "code wifi",
     "calculatrice",
     "code postal",
     "codes postaux",
@@ -1012,6 +1020,8 @@ mod tests {
             reflexion_pour("Quel est le code postal de Lyon ?", false),
             0
         );
+        assert_eq!(reflexion_pour("Ouvre l’application Tidal", false), 0);
+        assert_eq!(reflexion_pour("C'est quoi le code du wifi ?", false), 0);
         assert_eq!(reflexion_pour("Code une calculatrice en Rust", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", true), 512);
