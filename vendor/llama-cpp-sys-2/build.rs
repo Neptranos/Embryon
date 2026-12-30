@@ -390,7 +390,7 @@ fn regler_attention_rdna2(llama_src: &Path) {
     const REPERE: &str =
         "    // On AMD RDNA, for small head sizes and big batch size the shader uses";
     // Tête, lignes, colonnes, row_split, d_split, sous-groupe, groupe : mesurés sur RX 6900 XT.
-    const REGLAGES: &[[u32; 7]] = &[[512, 4, 32, 4, 16, 64, 256]];
+    const REGLAGES: &[[u32; 7]] = &[[512, 4, 32, 4, 16, 32, 128], [256, 8, 32, 4, 16, 64, 256]];
 
     let mut bloc = DEBUT.to_owned();
     for [tete, lignes, colonnes, rangs, largeur, sous_groupe, groupe] in REGLAGES {
