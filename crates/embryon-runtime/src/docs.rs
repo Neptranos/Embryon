@@ -55,11 +55,6 @@ pub fn is_supported(path: &Path) -> bool {
     ext == "pdf" || TEXT_EXT.contains(&ext.as_str()) || embryon_medias::est_document(&ext)
 }
 
-/// Lit le texte d'un fichier (PDF compris).
-pub fn read_text(path: &Path) -> Result<String> {
-    text_from_bytes(path, &std::fs::read(path)?)
-}
-
 /// Texte d'un contenu dont le nom donne le type (PDF ou texte).
 pub fn text_from_bytes(name: &Path, bytes: &[u8]) -> Result<String> {
     if extension(name) == "pdf" {

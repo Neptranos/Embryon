@@ -2,6 +2,7 @@
 //!
 //! Configuration, emplacements des données et charte par défaut.
 
+pub mod adl;
 pub mod approbation;
 pub mod carte;
 pub mod config;
@@ -27,9 +28,6 @@ pub fn charte_pour(coeur: Coeur, charte: &str) -> String {
             .replace("tu n'es pas Gemma", "tu n'es pas Qwen"),
     }
 }
-
-/// Nom affiché de l'IA.
-pub const NAME: &str = "Embryon";
 
 /// Invite système par défaut, en attendant la charte complète (phase 2).
 pub const DEFAULT_SYSTEM_PROMPT: &str = "Tu es Embryon, une IA personnelle qui tourne \

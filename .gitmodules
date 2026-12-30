@@ -2,3 +2,5 @@
 	path = vendor/llama-cpp-sys-2/llama.cpp
 	url = https://github.com/ggml-org/llama.cpp
 	shallow = true
+	# build.rs y écrit un réglage : ce n'est pas une modification à enregistrer.
+	ignore = dirty

@@ -157,7 +157,7 @@ const VIDES: &[&str] = &[
 ];
 
 /// Débuts des mots qui disent de quoi parle un texte (sans accents ni terminaisons, pour
-/// que « préférée » retrouve « préfère »).
+/// que « préférée » retrouve « préfère », et « allergique » « allergie »).
 fn mots_utiles(texte: &str) -> Vec<String> {
     let simple: String = texte
         .chars()
@@ -178,7 +178,12 @@ fn mots_utiles(texte: &str) -> Vec<String> {
         if n < 3 || VIDES.contains(&m) {
             continue;
         }
-        let garde = if n >= 6 { n - 2 } else { n };
+        // Les terminaisons des mots longs le sont aussi : -ique, -ement, -ation…
+        let garde = match n {
+            0..6 => n,
+            6..9 => n - 2,
+            _ => (n - 4).max(6),
+        };
         let debut: String = m.chars().take(garde).collect();
         if !v.contains(&debut) {
             v.push(debut);
@@ -438,6 +443,23 @@ mod tests {
         // Le jour même, il compte encore.
         m.valable_jusqua(ancien, jour(0)).unwrap();
         assert!(!m.souvenir(ancien).unwrap().unwrap().passe());
+    }
+
+    #[test]
+    fn un_mot_de_la_meme_famille_suffit() {
+        let (_d, m) = memoire();
+        for t in [
+            "L'utilisateur a une allergie aux noix de cajou.",
+            "Son vélo est de la marque Tamarin.",
+            "Le plombier passe jeudi.",
+        ] {
+            m.add_memory(MemoryKind::Fait, t, 3, None, None).unwrap();
+        }
+        let v = m
+            .rappeler("À quoi suis-je allergique ?", None, 8, 0.6)
+            .unwrap();
+        assert_eq!(v.len(), 1);
+        assert!(v[0].content.contains("cajou"));
     }
 
     #[test]

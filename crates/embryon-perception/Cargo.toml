@@ -14,7 +14,6 @@ tracing.workspace = true
 chrono.workspace = true
 # Empreinte des sons entendus (FFT 100 % Rust, déjà utilisée par la voix).
 realfft = "3.5"
-embryon-core.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Accessoires USB : 100 % Rust, sans libusb.
 nusb = "0.2"

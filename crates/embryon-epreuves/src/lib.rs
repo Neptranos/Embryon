@@ -11,6 +11,7 @@
 //!   llama.cpp, pour départager deux modèles à conditions égales ;
 //! - [`stats`] : séparer un vrai progrès du hasard ;
 //! - [`rapport`] : le compte rendu lisible ;
+//! - [`reflexion`] : quand réfléchir avant de répondre, et ce que cela coûte ;
 //! - [`pieges`] : essais pour piéger le bac à sable, le banc de la nuit et le coffre.
 //!
 //! Ce crate ne dépend pas de llama.cpp : le modèle lui est fourni par [`examen::Modele`].
@@ -21,5 +22,6 @@ pub mod juge;
 pub mod neufs;
 pub mod pieges;
 pub mod rapport;
+pub mod reflexion;
 pub mod serveur;
 pub mod stats;

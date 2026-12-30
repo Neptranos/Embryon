@@ -161,3 +161,44 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 - Écriture : 80 à 91 tokens/s avec le petit modèle, 67 à 71 sans. Image : 9 à 10 s, lecteur sur le processeur.
 - Recherche web : 25,7 s, dont 12,8 s de chargement de la page et 9,6 s pour lire 2 697 tokens.
 - Endurance : 416 messages en une heure sans plantage.
+
+## Attention sur RDNA2 (30/12)
+
+`llama-bench`, 4 couches en RAM, cache q8_0, sans puis avec nos réglages (têtes 512 et 256), en tokens/s :
+
+| Déjà lus | Lot | Lecture | Écriture |
+|---|---|---|---|
+| 0 | 256 | 968 → 1 070 | 62 → 64 |
+| 0 | 512 | 1 335 → 1 520 | 61 → 64 |
+| 8 192 (tête 512 seule) | 256 | 285 → 513 | non mesuré |
+| 16 000 | 256 | non fiable (pauses) | 45 → 55 |
+| 16 000 | 512 | environ 697 avec, référence inconnue | 47 → 57 |
+| 24 000 | 256 | non fiable (pauses) | 43 → 55 |
+| 24 000 | 512 | référence arrêtée à 100 °C | 55 avec |
+
+- Lecture en temps compté par la carte (512 derniers tokens, un seul passage ; un plafond, pas la vitesse vécue) :
+  à 16 000, 200 → 676 tokens/s par 256 et 217 → 801 par 512 ; à 24 000, 144 → 519 par 256, et 615 par 512 avec réglage.
+  Temps d'attention à 16 000 : tête 512, 1 972 → 427 ms ; tête 256, 295 → 34 ms.
+- Justesse (`test-backend-ops`, `FLASH_ATTN_EXT`) : tête 512, 41 sur 41 ; tête 256, 145 sur 145.
+- Lots de 512 : carte à 14 129 Mo à vide, 14 480 à 16 000, 14 579 à 24 000, sans le petit modèle ni la fenêtre.
+- Tableau fait avec le patch d'essai. Dans Embryon (`embryon bench --courbe`) : écriture +5 % à 1 000, +22 % à 16 000
+  (45 → 54,7) et +27 % à 24 000 (41,5 → 52,8).
+
+### Chaleur d'une lecture
+
+`llama-bench`, 3 couches en RAM, lots de 288 sauf mention : 1 000 lus, 2 000 écrits, puis 4 000 lus et mesurés. Trois passes.
+
+| Tête 512 / tête 256 | Pic (°C) | Lecture (tokens/s) | Énergie |
+|---|---|---|---|
+| réglages gardés | 95, 94, 96 | 1 368 | 1,2 kJ |
+| gardé / `256,8,32,4,8,32,128` | 95, 95, 95 | 1 378 | 0,9 à 1,2 kJ |
+| gardé / `256,8,32,2,8,32,64` | 92, 92, 92 | 765 | 1,6 kJ |
+| réglages gardés, lots de 128 | 94, 94, 95 | 636 | non relevé |
+| réglages gardés, lots de 64 | 93, 95, 95 | 466 | non relevé |
+| origine / origine | 90, 92, 91 | 435 | 2,5 kJ |
+
+- Les réglages gardés montent 4 °C plus haut, mais lisent environ 3 fois plus vite avec deux fois moins d'énergie.
+- Le script fait une pause dès 90 °C : le pic sans pause est inconnu pour les deux, et les vitesses, pauses retirées,
+  sont un peu flattées. Les trois variantes de la tête 512 presque aussi rapides ne chauffent pas moins.
+- À 100 °C, Embryon souffle entre deux lots (`chaleur.rs`) : pas encore mesuré sur la carte. À relever, avec
+  `EMBRYON_CHALEUR=88` pour rester loin de 100 : le dépassement pendant un lot, le temps perdu, le retard de la lecture.

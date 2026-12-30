@@ -75,6 +75,11 @@ pub struct ModelSpec {
     pub n_ctx: u32,
     /// Réflexion avant de répondre aux demandes difficiles : tokens au plus (0 = jamais).
     pub reflexion: u32,
+    /// Elle juge elle-même si une demande mérite de réfléchir, au lieu de se fier à des mots clés.
+    /// À l'essai : éteint tant que l'examen n'a pas montré un gain.
+    pub reflexion_jugee: bool,
+    /// Réflexion visée au plus, en secondes, à la vitesse du moment (0 = seulement `reflexion`).
+    pub reflexion_secondes: u32,
     /// Garder tous les poids des experts MoE en RAM plutôt qu'en VRAM.
     pub moe_on_cpu: bool,
     /// Nombre de couches dont les experts restent en RAM ; absent : choisi selon la place
@@ -85,6 +90,9 @@ pub struct ModelSpec {
     /// Petit modèle qui devine les tokens du cœur pour écrire plus vite (facultatif : chargé
     /// seulement s'il est là et si la carte garde assez de place).
     pub assistant: Option<PathBuf>,
+    /// Quand des experts vont déjà en RAM, en mettre un peu plus pour que l'assistant garde sa
+    /// place. À l'essai : chaque couche en RAM ralentit aussi l'écriture.
+    pub place_assistant: bool,
 }
 
 impl Default for ModelSpec {
@@ -94,10 +102,13 @@ impl Default for ModelSpec {
             n_gpu_layers: 999,
             n_ctx: 0,
             reflexion: 2048,
+            reflexion_jugee: false,
+            reflexion_secondes: 0,
             moe_on_cpu: false,
             moe_couches_ram: None,
             mmproj: None,
             assistant: None,
+            place_assistant: false,
         }
     }
 }
@@ -235,6 +246,9 @@ pub struct MemoryConfig {
     /// chiffrées du coffre, dans un sous-dossier « Embryon ». Absent : pas de copie.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copie_sauvegardes: Option<PathBuf>,
+    /// Une note courte après chaque échange, au lieu d'un gros résumé quand la conversation est
+    /// longue. À l'essai : éteint tant qu'elle n'a pas fait au moins aussi bien.
+    pub notes_par_echange: bool,
 }
 
 impl Default for MemoryConfig {
@@ -245,6 +259,7 @@ impl Default for MemoryConfig {
             max_distance: 0.6,
             n_gpu_layers: 0,
             copie_sauvegardes: None,
+            notes_par_echange: false,
         }
     }
 }

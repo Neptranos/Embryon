@@ -17,6 +17,8 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.goto('http://localhost:8123/');
  const ok=(c,m)=>{if(!c)echecs++;console.log(c?'ok  ':'ECHEC',m)};
  const photo=async n=>{if(SORTIE)await p.screenshot({path:path.join(SORTIE,n+'.png')})};
+ // --- une image seulement décrite n'apparaît pas pendant l'écriture
+ const cache=await p.evaluate(async()=>{const d=document.createElement('div');Texte.ecrire(d,'[image : une lumière]\n\nBonjour.',()=>false,()=>{});await new Promise(f=>setTimeout(f,400));return d.innerText||d.textContent});ok(cache.includes('Bonjour')&&!cache.includes('lumière'),'image seulement décrite : cachée');
  // --- naissance : demandée ici, annulable, et le premier lancement prépare la première
  const demande=()=>p.evaluate(()=>S.findLast(s=>s[0]==='agent_send')?.[1].request);
  await p.evaluate(()=>ev({type:'status',vault_exists:false}));ok(await p.isHidden('#lien-naissance'),'premier lancement : pas de nouvelle naissance');
@@ -46,6 +48,9 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.fill('#message',debut);await p.waitForTimeout(1100);ok((await lus()).join()===debut,'long message lu avant l\'envoi');
  await p.evaluate(()=>ev({type:'intervention',texte:'Attends, c\'est l\'inverse.',voix:false}));await photo('intervention');
  ok(await p.isVisible('#intervention')&&await p.inputValue('#message')===debut,'elle intervient sans toucher au texte');
+ await p.evaluate(()=>ev({type:'chaleur',etat:'ralentie'}));ok((await p.innerText('#bandeau-chaleur')).includes('ralentis'),'carte trop chaude : elle dit qu\'elle ralentit');await photo('chaleur');
+ await p.evaluate(()=>ev({type:'chaleur',etat:'illisible'}));ok((await p.innerText('#bandeau-chaleur')).includes('plus à lire'),'température perdue : elle le dit');
+ await p.evaluate(()=>ev({type:'chaleur',etat:'normale'}));ok(await p.isHidden('#bandeau-chaleur'),'vitesse normale : avertissement retiré');
  await p.fill('#message','');ok(await p.isHidden('#intervention')&&(await lus()).at(-1)==='','message abandonné');
  ok((await p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='send').map(s=>s[1].request.id))).join()==='1,2','numéros');
  ok(await p.evaluate(async()=>{const c=document.createElement('canvas');c.getContext('2d');const s=c.captureStream(10),m=new MediaRecorder(s),d=[];m.ondataavailable=e=>d.push(e.data);m.start();const x=setInterval(()=>c.getContext('2d').fillRect(0,0,Math.random()*99,9),30);await new Promise(r=>setTimeout(r,600));m.stop();await new Promise(r=>m.onstop=r);clearInterval(x);

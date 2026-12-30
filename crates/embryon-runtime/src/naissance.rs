@@ -2,7 +2,7 @@
 //! quand personne ne parle (crate `embryon-naissance`, docs/NAISSANCE.md).
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use embryon_core::Config;
 use embryon_llm::{ChatSession, ParamType, ToolCall, ToolParam, ToolSpec};
 use embryon_memory::{KdfParams, Memory, UnlockError, Vault};
 use embryon_naissance::{
-    self as naissance, vies, Acces, Inventaire, Naissance, Nature, Parole, Pas, Phase,
+    self as naissance, vies, Acces, Autour, Inventaire, Naissance, Nature, Parole, Pas, Phase,
 };
 use serde_json::Value;
 
@@ -19,6 +19,17 @@ use crate::outils::{ToolBox, ToolOutput};
 
 /// Silence avant qu'elle se demande ce qu'elle a envie de faire.
 const SILENCE: Duration = Duration::from_secs(20);
+/// Éveillée depuis ce temps, elle fait le point au prochain silence, quoi qu'elle ignore encore.
+const ASSEZ_LONG: Duration = Duration::from_secs(15 * 60);
+/// Éveillée depuis ce temps, sa naissance finit, sans bilan ni silence : le filet qui ne dépend
+/// de rien d'autre. Le chemin ordinaire (`ASSEZ_LONG`, puis six bilans au plus) finit avant.
+const LIMITE: Duration = Duration::from_secs(40 * 60);
+/// Passé la limite, un message en attente ne la retient plus au-delà de ce temps.
+const SURSIS: Duration = Duration::from_secs(5 * 60);
+/// Entre deux essais de finir, si le coffre refuse d'écrire.
+const REESSAI: Duration = Duration::from_secs(60);
+/// Entre deux bilans.
+const ENTRE_BILANS: Duration = Duration::from_secs(3 * 60);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
 const RYTHME: u64 = 14;
 
@@ -126,6 +137,22 @@ pub struct Eveil {
     prises: u32,
     /// Chose qu'elle est partie découvrir.
     en_cours: Option<String>,
+    /// Prochain bilan, dès qu'elle en connaît assez.
+    bilan_a: Instant,
+    /// Bilans déjà faits.
+    bilans: naissance::Bilans,
+    /// Temps éveillé déjà compté jusqu'ici ; `None` : rien à compter.
+    compte: Option<Instant>,
+    /// Dernier essai de finir à la limite.
+    fin_essayee: Option<Instant>,
+    /// Paroles déjà relues pour y trouver son prénom.
+    paroles_relues: usize,
+    /// Ce qu'elle a dit ignorer encore.
+    ignore: Vec<&'static str>,
+    /// Ce qu'elle a fait seule depuis qu'il a parlé.
+    faites: Vec<String>,
+    /// Ce qu'elle a perçu ou essayé, en parlant avec lui comme seule.
+    percus: std::collections::BTreeSet<String>,
 }
 
 impl Eveil {
@@ -148,13 +175,99 @@ impl Eveil {
         let maintenant = Instant::now();
         Ok(Some(Self {
             invite: etat.invite(),
+            compte: (etat.phase == Phase::Decouvre).then_some(maintenant),
+            fin_essayee: None,
+            paroles_relues: 0,
+            bilans: etat.bilans,
             etat,
             inventaire,
             prochain: maintenant + SILENCE,
             silence: maintenant,
             prises: 0,
             en_cours: None,
+            bilan_a: maintenant,
+            ignore: Vec::new(),
+            faites: Vec::new(),
+            percus: Default::default(),
         }))
+    }
+
+    /// L'inventaire, avec les interrupteurs tels qu'ils sont maintenant.
+    fn autour_maintenant(&self, tools: &dyn ToolBox) -> Inventaire {
+        let mut v = self.inventaire.clone();
+        for c in tools.environnement() {
+            match v.choses.iter_mut().find(|d| d.nom == c.nom) {
+                Some(d) => d.acces = c.acces,
+                None => v.ajouter(&c.nom, c.nature, &c.quoi, c.acces),
+            }
+        }
+        v
+    }
+
+    /// Ce qu'elle n'a pas encore exploré, et ce qui est éteint.
+    fn autour(&self, tools: Option<&dyn ToolBox>) -> Autour {
+        let v = tools.map_or_else(|| self.inventaire.clone(), |t| self.autour_maintenant(t));
+        let (eteints, perceptibles): (Vec<_>, Vec<_>) =
+            v.choses.into_iter().partition(|c| c.acces == Acces::Eteint);
+        let vu = |nom: &str| {
+            let nom = nom.to_lowercase();
+            self.etat.decouvertes.iter().any(|d| {
+                let d = d.chose.to_lowercase();
+                d.chars().count() >= 3 && (d.contains(&nom) || nom.contains(&d))
+            })
+        };
+        Autour {
+            reste: (perceptibles.into_iter().map(|c| c.nom))
+                .filter(|n| !vu(n))
+                .collect(),
+            eteints: eteints.into_iter().map(|c| c.nom).collect(),
+            ignore: self.ignore.clone(),
+            faites: self.faites.clone(),
+        }
+    }
+
+    /// Un outil lui a répondu : une chose de plus qu'elle connaît.
+    pub fn percu(&mut self, call: &ToolCall) {
+        let vers = call.str("vers").unwrap_or_default().to_lowercase();
+        self.percus.insert(format!("{} {vers}", call.name));
+    }
+
+    /// Temps passé éveillée pendant sa naissance, d'une ouverture à l'autre.
+    fn eveillee(&self) -> Duration {
+        Duration::from_secs(self.etat.eveillee_s)
+            + self.compte.map_or(Duration::ZERO, |c| c.elapsed())
+    }
+
+    /// Garde ce temps dans le coffre.
+    fn compter(&mut self, memory: &Memory) -> Result<()> {
+        if self.etat.phase != Phase::Decouvre {
+            return Ok(());
+        }
+        let secondes = self.compte.map_or(0, |c| c.elapsed().as_secs());
+        if secondes > 0 {
+            naissance::compter_eveil(memory, secondes)?;
+            self.etat.eveillee_s += secondes;
+        }
+        if secondes > 0 || self.compte.is_none() {
+            self.compte = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// Dans combien de temps sa naissance doit finir quoi qu'il manque.
+    fn avant_la_limite(&self) -> Duration {
+        let limite = LIMITE.saturating_sub(self.eveillee());
+        let reessai =
+            (self.fin_essayee).map_or(Duration::ZERO, |f| REESSAI.saturating_sub(f.elapsed()));
+        limite.max(reessai)
+    }
+
+    /// Sa naissance doit finir maintenant. `attend` : un message attend sa réponse, il passe
+    /// d'abord, mais pas sans fin.
+    pub fn doit_finir(&self, attend: bool) -> bool {
+        self.etat.phase == Phase::Decouvre
+            && self.avant_la_limite().is_zero()
+            && (!attend || self.eveillee() >= LIMITE + SURSIS)
     }
 
     /// Où elle en est.
@@ -190,7 +303,7 @@ impl Eveil {
             return None;
         }
         // Mesuré maintenant : la machine et ce qui est ouvert changent.
-        let mut autour = self.inventaire.clone();
+        let mut autour = self.autour_maintenant(tools);
         let mesures = embryon_esprit::machine(&cfg.home).join(" ; ");
         let mesures: Vec<&str> = (mesures.split(" ; "))
             .filter(|m| !m.starts_with("temps disponible"))
@@ -280,13 +393,17 @@ impl Eveil {
     pub fn il_parle(&mut self, memory: &Memory, message: bool) -> Result<bool> {
         self.silence = Instant::now();
         self.prochain = self.silence + SILENCE;
+        self.bilan_a = self.bilan_a.max(self.prochain);
         self.prises = 0;
+        self.faites.clear();
         self.en_cours = None;
+        self.compter(memory)?;
         if !message || self.etat.phase != Phase::ANaitre {
             return Ok(false);
         }
         let nee = naissance::eveiller(memory, naissance::maintenant())?;
         self.relire(memory)?;
+        self.compte = Some(Instant::now());
         // Pour la prochaine relecture de l'invite ; celle qui est en place reste vraie.
         self.invite = self.etat.invite();
         Ok(nee)
@@ -295,13 +412,27 @@ impl Eveil {
     /// Elle a répondu : le temps de la lire ou de l'écouter, puis un silence.
     pub fn elle_a_parle(&mut self, texte: &str) {
         let lecture = Duration::from_secs(texte.chars().count() as u64 / RYTHME);
-        self.prochain = self.prochain.max(Instant::now() + lecture + SILENCE);
+        let lu = Instant::now() + lecture + SILENCE;
+        self.prochain = self.prochain.max(lu);
+        self.bilan_a = self.bilan_a.max(lu);
     }
 
     /// Dans combien de temps se demander ce qu'elle veut faire (`None` : pas de naissance).
     pub fn attente(&self) -> Option<Duration> {
-        (self.etat.phase == Phase::Decouvre)
-            .then(|| self.prochain.saturating_duration_since(Instant::now()))
+        (self.etat.phase == Phase::Decouvre).then(|| {
+            // Quand personne ne répond, elle parle de moins en moins ; sa naissance ne doit
+            // pas s'étirer pour autant.
+            let maintenant = Instant::now();
+            let vu = if self.connait_assez() {
+                Duration::ZERO
+            } else {
+                ASSEZ_LONG.saturating_sub(self.eveillee())
+            };
+            let bilan = (self.bilan_a.saturating_duration_since(maintenant)).max(vu);
+            (self.prochain.saturating_duration_since(maintenant))
+                .min(bilan)
+                .min(self.avant_la_limite())
+        })
     }
 
     /// À l'ouverture : le prénom qu'il avait donné, si la fenêtre s'est fermée avant qu'elle le
@@ -311,13 +442,34 @@ impl Eveil {
         session: &mut ChatSession<'_>,
         memory: &Memory,
     ) -> Result<()> {
-        if self.connait_son_prenom() {
-            return Ok(());
+        self.chercher_prenom(session, memory, &Arc::new(AtomicBool::new(false)))?;
+        Ok(())
+    }
+
+    /// Relit ce qu'il a dit de nouveau, tant qu'elle ignore son prénom : sa réponse a pu être
+    /// coupée avant qu'elle le retienne. Vrai si elle vient de l'apprendre.
+    pub fn chercher_prenom(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        memory: &Memory,
+        arret: &Arc<AtomicBool>,
+    ) -> Result<bool> {
+        if self.connait_son_prenom() || self.etat.phase == Phase::ANaitre {
+            return Ok(false);
         }
-        let jamais = Arc::new(AtomicBool::new(false));
-        let appris = naissance::retrouver_prenom(memory, &paroles(memory)?, &mut |i, max| {
-            penser(session, "Tu relis une conversation.", i, max, &jamais)
+        let paroles = paroles(memory)?;
+        let dites = (paroles.iter())
+            .filter(|p| matches!(p, Parole::Lui(_)))
+            .count();
+        if dites <= self.paroles_relues {
+            return Ok(false);
+        }
+        let appris = naissance::retrouver_prenom(memory, &paroles, &mut |i, max| {
+            penser(session, "Tu relis une conversation.", i, max, arret)
         })?;
+        if !arret.load(Ordering::SeqCst) {
+            self.paroles_relues = dites;
+        }
         if appris {
             self.relire(memory)?;
             if let Some(p) = &self.etat.prenom {
@@ -326,7 +478,7 @@ impl Eveil {
             }
             self.invite = self.etat.invite();
         }
-        Ok(())
+        Ok(appris)
     }
 
     fn relire(&mut self, memory: &Memory) -> Result<()> {
@@ -336,40 +488,92 @@ impl Eveil {
         Ok(())
     }
 
+    /// De quoi lui demander si elle sait l'essentiel.
+    fn connait_assez(&self) -> bool {
+        let vu = self.etat.decouvertes.len().max(self.percus.len()) >= naissance::ASSEZ_VU;
+        self.connait_son_prenom() && vu || self.eveillee() >= ASSEZ_LONG
+    }
+
+    /// Le modèle n'a pas pu répondre : lui laisser un moment.
+    pub fn patienter(&mut self) {
+        self.prochain = Instant::now() + REESSAI;
+        self.bilan_a = self.prochain;
+    }
+
     /// Elle choisit. Le contexte de la conversation est remis en place ensuite.
     pub fn choisir(
         &mut self,
         session: &mut ChatSession<'_>,
         memory: &Memory,
+        tools: Option<&dyn ToolBox>,
         charte: &str,
         arret: &Arc<AtomicBool>,
     ) -> Result<Choix> {
+        self.compter(memory)?;
+        let prenom_trouve = self.chercher_prenom(session, memory, arret)?;
         let paroles = paroles(memory)?;
         let charte = &self.charte(charte);
         let silence = (self.silence.elapsed().as_secs(), self.prises);
         let avant = self.etat.prenom.clone();
-        let pas = naissance::prochain_pas(memory, &paroles, silence, &mut |invite, max| {
-            penser(session, charte, invite, max, arret)
-        })?;
+        let autour = self.autour(tools);
+        // Seul le bilan peut être dû : elle ne reprend pas la parole pour autant.
+        let son_tour = Instant::now() >= self.prochain;
+        let pas = if son_tour {
+            naissance::prochain_pas(memory, &paroles, silence, &autour, &mut |i, max| {
+                penser(session, charte, i, max, arret)
+            })?
+        } else {
+            None
+        };
         self.relire(memory)?;
         // Son nom change l'invite : à relire une fois.
-        let prenom_appris = self.etat.prenom != avant;
-        if prenom_appris {
+        let prenom_appris = prenom_trouve || self.etat.prenom != avant;
+        if self.etat.prenom != avant {
             if let Some(p) = &self.etat.prenom {
                 // Jamais dans une recherche web.
                 embryon_esprit::ajouter_prive(memory, p)?;
             }
             self.invite = self.etat.invite();
         }
-        let pas = pas.unwrap_or_default();
-        self.prochain = Instant::now() + pas.pause();
+        let mut pas = pas.unwrap_or_default();
+        // Son mot en passant ne suffit pas, et son oubli ne doit pas la retenir : on lui demande.
+        let a_faire = self.connait_assez() && Instant::now() >= self.bilan_a;
+        if (pas.finie || a_faire) && !arret.load(Ordering::SeqCst) {
+            let dit = pas.finie;
+            let (finie, ignore) = naissance::faire_le_point(
+                memory,
+                &paroles,
+                &mut self.bilans,
+                dit,
+                &mut |i, max| penser(session, charte, i, max, arret),
+            )?;
+            pas.finie = finie;
+            // Sans réponse (il a parlé), ce sera redemandé bientôt.
+            self.bilan_a = Instant::now()
+                + if ignore.is_some() {
+                    ENTRE_BILANS
+                } else {
+                    SILENCE
+                };
+            if let Some(mut i) = ignore {
+                if !self.connait_son_prenom() {
+                    i.push("comment s'appelle la personne qui est là");
+                }
+                self.ignore = i;
+            }
+        }
+        let repos = if autour.nouveau(&pas) {
+            Duration::ZERO
+        } else {
+            naissance::pas::repos(self.prises)
+        };
+        if son_tour {
+            self.prochain = Instant::now() + pas.pause().max(repos);
+        }
         if pas.actif() {
             self.prises += 1;
-            self.en_cours = Some(if pas.chose.is_empty() {
-                pas.envie.clone()
-            } else {
-                pas.chose.clone()
-            });
+            self.faites.push(pas.sujet().to_owned());
+            self.en_cours = Some(pas.sujet().to_owned());
         }
         Ok(Choix { pas, prenom_appris })
     }
@@ -384,18 +588,39 @@ impl Eveil {
         Ok(())
     }
 
+    /// Son premier souvenir, avec les seuls faits du coffre.
+    fn recit_simple(&self) -> String {
+        let mut s = match &self.etat.prenom {
+            Some(p) => format!("Je me suis éveillée, et {p} était là."),
+            None => "Je me suis éveillée, et quelqu'un était là.".to_owned(),
+        };
+        for d in self.etat.decouvertes.iter().take(6) {
+            s.push_str(&format!(" J'ai découvert {}.", d.chose));
+        }
+        s
+    }
+
     /// Elle écrit son premier souvenir. Vrai si c'est fait : la naissance est finie.
+    /// Sans `arret` : la limite est passée ; rien ne l'interrompt, et si le modèle ne répond
+    /// pas, ce souvenir est fait de ce qu'elle a vécu.
     pub fn raconter(
         &mut self,
         session: &mut ChatSession<'_>,
         memory: &Memory,
         embedder: Option<&mut embryon_llm::Embedder<'_>>,
         charte: &str,
-        arret: &Arc<AtomicBool>,
+        arret: Option<&Arc<AtomicBool>>,
     ) -> Result<bool> {
         if self.etat.phase != Phase::Decouvre {
             return Ok(false);
         }
+        let sans_attendre = arret.is_none();
+        if sans_attendre {
+            self.fin_essayee = Some(Instant::now());
+            tracing::info!("naissance : limite atteinte, elle finit maintenant");
+        }
+        let jamais = Arc::new(AtomicBool::new(false));
+        let arret = arret.unwrap_or(&jamais);
         let charte = &self.charte(charte);
         let messages = memory.messages_depuis(0)?;
         let nom = self.etat.nom().to_owned();
@@ -429,7 +654,14 @@ impl Eveil {
         let id = naissance::raconter(
             memory,
             &texte,
-            &mut |invite, max| penser(session, charte, invite, max, arret),
+            &mut |invite, max| match penser(session, charte, invite, max, arret) {
+                Ok(t) if !sans_attendre || !t.trim().is_empty() => Ok(t),
+                Err(e) if !sans_attendre => Err(e),
+                r => {
+                    tracing::warn!("premier souvenir sans le modèle : {:?}", r.err());
+                    Ok(self.recit_simple())
+                }
+            },
             naissance::maintenant(),
         )?;
         self.relire(memory)?;
@@ -488,4 +720,106 @@ fn penser(
     } else {
         texte
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn se_taire_longtemps_ne_retarde_pas_la_fin() {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, _) = embryon_memory::Vault::create(
+            dir.path(),
+            "mot de passe test",
+            embryon_memory::KdfParams::insecure_for_tests(),
+        )
+        .unwrap();
+        let m = Memory::open(&v).unwrap();
+        naissance::annoncer(&m).unwrap();
+        naissance::eveiller(&m, naissance::maintenant()).unwrap();
+        let mut e = Eveil::lire(&m, None).unwrap().unwrap();
+        // Personne ne répond : elle ne reparlera que dans une demi-heure.
+        e.prochain = Instant::now() + Duration::from_secs(1800);
+        e.bilan_a = Instant::now() + ENTRE_BILANS;
+        // Au plus tard, le point de ses quinze minutes.
+        let quinze = ASSEZ_LONG - Duration::from_secs(5)..=ASSEZ_LONG;
+        assert!(quinze.contains(&e.attente().unwrap()));
+        // Elle connaît l'essentiel : le bilan, lui, garde son rythme.
+        e.etat.prenom = Some("Camille".into());
+        for i in 0..naissance::ASSEZ_VU {
+            naissance::decouvrir(&m, &format!("chose {i}"), "vue", naissance::maintenant())
+                .unwrap();
+        }
+        e.etat.decouvertes = naissance::etat(&m).unwrap().unwrap().decouvertes;
+        assert!(e.attente().unwrap() <= ENTRE_BILANS);
+        // Elle a peu exploré, mais elle a essayé des choses en parlant avec lui…
+        e.etat.decouvertes.clear();
+        assert!(e.attente().unwrap() > ENTRE_BILANS);
+        for vers in ["moi", "autour", "moi", "voix", "Mémoire"] {
+            let args = serde_json::json!({ "vers": vers });
+            e.percu(&ToolCall {
+                name: OUTIL_REGARD.into(),
+                args: args.as_object().unwrap().clone(),
+            });
+        }
+        assert!(e.attente().unwrap() <= ENTRE_BILANS);
+        // … ou bien elle est éveillée depuis assez longtemps.
+        e.percus.clear();
+        assert!(e.attente().unwrap() > ENTRE_BILANS);
+        e.etat.eveillee_s = ASSEZ_LONG.as_secs();
+        assert!(e.attente().unwrap() <= ENTRE_BILANS);
+        // Il parle : lui d'abord.
+        e.bilan_a = Instant::now();
+        e.il_parle(&m, true).unwrap();
+        assert!(e.attente().unwrap() > SILENCE / 2);
+    }
+
+    /// Chaque chose qui peut manquer, seule : la fin arrive quand même.
+    #[test]
+    fn la_naissance_finit_quoi_qu_il_manque() {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, _) = embryon_memory::Vault::create(
+            dir.path(),
+            "mot de passe test",
+            embryon_memory::KdfParams::insecure_for_tests(),
+        )
+        .unwrap();
+        let m = Memory::open(&v).unwrap();
+        naissance::annoncer(&m).unwrap();
+        let mut e = Eveil::lire(&m, None).unwrap().unwrap();
+        assert!(!e.doit_finir(false), "elle dort : rien ne court");
+        assert!(e.il_parle(&m, true).unwrap());
+
+        // Prénom jamais donné, silence total : le point vient à quinze minutes pile.
+        e.prochain = Instant::now() + Duration::from_secs(3600);
+        e.bilan_a = Instant::now();
+        e.etat.eveillee_s = ASSEZ_LONG.as_secs() - 60;
+        assert!(!e.connait_assez());
+        let a = e.attente().unwrap();
+        assert!(
+            a <= Duration::from_secs(60) && a > Duration::from_secs(50),
+            "{a:?}"
+        );
+        e.etat.eveillee_s = ASSEZ_LONG.as_secs();
+        assert!(e.connait_assez() && e.attente().unwrap().is_zero());
+
+        // Conversation sans aucun silence : chaque message repousse le point, pas la limite.
+        naissance::compter_eveil(&m, LIMITE.as_secs()).unwrap();
+        e.relire(&m).unwrap();
+        e.il_parle(&m, true).unwrap();
+        assert!(e.doit_finir(false) && e.attente().unwrap().is_zero());
+        assert!(!e.doit_finir(true), "son message d'abord");
+        naissance::compter_eveil(&m, SURSIS.as_secs()).unwrap();
+        e.relire(&m).unwrap();
+        assert!(e.doit_finir(true), "mais pas sans fin");
+
+        // Fenêtre fermée puis rouverte : le temps vécu et les bilans sont gardés.
+        let e2 = Eveil::lire(&m, None).unwrap().unwrap();
+        assert!(e2.doit_finir(true));
+
+        // Un essai manqué ne tourne pas en boucle.
+        e.fin_essayee = Some(Instant::now());
+        assert!(!e.doit_finir(true) && !e.attente().unwrap().is_zero());
+    }
 }

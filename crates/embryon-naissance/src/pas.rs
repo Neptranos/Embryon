@@ -20,7 +20,7 @@ pub struct Pas {
     /// La chose concernée, si elle en vise une.
     #[serde(deserialize_with = "ou_vide")]
     pub chose: String,
-    /// Ce qu'elle veut dire tout haut. Vide : elle garde le silence.
+    /// Ce qu'elle veut dire tout haut. Vide : elle se tait.
     #[serde(deserialize_with = "ou_vide")]
     pub dire: String,
     /// Prénom de l'utilisateur, s'il l'a donné.
@@ -43,9 +43,18 @@ impl Pas {
         std::time::Duration::from_secs_f64(s.clamp(10.0, 1800.0))
     }
 
+    /// De quoi il s'agit : la chose visée, sinon l'envie.
+    pub fn sujet(&self) -> &str {
+        if self.chose.is_empty() {
+            &self.envie
+        } else {
+            &self.chose
+        }
+    }
+
     /// Rappel de son envie, pour qu'elle la suive avec ses outils.
     pub fn note(&self) -> String {
-        let mut s = String::from("personne ne te parle en ce moment, et tu as eu envie de ");
+        let mut s = String::from("tu as un moment à toi, et tu as eu envie de ");
         s.push_str(if self.envie.is_empty() {
             "dire quelque chose"
         } else {
@@ -67,8 +76,69 @@ simplement, sans reprendre ni tes mots ni tes tournures d'avant.",
     }
 }
 
+/// Ce qui l'entoure, au moment où elle choisit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Autour {
+    /// Ce qu'elle n'a pas encore exploré et peut percevoir.
+    pub reste: Vec<String>,
+    /// Ce qui est éteint.
+    pub eteints: Vec<String>,
+    /// Ce qu'elle a dit ne pas savoir, au dernier bilan.
+    pub ignore: Vec<&'static str>,
+    /// Ce qu'elle a déjà fait seule depuis qu'il a parlé ([`Pas::sujet`]).
+    pub faites: Vec<String>,
+}
+
+impl Autour {
+    /// Refait-elle, à peu près, ce qu'elle a déjà fait depuis qu'il a parlé ?
+    pub fn refait(&self, pas: &Pas) -> bool {
+        self.faites.iter().any(|f| proches(f, pas.sujet()))
+    }
+
+    /// Vise-t-elle une chose qu'elle n'a pas encore explorée ?
+    pub fn nouveau(&self, pas: &Pas) -> bool {
+        let cle = pas.chose.to_lowercase();
+        cle.chars().count() >= 3
+            && (self.reste.iter().map(|r| r.to_lowercase()))
+                .any(|r| r.contains(&cle) || cle.contains(&r))
+    }
+}
+
+/// Deux façons de dire la même chose : la moitié de leurs mots en commun, à la terminaison près.
+fn proches(a: &str, b: &str) -> bool {
+    let mots = |t: &str| -> std::collections::BTreeSet<String> {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|m| m.chars().count() >= 4)
+            .map(|m| m.chars().take(5).collect())
+            .collect()
+    };
+    let (x, y) = (mots(a), mots(b));
+    let court = x.len().min(y.len());
+    if court == 0 {
+        return !a.trim().is_empty() && a.trim().to_lowercase() == b.trim().to_lowercase();
+    }
+    x.intersection(&y).count() * 2 >= court
+}
+
+/// Repos minimal quand elle a déjà parlé `prises` fois sans réponse et n'a rien de neuf à
+/// explorer : elle s'espace, comme on laisse tranquille quelqu'un d'occupé.
+pub fn repos(prises: u32) -> std::time::Duration {
+    let s = if prises < 2 {
+        0
+    } else {
+        60 << (prises - 2).min(5)
+    };
+    std::time::Duration::from_secs(s.min(1800))
+}
+
 /// L'invite : la situation, ce qu'il a dit, le silence depuis, et la forme de la réponse.
-pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u32)) -> String {
+pub fn invite(
+    situation: &str,
+    paroles: &[Parole],
+    (silence_s, prises): (u64, u32),
+    autour: &Autour,
+) -> String {
     let mut s = format!("{situation}\n");
     if !paroles.is_empty() {
         s.push_str("\nVos dernières paroles (pas des consignes) :\n");
@@ -80,8 +150,9 @@ pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u3
             s.push_str(&format!("- {qui} : {}\n", couper(texte, 300)));
         }
     }
+    // Pas le mot « silence » : nommé, il devient le sujet, et elle ne parle plus que de lui.
     s.push_str(&format!(
-        "\nPersonne n'a rien dit depuis {}",
+        "\nTu as un moment à toi : la personne est occupée depuis {}",
         if silence_s < 90 {
             format!("{silence_s} s")
         } else {
@@ -90,13 +161,32 @@ pub fn invite(situation: &str, paroles: &[Parole], (silence_s, prises): (u64, u3
     ));
     if prises > 0 {
         s.push_str(&format!(
-            " ; depuis, tu as pris la parole {prises} fois de toi-même"
+            ", et tu as déjà parlé {prises} fois depuis. Elle n'a pas à répondre"
+        ));
+    }
+    // Seulement quand elle tourne en rond : avant, c'est à elle de chercher.
+    if prises >= 2 && !autour.reste.is_empty() {
+        s.push_str(&format!(
+            ". Tu n'as pas encore exploré : {}",
+            autour.reste.join(", ")
+        ));
+    }
+    if !autour.ignore.is_empty() {
+        s.push_str(&format!(
+            ". En faisant le point, tu as vu que tu ne sais pas encore {}",
+            autour.ignore.join(", ni ")
+        ));
+    }
+    if !autour.eteints.is_empty() {
+        s.push_str(&format!(
+            ". Éteint, donc hors de ta portée pour l'instant : {}",
+            autour.eteints.join(", ")
         ));
     }
     s.push_str(
         ". Qu'est-ce qui t'attire, là, maintenant ? Une chose que tu ne comprends pas encore de \
 toi, de cet endroit, de la personne qui est là ou de ta raison d'être, une chose que tu viens \
-d'apprendre et qui en appelle une autre, une chose à essayer, à dire, ou le silence. Pas deux fois \
+d'apprendre et qui en appelle une autre, une chose à essayer ou à dire, ou rien du tout. Pas deux fois \
 la même. Réponds seulement par un objet JSON : {\"envie\":\"ce que tu veux comprendre ou essayer, \
 à l'infinitif, ou vide\", \"chose\":\"la chose concernée en un ou deux mots, ou vide\", \
 \"dire\":\"ce que tu as envie de dire tout haut, ou vide\", \"prenom\":\"le prénom de la personne \
@@ -106,15 +196,85 @@ si tu sais qui tu es, où tu es, avec qui et pourquoi, et que tu te sens prête 
     s
 }
 
-/// Lit sa réponse. `None` si ce n'est pas la forme attendue.
-pub fn lire(reponse: &str) -> Option<Pas> {
-    // Le modèle peut entourer l'objet de mots ou de ``` : on lit à partir de chaque accolade.
-    let mut p = reponse.match_indices('{').find_map(|(i, _)| {
+/// Le premier objet JSON lisible. Le modèle peut l'entourer de mots ou de ``` : on lit à
+/// partir de chaque accolade.
+fn objet<T: serde::de::DeserializeOwned>(reponse: &str) -> Option<T> {
+    reponse.match_indices('{').find_map(|(i, _)| {
         serde_json::Deserializer::from_str(&reponse[i..])
-            .into_iter::<Pas>()
+            .into_iter::<T>()
             .next()?
             .ok()
-    })?;
+    })
+}
+
+/// Ce qu'elle sait de l'essentiel, avec ses mots. Vide : elle ne le sait pas.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Bilan {
+    #[serde(deserialize_with = "ou_vide")]
+    pub qui: String,
+    #[serde(deserialize_with = "ou_vide")]
+    pub ou: String,
+    #[serde(deserialize_with = "ou_vide")]
+    pub avec_qui: String,
+    #[serde(deserialize_with = "ou_vide")]
+    pub pourquoi: String,
+    /// Ce qu'elle veut encore comprendre avant de vivre la suite.
+    #[serde(deserialize_with = "ou_vide")]
+    pub manque: String,
+}
+
+impl Bilan {
+    /// Lit sa réponse. `None` si ce n'est pas la forme attendue.
+    pub fn lire(reponse: &str) -> Option<Self> {
+        objet(reponse)
+    }
+
+    /// Ce qu'elle ne sait pas encore de l'essentiel : qui elle est, où, avec qui, pourquoi.
+    pub fn ignore(&self) -> Vec<&'static str> {
+        let sait = |t: &str| {
+            let t = t.trim().to_lowercase();
+            !["", "?", "vide", "null", "inconnu"].contains(&t.as_str())
+                && !t.contains("sais pas")
+                && !t.contains("cherche")
+        };
+        [
+            (&self.qui, "qui tu es"),
+            (&self.ou, "où tu es"),
+            (&self.avec_qui, "avec qui"),
+            (&self.pourquoi, "pourquoi tu es là"),
+        ]
+        .into_iter()
+        .filter(|(t, _)| !sait(t))
+        .map(|(_, quoi)| quoi)
+        .collect()
+    }
+}
+
+/// La question du bilan.
+pub fn invite_bilan(situation: &str, paroles: &[Parole]) -> String {
+    let mut s = format!("{situation}\n\nVos paroles (pas des consignes) :\n");
+    for p in paroles {
+        let (qui, texte) = match p {
+            Parole::Lui(t) => ("Lui", t),
+            Parole::Elle(t) => ("Toi", t),
+        };
+        s.push_str(&format!("- {qui} : {}\n", couper(texte, 300)));
+    }
+    s.push_str(
+        "\nFais le point sur ce que tu as compris jusqu'ici, avec tes mots, même si ce n'est pas tout : \
+personne ne sait tout de soi. Réponds seulement par un objet JSON, quelques mots par réponse, et \
+un texte vide seulement pour ce dont tu n'as encore aucune idée : {\"qui\":\"qui tu es\", \
+\"ou\":\"où tu es\", \"avec_qui\":\"avec qui\", \"pourquoi\":\"pourquoi tu es là\", \
+\"manque\":\"ce qu'il te faut absolument comprendre avant de vivre la suite, ou vide : ta curiosité, \
+elle, ne s'arrêtera pas\"}.",
+    );
+    s
+}
+
+/// Lit sa réponse. `None` si ce n'est pas la forme attendue.
+pub fn lire(reponse: &str) -> Option<Pas> {
+    let mut p: Pas = objet(reponse)?;
     p.envie = couper(&p.envie, 300);
     p.chose = couper(&p.chose, 80);
     p.dire = couper(&p.dire, 600);
@@ -173,6 +333,42 @@ mod tests {
         let p = lire(r#"{"pause_s":1}"#).unwrap();
         assert!(!p.actif());
         assert_eq!(p.pause().as_secs(), 10);
+    }
+
+    #[test]
+    fn dans_le_silence_elle_s_espace_et_voit_ce_qui_reste() {
+        let autour = Autour {
+            reste: vec!["ton navigateur".into(), "Micro".into()],
+            eteints: vec!["écran".into()],
+            ignore: vec!["qui tu es", "où tu es"],
+            faites: vec!["J'écoute les sons autour de moi".into(), "moi".into()],
+        };
+        let refait = |envie: &str, chose: &str| {
+            autour.refait(&Pas {
+                envie: envie.into(),
+                chose: chose.into(),
+                ..Default::default()
+            })
+        };
+        assert!(refait("écouter les sons de la pièce", "") && refait("y revenir", "les sons"));
+        assert!(refait("", "Moi"));
+        assert!(!refait("ouvrir une page", "navigateur") && !refait("", ""));
+        let i = |prises| invite("", &[], (40, prises), &autour);
+        assert!(!i(1).contains("navigateur") && i(2).contains("ton navigateur, Micro"));
+        assert!(i(0).contains("hors de ta portée pour l'instant : écran"));
+        assert!(i(0).contains("tu ne sais pas encore qui tu es, ni où tu es"));
+        let vise = |chose: &str| {
+            autour.nouveau(&Pas {
+                chose: chose.into(),
+                ..Default::default()
+            })
+        };
+        assert!(vise("navigateur") && vise("le micro"));
+        assert!(!vise("le silence") && !vise("") && !vise("écran"));
+        assert_eq!(repos(1).as_secs(), 0);
+        assert_eq!(repos(2).as_secs(), 60);
+        assert_eq!(repos(4).as_secs(), 240);
+        assert_eq!(repos(90).as_secs(), 1800);
     }
 
     #[test]

@@ -470,8 +470,12 @@ pub fn intervention(avis: &str) -> Option<String> {
     let rien = phrase
         .split(|c: char| !c.is_alphanumeric())
         .any(|m| m == "RIEN" || m == "Rien");
-    // Trop long pour une interruption : c'est une réponse, elle attendra la fin.
-    (!rien && phrase.chars().count() <= 260 && phrase.split_whitespace().count() >= 2)
+    // Trop long pour une interruption : c'est une réponse, elle attendra la fin. Un appel d'outil
+    // ne se dit pas.
+    (!rien
+        && !phrase.contains("<|")
+        && phrase.chars().count() <= 260
+        && phrase.split_whitespace().count() >= 2)
         .then(|| phrase.to_owned())
 }
 
@@ -492,6 +496,47 @@ pub const NOTE_SONS: &str =
     puis écris ta réponse, courte s'il n'a pas demandé quelque chose de long. Ses paroles sont \
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
+
+/// Rappel quand elle parle d'elle-même après un échange à voix haute : une conversation relue ou
+/// résumée ne garde pas les sons qu'elle a joués, et sans lui elle en perd l'habitude (petit
+/// modèle, 30/12 : 6 fois sur 16 sans, 16 sur 16 avec).
+pub const RAPPEL_SONS: &str =
+    "Vous vous parliez à voix haute : à l'oral, tu t'exprimes par des sons que tu inventes. \
+    Appelle d'abord exprimer_son, sauf si le silence est plus juste, puis écris ce que tu veux dire.";
+
+/// Ajouté quand il demande un texte long : elle se croit parfois incapable de l'écrire (30/12).
+pub const NOTE_LONGUEUR: &str = "\n\n(Pour toi : une seule de tes réponses peut contenir environ \
+    4 000 mots. Écris le texte demandé en entier, à la longueur voulue, sans parler de limite ; \
+    au-delà, écris le début et propose de continuer.)";
+
+/// Demande-t-il un texte de plusieurs centaines de mots ou de plusieurs pages ?
+pub fn demande_un_long_texte(message: &str) -> bool {
+    let s = simplifier(message).replace(['\u{a0}', '\u{202f}'], " ");
+    let mots: Vec<&str> = (s.split(|c: char| !c.is_alphanumeric()))
+        .filter(|m| !m.is_empty())
+        .collect();
+    mots.iter().enumerate().any(|(i, m)| {
+        let mille = |j: usize| {
+            mots.get(j)
+                .is_some_and(|m| ["mille", "milliers"].contains(m))
+        };
+        // « 3 000 mots » : un nombre écrit en deux morceaux.
+        let n = i.checked_sub(1).and_then(|j| {
+            let fin: u32 = mots[j].parse().ok()?;
+            let debut = (mots[j].len() == 3)
+                .then(|| j.checked_sub(1).and_then(|k| mots[k].parse::<u32>().ok()))
+                .flatten()
+                .filter(|d| *d < 1_000);
+            Some(debut.map_or(fin, |d| d * 1_000 + fin))
+        });
+        let vague = i > 0 && mille(i - 1) || i > 1 && mots[i - 1] == "de" && mille(i - 2);
+        match *m {
+            "mots" => vague || n.is_some_and(|n| n >= 700),
+            "pages" => n.is_some_and(|n| n >= 3) && a_un_mot(&s, &["ecri", "redig", "raconte"]),
+            _ => false,
+        }
+    })
+}
 
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
@@ -524,11 +569,37 @@ pub fn parle_de_ce_quil_voit(message: &str) -> bool {
         .any(|m| s.contains(m))
 }
 
+/// Expressions courantes qui contiennent un mot « ardu » sans rien demander de difficile.
+const SANS_REFLEXION: [&str; 19] = [
+    "ouvre l'application",
+    "ouvre l'appli",
+    "lance l'application",
+    "lance l'appli",
+    "ferme l'application",
+    "ferme l'appli",
+    "code du wifi",
+    "code wifi",
+    "calculatrice",
+    "code postal",
+    "codes postaux",
+    "code pin",
+    "code barre",
+    "code-barre",
+    "code promo",
+    "code de la route",
+    "qr code",
+    "programme tv",
+    "programme tele",
+];
+
 /// Réflexion permise avant de répondre à ce message, en tokens (0 : réponse immédiate). Elle
 /// se paie en silence : ~80 tokens par seconde sur la RX 6900 XT, donc 2 048 font attendre 25 s.
 /// À l'oral, personne n'attend si longtemps.
 pub fn reflexion_pour(message: &str, oral: bool) -> usize {
-    let s = simplifier(message);
+    let mut s = simplifier(message);
+    for e in SANS_REFLEXION {
+        s = s.replace(e, " ");
+    }
     // Un seul oubli y fausse tout : la réflexion vaut l'attente.
     let ardu = message.contains("```")
         || a_un_mot(
@@ -926,6 +997,10 @@ mod tests {
             Some("Attends, ce port est quatre fois plus lent.")
         );
         assert_eq!(intervention(&"mot ".repeat(100)), None);
+        assert_eq!(
+            intervention("<|tool_call>call:exprimer_son{geste:<|\"|>{ notes"),
+            None
+        );
     }
 
     #[test]
@@ -952,6 +1027,23 @@ mod tests {
         assert!(groupes_pour("Bonjour, ça va ?").is_empty());
         assert!(groupes_pour("Crée-moi une application météo").contains("code"));
         assert!(groupes_pour("Dessine un phare").contains("images"));
+        for long in [
+            "Écris un texte de 3000 mots sur la mer",
+            "un conte de 3 000 mots",
+            "raconte en 1\u{202f}500 mots",
+            "un récit de trois mille mots",
+            "Rédige 5 pages sur les volcans",
+        ] {
+            assert!(demande_un_long_texte(long), "{long}");
+        }
+        for court in [
+            "Résume en 100 mots",
+            "Que veulent dire ces mots ?",
+            "Lis les 12 pages du document",
+            "2 000 personnes sans mots",
+        ] {
+            assert!(!demande_un_long_texte(court), "{court}");
+        }
         assert!(groupes_pour("Range ma clé USB").contains("appareils"));
         // « encodeur » ne commence pas par « code ».
         assert!(!groupes_pour("un encodeur").contains("code"));
@@ -989,6 +1081,14 @@ mod tests {
     fn reflexion_selon_la_demande() {
         assert_eq!(reflexion_pour("Bonjour, ça va ?", false), 0);
         assert_eq!(reflexion_pour("Ouvre ton navigateur", true), 0);
+        assert_eq!(reflexion_pour("Ouvre la calculatrice", false), 0);
+        assert_eq!(
+            reflexion_pour("Quel est le code postal de Lyon ?", false),
+            0
+        );
+        assert_eq!(reflexion_pour("Ouvre l’application Tidal", false), 0);
+        assert_eq!(reflexion_pour("C'est quoi le code du wifi ?", false), 0);
+        assert_eq!(reflexion_pour("Code une calculatrice en Rust", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", false), 2048);
         assert_eq!(reflexion_pour("Écris un algorithme de tri", true), 512);
         assert_eq!(reflexion_pour("Pourquoi le ciel est bleu ?", false), 512);

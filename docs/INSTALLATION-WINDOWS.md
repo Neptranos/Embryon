@@ -93,8 +93,8 @@ conversation et retient ce qui compte ; tu peux voir ses souvenirs avec `/souven
 | Résumés de `TESTER.cmd` | `<données>\resultats` |
 | Journal technique (pannes) | `<données>\journaux\embryon.log` |
 | Coffre chiffré (mémoire, charte) | `<données>\coffre` |
-| Sauvegardes du coffre (chiffrées, une par jour) | `<données>\sauvegardes` |
-| Deuxième copie des sauvegardes (facultative, 3 gardées) | sous-dossier `Embryon` du dossier réglé dans `[memory] copie_sauvegardes`, par ex. `'S:\My files'` |
+| Sauvegardes du coffre (chiffrées : à l'ouverture une fois par jour, puis à la fermeture si quelque chose a changé) | `<données>\sauvegardes` |
+| Deuxième copie des sauvegardes (facultative, 3 jours gardés) | sous-dossier `Embryon` du dossier réglé dans `[memory] copie_sauvegardes`, par ex. `'S:\My files'` |
 | Configuration (facultative) | `%APPDATA%\Embryon\embryon.toml` (modèle : `config/embryon.example.toml`) |
 
 Le **journal technique** (`<données>\journaux\embryon.log`) garde la trace des pannes de la fenêtre. Il ne

@@ -69,6 +69,22 @@ fn lire_d_avance_ne_change_pas_la_reponse() {
                 "cas {i}"
             );
         }
+        // Se demander s'il faut réfléchir ne laisse pas de trace non plus.
+        s.reset();
+        s.ask(&passe, 40, |_| {}).unwrap();
+        let avant = s.ctx_used();
+        let stop = AtomicBool::new(false);
+        let p = s
+            .juger(
+                &message,
+                "Facile ou difficile ?",
+                ("difficile", "facile"),
+                &stop,
+            )
+            .unwrap();
+        assert!(p.is_none_or(|p| (0.0..=1.0).contains(&p)));
+        assert_eq!(s.ctx_used(), avant);
+        assert_eq!(s.ask(&message, 40, |_| {}).unwrap().0, attendu, "jugement");
         // Il efface presque tout : la réponse dépend alors surtout de ce qui précédait.
         let court = &long[..30];
         assert_eq!(

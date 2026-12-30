@@ -248,11 +248,6 @@ impl Engine {
             })
     }
 
-    /// Vrai si llama.cpp a été compilé avec un backend GPU.
-    pub fn supports_gpu(&self) -> bool {
-        self.backend.supports_gpu_offload()
-    }
-
     /// Charge un modèle GGUF.
     pub fn load(&self, path: &Path, opts: &LoadOptions) -> Result<Model<'_>> {
         if !path.is_file() {
@@ -265,8 +260,9 @@ impl Engine {
         let started = Instant::now();
         let couches = match opts.experts_ram {
             ExpertsRam::Couches(n) => n,
-            ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path)
-                .map_or(0, |p| p.couches_en_ram(self.gpu_free_memory(), ram_libre())),
+            ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path).map_or(0, |p| {
+                p.couches_en_ram(self.gpu_free_memory(), ram_libre(), 0)
+            }),
             _ => 0,
         };
         // Pas de fichier projeté en mémoire (mmap) : sous Windows, llama.cpp ne sait pas rendre

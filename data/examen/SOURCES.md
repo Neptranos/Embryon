@@ -12,6 +12,7 @@ Embryon, ni à choisir ses exercices de la nuit** : une question apprise ne mesu
 | `bbeh.jsonl.gz` | 304 questions, 19 tâches | [BIG-Bench Extra Hard](https://github.com/google-deepmind/bbeh) (80d12ca9) | Apache 2.0, © Google |
 | `francais.jsonl.gz` | 98 questions de savoir en français, 14 matières | [MMLU-ProX](https://huggingface.co/datasets/li-lab/MMLU-ProX), partie française (8e6106a6) | MIT |
 | | 52 questions de langue (accords, conjugaison, vocabulaire, tournures) | écrites pour Embryon | celle du dépôt |
+| `quotidien.jsonl.gz` | 40 demandes simples et 60 questions difficiles, en français, pour comparer les façons de décider quand réfléchir | écrites pour Embryon, réponses calculées par `scripts/dev/questions-quotidien.py` | celle du dépôt |
 | `outils.jsonl.gz` | 124 demandes à traiter avec des outils, dont 27 où aucun ne convient | [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) (6ea57973) | Apache 2.0, © UC Berkeley |
 | `images.jsonl.gz` | 100 captures d'écran contenant une question et son schéma | [MMMU-Pro](https://huggingface.co/datasets/MMMU/MMMU_Pro), partie « vision » (0d7426df) | Apache 2.0, © les auteurs de MMMU |
 | `photos.jsonl.gz` | 60 questions sur des photos (compter, situer, relier deux vues, puzzles…) | [BLINK](https://huggingface.co/datasets/BLINK-Benchmark/BLINK), partie « val » (a3666eb2) | Apache 2.0, © les auteurs de BLINK |

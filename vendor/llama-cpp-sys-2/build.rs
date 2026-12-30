@@ -381,6 +381,59 @@ fn detect_emscripten_cmake_toolchain() -> String {
     )
 }
 
+/// Embryon : réglage de l'attention pour les grandes têtes de Gemma 4 sur RDNA2, que llama.cpp ne
+/// règle que jusqu'à 128 (docs/HISTORIQUE.md, « Attention des couches globales »). Écrit dans les
+/// sources du sous-module, entre deux marques : le refaire ne change rien, le modifier ici suffit.
+fn regler_attention_rdna2(llama_src: &Path) {
+    const DEBUT: &str = "    // Embryon : debut du reglage RDNA2\n";
+    const FIN: &str = "    // Embryon : fin du reglage RDNA2\n";
+    const REPERE: &str =
+        "    // On AMD RDNA, for small head sizes and big batch size the shader uses";
+    // F16 aussi : à partir de 64 tokens lus d'un coup, llama.cpp copie le cache q8_0 en F16
+    // avant l'attention, et c'est ce type qui arrive ici.
+    // Tête, lignes, colonnes, row_split, d_split, sous-groupe, groupe : mesurés sur RX 6900 XT.
+    const REGLAGES: &[[u32; 7]] = &[[512, 4, 32, 4, 16, 32, 128], [256, 8, 32, 4, 16, 64, 256]];
+
+    let mut bloc = DEBUT.to_owned();
+    for [tete, lignes, colonnes, rangs, largeur, sous_groupe, groupe] in REGLAGES {
+        bloc.push_str(&format!(
+            "    if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA2 &&\n\
+             \x20       device->subgroup_size_control && device->subgroup_min_size <= {sous_groupe} && device->subgroup_max_size >= {sous_groupe} &&\n\
+             \x20       n_rows >= 16 && hsk == {tete} && hsv == {tete} && k_type == v_type &&\n\
+             \x20       (k_type == GGML_TYPE_Q8_0 || k_type == GGML_TYPE_F16)) {{\n\
+             \x20       vk_fa_tuning_params t = result;\n\
+             \x20       t.block_rows = {lignes};\n\
+             \x20       t.block_cols = {colonnes};\n\
+             \x20       t.row_split = {rangs};\n\
+             \x20       t.d_split = {largeur};\n\
+             \x20       t.subgroup_size = {sous_groupe};\n\
+             \x20       t.workgroup_size = {groupe};\n\
+             \x20       if (ggml_vk_flash_attn_scalar_shmem_support(device, t, hsk, hsv, f32acc, k_type, v_type)) {{\n\
+             \x20           result = t;\n\
+             \x20       }}\n\
+             \x20   }}\n"
+        ));
+    }
+    bloc.push_str(FIN);
+
+    let fichier = llama_src.join("ggml/src/ggml-vulkan/ggml-vulkan.cpp");
+    let source = std::fs::read_to_string(&fichier).expect("ggml-vulkan.cpp illisible");
+    let mut neuf = source.clone();
+    if let (Some(d), Some(f)) = (neuf.find(DEBUT), neuf.find(FIN)) {
+        neuf.replace_range(d..f + FIN.len(), "");
+    }
+    // Une nouvelle version de llama.cpp a pu bouger : le savoir, plutôt que perdre le réglage.
+    assert_eq!(
+        neuf.matches(REPERE).count(),
+        1,
+        "llama.cpp a changé : revoir regler_attention_rdna2 (vendor/llama-cpp-sys-2/build.rs)"
+    );
+    neuf = neuf.replace(REPERE, &format!("{bloc}{REPERE}"));
+    if neuf != source {
+        std::fs::write(&fichier, neuf).expect("réglage de l'attention non écrit");
+    }
+}
+
 /// Embryon : télécharge llama.cpp (sous-module, version figée par le dépôt) s'il manque,
 /// pour qu'un simple « git clone » puis « cargo build » suffise.
 fn recuperer_llama_cpp(crate_dir: &Path, llama_src: &Path) {
@@ -511,6 +564,7 @@ fn main() {
     let llama_src = Path::new(&manifest_dir).join("llama.cpp");
     // Embryon : sources absentes (dépôt cloné sans sous-modules) → on les récupère.
     recuperer_llama_cpp(Path::new(&manifest_dir), &llama_src);
+    regler_attention_rdna2(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");
 
     let build_shared_libs = std::env::var("LLAMA_BUILD_SHARED_LIBS")

@@ -27,7 +27,7 @@ Embryon : IA personnelle locale de Jérémie. Rust, Tauri 2, llama.cpp en Vulkan
 | Mode d'emploi, installation | `docs/GUIDE.md`, `docs/INSTALLATION-WINDOWS.md` |
 | Rôle de chaque crate | `README.md`, section Organisation |
 
-Fichiers très partagés : `crates/embryon-runtime/src/agent.rs`, `apps/embryon-ui/src/outils.rs` et `main.rs`,
+Fichiers très partagés : `crates/embryon-runtime/src/agent.rs` (et son dossier `agent/`), `apps/embryon-ui/src/outils.rs` et `main.rs`,
 `apps/embryon-ui/ui/app.js`, `crates/embryon-voice/src/session.rs`. Une seule branche à la fois dessus ; du
 nouveau code va dans son propre module, avec un branchement minimal ici.
 

@@ -178,12 +178,14 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
         assert!(occupe <= 8192 && !interrompue);
     }
     e.fermer();
-    let copies = std::fs::read_dir(d.join("sauvegardes")).map(Iterator::count);
-    assert_eq!(
-        copies.ok(),
-        Some(1),
-        "le coffre est sauvegardé à l'ouverture"
-    );
+    let coffre = cfg.vault_dir();
+    let copies = embryon_memory::sauvegarde::lister(&d.join("sauvegardes"));
+    assert_eq!(copies.len(), 2, "une à l'ouverture, une à la fermeture");
+    // Le disque du coffre lâche le premier jour : la dernière copie n'a rien oublié.
+    embryon_memory::sauvegarde::restaurer(copies.last().unwrap(), &coffre, |c| {
+        Ok(embryon_memory::Vault::open(c, MDP)?)
+    })
+    .unwrap();
 
     // Les notes jointes (humeur…) ne sont gardées nulle part.
     let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
@@ -193,6 +195,46 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
     assert!(messages.iter().all(|m| !m.3.contains("indice secret")));
     // Et la conversation a été relue à la fermeture.
     assert!(m.conversations_to_review().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Une note par échange à la place du gros résumé : écrite au calme, gardée dans le coffre, et la
+/// conversation continue une fois le contexte plein.
+#[test]
+fn une_note_par_echange() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("notes");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.memory.notes_par_echange = true;
+    let e = Essai::ouvrir(cfg.clone(), true);
+    let texte = |i| format!("Question numero {i}. {}", "encore un peu ".repeat(120));
+    let mut progres = 0;
+    for i in 1..=24 {
+        e.envoyer(i, &texte(i));
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(
+            matches!(v.last(), Some(Event::Answer { ctx_used, .. }) if *ctx_used <= 8192),
+            "{:?}",
+            v.last()
+        );
+        progres += (v.iter())
+            .filter(|e| matches!(e, Event::Progress { message } if message.contains("Je note")))
+            .count();
+        assert!(!v
+            .iter()
+            .any(|e| matches!(e, Event::Progress { message } if message.contains("Je résume"))));
+    }
+    assert!(progres > 0, "le contexte doit s'être rempli");
+    // Il ne dit plus rien : elle note le dernier échange, puis répond comme avant.
+    std::thread::sleep(Duration::from_secs(12));
+    e.envoyer(25, "Et maintenant ?");
+    assert!(!e.reponse(25).2);
+    e.fermer();
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    let notes = m.meta("notes_echanges").unwrap().expect("notes gardées");
+    assert!(notes.len() > 20, "{notes}");
+    drop(m);
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -612,6 +654,56 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Le modèle d'essai écrit au hasard : ni prénom, ni bilan lisible. La naissance finit quand même,
+/// à la limite, juste après une réponse coupée comme dans un silence total.
+#[test]
+fn la_naissance_finit_toujours() {
+    use embryon_naissance::Phase;
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for parle in [true, false] {
+        let d = dossier(if parle { "fin-parle" } else { "fin-silence" });
+        let cfg = config(&d, if parle { "bavard.gguf" } else { "bref.gguf" });
+        let creer = Request::Create {
+            password: MDP.into(),
+            naissance: true,
+        };
+        let (e, _) = Essai::ouvrir_par(cfg.clone(), creer);
+        e.envoyer(1, "Reveille-toi Embryon");
+        e.jusqu_a(|e| matches!(e, Event::Token { .. } | Event::Answer { .. }));
+        e.agent.send(Request::Stop);
+        std::thread::sleep(Duration::from_millis(500));
+        e.fermer();
+        // Quarante minutes éveillée, sans rien savoir de l'essentiel.
+        {
+            let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+            let m = embryon_memory::Memory::open(&v).unwrap();
+            assert!(embryon_naissance::en_cours(&m));
+            embryon_naissance::compter_eveil(&m, 40 * 60).unwrap();
+        }
+        let ouvrir = Request::Unlock {
+            password: MDP.into(),
+        };
+        let (e, vus) = Essai::ouvrir_par(cfg.clone(), ouvrir);
+        if parle {
+            e.envoyer(2, "Raconte");
+            e.agent.send(Request::Stop);
+        }
+        let nee = |e: &Event| phase(e) == Some(Phase::Nee);
+        if !vus.iter().any(nee) {
+            e.jusqu_a(nee);
+        }
+        e.agent.send(Request::Stop);
+        e.fermer();
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        let n = embryon_naissance::etat(&m).unwrap().unwrap();
+        assert_eq!((n.phase, n.prenom), (Phase::Nee, None));
+        assert!(n.premier_souvenir.is_some());
+        drop((m, v));
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// Un décor sans outil pour agir : elle ne peut que percevoir ce qui l'entoure.
 struct Decor;
 
@@ -721,6 +813,9 @@ fn prenom_garde_apres_une_fermeture() {
 #[test]
 #[ignore = "demande un vrai modèle"]
 fn naissance_lue() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("warn,embryon_naissance=info,embryon_runtime=info")
+        .try_init();
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
     let d = dossier("lue");
@@ -777,8 +872,27 @@ fn naissance_lue() {
             jusqu_a(&|e| matches!(e, Event::Answer { .. }), 150);
         }
     }
-    agent.send(Request::Evoluer);
-    jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    // Elle finit d'elle-même, ou au plus tard avant sa première nuit.
+    let finie = std::cell::Cell::new(false);
+    let debut = std::time::Instant::now();
+    while !finie.get() && debut.elapsed() < Duration::from_secs(1200) {
+        jusqu_a(
+            &|e| {
+                finie.set(finie.get() || phase(e) == Some(embryon_naissance::Phase::Nee));
+                finie.get() || matches!(e, Event::Answer { .. })
+            },
+            300,
+        );
+    }
+    println!(
+        "finie d'elle-même : {} ({:?})",
+        finie.get(),
+        debut.elapsed()
+    );
+    if !finie.get() {
+        agent.send(Request::Evoluer);
+        jusqu_a(&|e| phase(e) == Some(embryon_naissance::Phase::Nee), 300);
+    }
     agent.send(Request::Quit);
     jusqu_a(&|e| matches!(e, Event::Closed { .. }), 900);
     let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();

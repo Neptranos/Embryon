@@ -1,4 +1,5 @@
-//! Sauvegardes du coffre : une copie datée et chiffrée par jour d'utilisation.
+//! Sauvegardes du coffre : une copie datée et chiffrée à l'ouverture (une fois par jour), à la
+//! fermeture et à la fin de la naissance, si quelque chose a changé.
 //!
 //! Chaque sauvegarde est un dossier `AAAA-MM-JJ_HH-MM-SS/` qui contient les deux fichiers
 //! du coffre : la base (toujours chiffrée par la même clé) et l'en-tête, qui s'ouvre avec
@@ -25,16 +26,24 @@ use crate::vault::{Vault, HEADER_FILE};
 const NOM: &str = "%Y-%m-%d_%H-%M-%S";
 /// Une sauvegarde est due quand la dernière a plus de ce nombre d'heures.
 const HEURES: i64 = 20;
-/// Sauvegardes récentes toutes gardées ; au-delà, une par mois.
+/// Derniers jours d'utilisation gardés ; au-delà, une sauvegarde par mois.
 const RECENTES: usize = 7;
+/// Sauvegardes gardées pour chacun de ces jours : la première et les dernières. Pendant la
+/// naissance, il s'en fait une toutes les cinq minutes : trois de suite ne couvriraient rien.
+const PAR_JOUR: usize = 3;
 const MOIS: usize = 6;
+/// Marque la copie faite avant un changement de format : elle seule se relit avec l'ancienne
+/// version. Les `AVANT_FORMAT` dernières ne partent jamais au ménage.
+const MARQUE: &str = "avant-mise-a-jour";
+const AVANT_FORMAT: usize = 2;
 
 /// Sous-dossier propre à Embryon dans le dossier de copie : rien n'est touché à côté.
 const SOUS_DOSSIER: &str = "Embryon";
-/// Copies gardées dans ce sous-dossier.
+/// Copies gardées dans ce sous-dossier, une par jour : celle du jour remplace la précédente.
 const COPIES: usize = 3;
-/// Au-delà de cette taille, une copie par semaine au lieu d'une par jour : la corbeille
-/// d'un stockage en ligne compte souvent dans l'espace utilisé.
+/// La corbeille d'un stockage en ligne compte souvent dans l'espace utilisé. Jusqu'à `PETITE`,
+/// chaque sauvegarde est recopiée ; jusqu'à `GROSSE`, une par jour ; au-delà, une par semaine.
+const PETITE: u64 = 10 * 1024 * 1024;
 const GROSSE: u64 = 50 * 1024 * 1024;
 const HEURES_GROSSE: i64 = 7 * 24 - 4;
 
@@ -114,6 +123,34 @@ pub fn dossier_copies(destination: &Path) -> PathBuf {
 /// garde que les `COPIES` dernières. `None` : déjà à jour. `destination` doit exister :
 /// un disque absent est une erreur, jamais un dossier créé au mauvais endroit.
 pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    copier_si(coffre, destination, false)
+}
+
+/// Comme [`copier`], sans attendre le délai des gros coffres : une sauvegarde demandée à la main
+/// est toujours recopiée.
+pub fn copier_maintenant(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    copier_si(coffre, destination, true)
+}
+
+/// Une copie à la fois dans le programme, et plusieurs essais : la sauvegarde recopiée peut être
+/// remplacée par une plus récente, et un logiciel de synchronisation tenir un fichier un instant.
+fn copier_si(coffre: &Path, destination: &Path, demandee: bool) -> Result<Option<PathBuf>> {
+    static UNE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _une = UNE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut essai = 0;
+    loop {
+        match copier_une_fois(coffre, destination, demandee) {
+            Err(e) if essai < 3 && destination.is_dir() => {
+                essai += 1;
+                tracing::info!("deuxième copie du coffre, essai {essai} : {e:#}");
+                std::thread::sleep(Duration::from_millis(250 << essai));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn copier_une_fois(coffre: &Path, destination: &Path, demandee: bool) -> Result<Option<PathBuf>> {
     let Some(source) = lister(&dossier(coffre)).pop() else {
         return Ok(None);
     };
@@ -125,10 +162,12 @@ pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
     let taille = std::fs::metadata(source.join(DB_FILE))?.len();
     let heures = if taille > GROSSE {
         HEURES_GROSSE
-    } else {
+    } else if taille > PETITE {
         HEURES
+    } else {
+        0
     };
-    if lister(&racine).contains(&fini) || recente(&racine, heures) {
+    if lister(&racine).contains(&fini) || (!demandee && recente(&racine, heures)) {
         return Ok(None);
     }
     let existait = fini.exists();
@@ -139,10 +178,7 @@ pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
         for f in [DB_FILE, HEADER_FILE] {
             let tmp = fini.join(format!("{f}.tmp"));
             std::fs::copy(source.join(f), &tmp)?;
-            std::fs::File::options()
-                .write(true)
-                .open(&tmp)?
-                .sync_all()?;
+            sur_le_disque(&tmp)?;
             if empreinte(&source.join(f))? != empreinte(&tmp)? {
                 bail!("{f} relu différent de l'original");
             }
@@ -159,31 +195,74 @@ pub fn copier(coffre: &Path, destination: &Path) -> Result<Option<PathBuf>> {
         return Err(e).with_context(|| format!("copie vers {}", racine.display()));
     }
     let toutes = lister(&racine);
-    for p in &toutes[..toutes.len().saturating_sub(COPIES)] {
-        if let Err(e) = std::fs::remove_dir_all(p) {
+    for p in superflues(&toutes, COPIES, 1, 0) {
+        if let Err(e) = std::fs::remove_dir_all(&p) {
             tracing::warn!("ancienne copie {} gardée : {e}", p.display());
         }
     }
     Ok(Some(fini))
 }
 
-/// Choisit les sauvegardes à effacer : garde les `RECENTES` dernières et la dernière de
-/// chacun des `MOIS` mois précédents.
-fn superflues(toutes: &[PathBuf]) -> Vec<PathBuf> {
-    let n = toutes.len().saturating_sub(RECENTES);
-    let (anciennes, _) = toutes.split_at(n);
-    let mois = |p: &PathBuf| date(p).map(|d| d.format("%Y-%m").to_string());
+/// Choisit les sauvegardes à effacer : garde `par_jour` sauvegardes de chacun des `jours`
+/// derniers jours d'utilisation (les dernières et, s'il en faut plusieurs, la première), puis la dernière de chacun des `mois` mois précédents.
+/// Compter en jours évite que plusieurs fermetures d'une même journée chassent les jours d'avant.
+fn superflues(toutes: &[PathBuf], jours: usize, par_jour: usize, mois: usize) -> Vec<PathBuf> {
+    let periode = |p: &PathBuf, f: &str| date(p).map(|d| d.format(f).to_string());
+    let mut vus: Vec<(Option<String>, usize)> = Vec::new();
     let mut gardes: Vec<Option<String>> = Vec::new();
     let mut trop = Vec::new();
-    for p in anciennes.iter().rev() {
-        let m = mois(p);
-        if gardes.contains(&m) || gardes.len() >= MOIS {
-            trop.push(p.clone());
+    for (i, p) in toutes.iter().enumerate().rev() {
+        let j = periode(p, "%Y-%m-%d");
+        let premiere = i == 0 || periode(&toutes[i - 1], "%Y-%m-%d") != j;
+        if let Some((_, n)) = vus.iter_mut().find(|(v, _)| *v == j) {
+            *n += 1;
+            if *n > par_jour || (*n == par_jour && !premiere) {
+                trop.push(p.clone());
+                *n -= 1;
+            }
+        } else if vus.len() < jours {
+            vus.push((j, 1));
         } else {
-            gardes.push(m);
+            let m = periode(p, "%Y-%m");
+            if gardes.contains(&m) || gardes.len() >= mois {
+                trop.push(p.clone());
+            } else {
+                gardes.push(m);
+            }
         }
     }
     trop
+}
+
+/// Ménage du dossier des sauvegardes : les superflues, et les restes d'une copie coupée en route.
+fn menage(racine: &Path) {
+    let toutes = lister(racine);
+    let marquees: Vec<_> = toutes.iter().filter(|p| p.join(MARQUE).exists()).collect();
+    let a_garder = &marquees[marquees.len().saturating_sub(AVANT_FORMAT)..];
+    let mut trop = superflues(&toutes, RECENTES, PAR_JOUR, MOIS);
+    trop.retain(|p| !a_garder.contains(&p));
+    trop.extend(
+        std::fs::read_dir(racine)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == "partiel")
+                    && date(&p.with_extension("")).is_some()
+            }),
+    );
+    for p in trop {
+        if let Err(e) = std::fs::remove_dir_all(&p) {
+            tracing::warn!("ancienne sauvegarde {} gardée : {e}", p.display());
+        }
+    }
+}
+
+/// Écrit vraiment sur le disque : une coupure de courant ne laisse pas un fichier vide sous un
+/// nom définitif.
+fn sur_le_disque(f: &Path) -> std::io::Result<()> {
+    std::fs::File::options().write(true).open(f)?.sync_all()
 }
 
 /// Le nom de la prochaine sauvegarde : l'heure, à la seconde. Si une autre vient d'être faite
@@ -223,8 +302,32 @@ impl Memory {
         Ok(())
     }
 
+    /// Sauvegarde le coffre s'il a changé depuis la dernière copie faite par cette ouverture,
+    /// ou si elle n'en a fait aucune. `None` : rien de nouveau.
+    pub fn sauvegarder_si_change(&self, coffre: &Path) -> Result<Option<PathBuf>> {
+        if self.copie_a.get() == Some(self.changements()?) {
+            return Ok(None);
+        }
+        self.sauvegarder(coffre).map(Some)
+    }
+
+    /// Lignes écrites depuis l'ouverture du coffre.
+    fn changements(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT total_changes()", [], |r| r.get(0))?)
+    }
+
+    /// La copie d'avant un changement de format, que le ménage n'efface pas.
+    pub(crate) fn sauvegarder_avant_format(&self, coffre: &Path) -> Result<PathBuf> {
+        let copie = self.sauvegarder(coffre)?;
+        std::fs::write(copie.join(MARQUE), b"")?;
+        Ok(copie)
+    }
+
     /// Sauvegarde le coffre maintenant, vérifie la copie, puis fait le ménage.
     pub fn sauvegarder(&self, coffre: &Path) -> Result<PathBuf> {
+        let changements = self.changements()?;
         let racine = dossier(coffre);
         let nom = nom_libre(&racine)?;
         let fini = racine.join(&nom);
@@ -245,6 +348,9 @@ impl Memory {
             std::fs::copy(coffre.join(HEADER_FILE), partiel.join(HEADER_FILE))
                 .context("copie de l'en-tête du coffre")?;
             verifier_base(&base, &self.cle).context("sauvegarde vérifiée")?;
+            for f in [DB_FILE, HEADER_FILE] {
+                sur_le_disque(&partiel.join(f))?;
+            }
             std::fs::rename(&partiel, &fini)?;
             Ok(fini.clone())
         })();
@@ -252,11 +358,8 @@ impl Memory {
             let _ = std::fs::remove_dir_all(&partiel);
             return r;
         }
-        for p in superflues(&lister(&racine)) {
-            if let Err(e) = std::fs::remove_dir_all(&p) {
-                tracing::warn!("ancienne sauvegarde {} gardée : {e}", p.display());
-            }
-        }
+        self.copie_a.set(Some(changements));
+        menage(&racine);
         r
     }
 }
@@ -440,6 +543,35 @@ mod tests {
     }
 
     #[test]
+    fn plusieurs_copies_en_meme_temps() {
+        let (d, c, _, m) = coffre();
+        let drive = d.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        m.sauvegarder(&c).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| copier_maintenant(&c, &drive).unwrap());
+            }
+            // Pendant ce temps, le coffre est sauvegardé de nouveau.
+            for i in 0..3 {
+                m.add_memory(MemoryKind::Fait, &format!("fait {i}"), 3, None, None)
+                    .unwrap();
+                m.sauvegarder(&c).unwrap();
+            }
+        });
+        copier_maintenant(&c, &drive).unwrap();
+        let derniere = lister(&dossier(&c)).pop().unwrap();
+        let copie = lister(&dossier_copies(&drive)).pop().unwrap();
+        assert_eq!(copie.file_name(), derniere.file_name());
+        for f in [DB_FILE, HEADER_FILE] {
+            assert_eq!(
+                empreinte(&copie.join(f)).unwrap(),
+                empreinte(&derniere.join(f)).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn copie_abimee_refusee() {
         let (_d, c, _, m) = coffre();
         let s = m.sauvegarder(&c).unwrap();
@@ -462,12 +594,92 @@ mod tests {
                 v.push(format!("{mois}-{j:02}_08-00-00").into());
             }
         }
-        let trop = superflues(&v);
+        let trop = superflues(&v, RECENTES, PAR_JOUR, MOIS);
         let restent: Vec<_> = v.iter().filter(|p| !trop.contains(p)).collect();
         // 7 récentes + la dernière plus ancienne de chaque mois.
         assert_eq!(restent.len(), 10);
         assert!(restent.contains(&&PathBuf::from("2026-10-03_08-00-00")));
         assert!(restent.contains(&&PathBuf::from("2026-11-04_08-00-00")));
         assert!(restent.contains(&&PathBuf::from("2026-12-03_08-00-00")));
+    }
+
+    /// Dix fermetures dans la journée : les jours d'avant et la copie à l'ancien format restent.
+    #[test]
+    fn plusieurs_copies_par_jour_ne_chassent_rien_d_utile() {
+        let (_d, c, _, m) = coffre();
+        let racine = dossier(&c);
+        let faux = |nom: &str| {
+            let p = racine.join(nom);
+            std::fs::create_dir_all(&p).unwrap();
+            for f in [DB_FILE, HEADER_FILE] {
+                std::fs::write(p.join(f), b"x").unwrap();
+            }
+            p
+        };
+        let ancien_format = faux("2020-01-01_07-00-00");
+        std::fs::write(ancien_format.join(MARQUE), b"").unwrap();
+        for h in 8..18 {
+            faux(&format!("2020-01-01_{h:02}-00-00"));
+            faux(&format!("2020-01-02_{h:02}-00-00"));
+        }
+        let reste = racine.join("2020-01-02_19-00-00.partiel");
+        std::fs::create_dir_all(&reste).unwrap();
+        let neuve = m.sauvegarder(&c).unwrap();
+        let l = lister(&racine);
+        // Celle à l'ancien format est aussi la première de son jour.
+        assert_eq!(l.len(), PAR_JOUR * 2 + 1, "{l:?}");
+        assert!(
+            l.contains(&racine.join("2020-01-02_08-00-00")),
+            "la première"
+        );
+        assert!(
+            l.contains(&racine.join("2020-01-02_17-00-00")),
+            "la dernière"
+        );
+        assert!(l.contains(&ancien_format) && l.contains(&neuve));
+        assert!(l.contains(&racine.join("2020-01-01_17-00-00")));
+        assert!(!reste.exists());
+    }
+
+    /// Demandée à la main, la deuxième copie suit toujours, même pour un gros coffre.
+    #[test]
+    fn copie_demandee_a_la_main() {
+        let (d, c, _, m) = coffre();
+        let drive = d.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        m.sauvegarder(&c).unwrap();
+        copier(&c, &drive).unwrap().unwrap();
+        // Un gros coffre : la copie automatique attendrait demain.
+        m.add_memory(MemoryKind::Fait, "Le chat s'appelle Pixel", 3, None, None)
+            .unwrap();
+        m.set_meta("lourd", &"x".repeat(PETITE as usize + 1))
+            .unwrap();
+        m.sauvegarder(&c).unwrap();
+        assert_eq!(copier(&c, &drive).unwrap(), None);
+        let copie = copier_maintenant(&c, &drive).unwrap().unwrap();
+        drop(m);
+        restaurer(&copie, &c, |d| Ok(Vault::open(d, MDP)?)).unwrap();
+        let m = Memory::open(&Vault::open(&c, MDP).unwrap()).unwrap();
+        assert_eq!(m.search_text("chat", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_la_fermeture_seulement_si_le_coffre_a_change() {
+        let (d, c, _, m) = coffre();
+        let drive = d.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        assert!(m.sauvegarder_si_due(&c).unwrap().is_some());
+        copier(&c, &drive).unwrap().unwrap();
+        assert_eq!(m.sauvegarder_si_change(&c).unwrap(), None);
+        m.add_memory(MemoryKind::Fait, "Le chat s'appelle Pixel", 3, None, None)
+            .unwrap();
+        let s = m.sauvegarder_si_change(&c).unwrap().expect("a changé");
+        assert_eq!(m.sauvegarder_si_change(&c).unwrap(), None);
+        // La copie du jour remplace la précédente, sans s'y ajouter.
+        copier(&c, &drive).unwrap().unwrap();
+        let copies = lister(&dossier_copies(&drive));
+        // (deux copies seulement si minuit est passé entre les deux)
+        assert_eq!(copies.last().unwrap().file_name(), s.file_name());
+        assert!(copies.len() == 1 || date(&copies[0]).unwrap().date() != date(&s).unwrap().date());
     }
 }

@@ -299,11 +299,6 @@ impl Recette {
     }
 }
 
-/// Dossier d'un langage.
-pub fn dossier_langage(langages: &Path, id: &str) -> PathBuf {
-    langages.join(id)
-}
-
 /// Fichiers d'exercices téléchargés pour un langage appris (`appris-<id>-*.jsonl`).
 pub fn fichiers_exercices(exercices: &Path, id: &str) -> Vec<PathBuf> {
     let prefixe = format!("appris-{id}-");
@@ -320,11 +315,6 @@ pub fn fichiers_exercices(exercices: &Path, id: &str) -> Vec<PathBuf> {
         .collect();
     v.sort();
     v
-}
-
-/// Nom du fichier d'un jeu d'exercices (écrit par le script d'installation).
-pub fn fichier_jeu(exercices: &Path, id: &str, jeu: &str) -> PathBuf {
-    exercices.join(format!("appris-{id}-{jeu}.jsonl"))
 }
 
 /// Recettes des langages **installés** (témoin présent) : les enregistre et les rend.
