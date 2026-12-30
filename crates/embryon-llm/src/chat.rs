@@ -1286,6 +1286,9 @@ impl<'m> ChatSession<'m> {
             }
             Err(e) => return Err(e),
         };
+        // La carte rend la main avant d'avoir fini : sans attendre, la fin de la lecture serait
+        // comptée dans l'écriture, et une réponse courte paraîtrait lente.
+        self.ctx.synchronize();
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(tokens.len(), prompt_s, dernier, max_tokens, on_text)
     }
@@ -1350,6 +1353,7 @@ impl<'m> ChatSession<'m> {
             )
             .map_err(|e| anyhow::anyhow!("lecture de l'image : {e}"))?;
         self.occupe += n_in;
+        self.ctx.synchronize();
         let prompt_s = t0.elapsed().as_secs_f64();
         self.generate(n_in, prompt_s, -1, max_tokens, on_text)
     }
