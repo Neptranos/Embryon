@@ -13,17 +13,18 @@ deuxième version réunie (PR 23) : tâches plus rapides, écran en direct, main
 tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tests longs.
 La troisième version réunie (PR 28, 30/12) y ajoute la naissance, le langage sonore, l'écoute de ce qui l'entoure, la
 mémoire corrigée et le tour complet (place sur la carte, sécurité, premier mot) ; sa journée d'essai sur le PC a donné 25
-points sur 26. Le reste est souvent **à essayer sur le PC** avec le vrai modèle.
+points sur 26. La PR 29 (30/12) y ajoute la page piégée résumée, l'attention plus rapide sur la carte, les sauvegardes à la
+fermeture, l'éveil qui finit seul et le frein à 100 °C (encore trop faible) ; journée d'essai : 27 points sur 27. Le reste est souvent **à essayer sur le PC** avec le vrai modèle.
 
 ## En cours
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` (PR 29) | page piégée résumée, sauvegardes à la fermeture et pendant l'éveil, attention plus rapide sur la carte, éveil qui finit seul, sons gardés après un résumé ; éteints : réflexion qu'elle décide seule, une note par échange | attention, éveil et mémoire du lendemain essayés sur la carte ; restent les contrôles, les sons après un résumé et une journée complète sur le PC. Ralentir et prévenir à 100 °C : écrit, à essayer sur la carte. Ensuite : garder l'assistant branché |
+| `lytwp4` | chaleur (arrêt entre deux couches, frein doux éteint), éveil d'environ 5 minutes, ses sons plus pris pour des paroles sans casque, longs textes | testé ici ; tout est à essayer sur la carte et sur de vraies enceintes. Ensuite : aucune limite de longueur, assistant qui cesse de deviner, moins de watts |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
-1. Fusion des branches : faite (PR 28).
+1. Fusion des branches : faite (PR 28 et 29).
 2. **Essai au casque avec lui, vendredi 1er janvier** : couper la parole, veille, délai avant le premier mot, intervention, fermeture par
    la croix, création d'image.
 3. **Choix du modèle** : fait le 26/12, Gemma 4 reste ; un autre modèle viendra dans une mise à jour.
