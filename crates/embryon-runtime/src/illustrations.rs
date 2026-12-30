@@ -24,7 +24,8 @@ moins. Ni <use>, ni script, ni image extérieure.\n\
 Une image dit la même chose que ta réponse, avec tes vrais chiffres. Ne parle pas de SVG ni de \
 la façon dont tu la fais.\n";
 
-/// Retire les images seulement décrites (« [image : une lumière douce] ») : rien ne s'affiche à
+/// Retire les images seulement décrites (« [image : une lumière douce] », ou
+/// « ![une lumière douce](lumiere.png) », un fichier qui n'existe pas) : rien ne s'affiche à
 /// leur place. Le code n'est pas touché. Si la réponse n'était que cela, la description reste,
 /// sans ses crochets : une réponse n'est jamais vide.
 pub fn sans_image_decrite(texte: &str) -> String {
@@ -43,8 +44,16 @@ pub fn sans_image_decrite(texte: &str) -> String {
         while let Some(i) = reste.find('[') {
             let (avant, apres) = reste.split_at(i);
             out.push_str(avant);
-            match decrite(apres) {
+            let vue = if avant.ends_with('!') {
+                sans_fichier(apres)
+            } else {
+                decrite(apres)
+            };
+            match vue {
                 Some((dit, n)) => {
+                    if avant.ends_with('!') && apres[..n].ends_with(')') {
+                        out.pop();
+                    }
                     dites.push(dit);
                     reste = &apres[n..];
                 }
@@ -75,6 +84,17 @@ fn decrite(t: &str) -> Option<(&str, usize)> {
         .then_some((dit.trim(), fin + 1))
 }
 
+/// `t` suit un « ! » et commence par « [description](adresse) », sans symbole ni adresse web :
+/// sa description et sa longueur.
+fn sans_fichier(t: &str) -> Option<(&str, usize)> {
+    let milieu = t.find("](")?;
+    let fin = milieu + t[milieu..].find(')')?;
+    let (dit, vers) = (&t[1..milieu], t[milieu + 2..fin].trim());
+    let symbole = !vers.is_ascii() && !vers.contains(|c: char| c.is_alphabetic());
+    let web = ["http://", "https://"].iter().any(|w| vers.starts_with(w));
+    (!symbole && !web && !dit.contains(['\n', '['])).then_some((dit.trim(), fin + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::sans_image_decrite as f;
@@ -84,7 +104,15 @@ mod tests {
         assert_eq!(f("[image : une lumière douce]\n\nBonjour."), "Bonjour.");
         assert_eq!(f("Voilà.\n[Image\u{a0}: un phare]"), "Voilà.");
         assert_eq!(f("[image : une lumière]"), "une lumière");
+        assert_eq!(
+            f("Bonjour. ![une lumière bleue](lumiere.png) Je suis là. ![un soleil](☀️)"),
+            "Bonjour.  Je suis là. ![un soleil](☀️)"
+        );
+        assert_eq!(f("Voilà.\n![une lumière](une lumière bleue)"), "Voilà.");
+        assert_eq!(f("![une lumière](x)"), "une lumière");
         for intact in [
+            "![un phare](https://exemple.fr/a.png) ![un](1️⃣) ![deux](🇫🇷)",
+            "Quoi ![pas une image] ?",
             "  Voir [le site](x), [1] et ![un soleil](☀️).\n",
             "[image : a](b.png)",
             "```\n[image : a]\n```",

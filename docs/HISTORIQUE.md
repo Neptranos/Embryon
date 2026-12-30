@@ -962,6 +962,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
 - Au-delà de 20 000 tokens, l'assistant devine aussi bien (62 % contre 59) : la baisse de vitesse vient d'ailleurs.
 
+### « [image : …] » encore affiché (30/12)
+
+- C'est la fenêtre qui l'écrivait : devant `![description](fichier inventé)`, elle montrait « [image : description] ».
+- Une image sans symbole ni adresse web est maintenant retirée de la réponse gardée et de la page ; une image du web devient un
+  lien. Seule, sa description reste, pour qu'une réponse ne soit jamais vide. Cause déduite du code, pas du texte brut de Gemma.
+
 ### Ses propres sons pris pour des paroles (30/12)
 
 - Sans casque, ses sons reviennent dans le micro ; l'annuleur d'écho en laisse, et le transcripteur y lit « Mm » ou « Yeah ».
