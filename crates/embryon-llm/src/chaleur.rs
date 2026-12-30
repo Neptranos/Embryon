@@ -4,7 +4,7 @@
 //! Rien ne change dans les réponses : mêmes calculs, mêmes mots, un peu plus tard. En dessous
 //! du seuil, rien n'est ralenti. La carte n'est regardée que pendant un calcul.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use embryon_core::adl::PointChaud;
 const SEUIL: i32 = 100;
 /// Il reprend quand la carte est redescendue d'autant.
 const ECART: i32 = 6;
-/// Un lot commencé ne s'arrête pas : une fois ralenti, on s'arrête d'autant de degrés plus tôt
+/// Le thermomètre a un peu de retard : une fois ralenti, on s'arrête d'autant de degrés plus tôt
 /// que le sommet d'avant a dépassé le seuil, sans aller plus loin que ceci.
 const AVANCE_MAX: i32 = 12;
 /// Entre deux lectures. Un lot de lecture dure environ 0,2 s.
@@ -23,10 +23,12 @@ const PAS: Duration = Duration::from_millis(50);
 const PAS_CHAUD: Duration = Duration::from_millis(20);
 /// Une pause plus longue ne sert à rien : la chaleur vient d'un autre programme.
 const PAUSE_MAX: Duration = Duration::from_secs(3);
+/// Une température plus vieille ne dit plus rien.
+const PERIMEE: Duration = Duration::from_millis(300);
 /// Travail laissé après une pause sans effet, pour qu'une réponse finisse toujours.
 const REPRISE: Duration = Duration::from_secs(1);
 /// Sans pause depuis ce temps, la vitesse est redevenue normale.
-const CALME: Duration = Duration::from_secs(3);
+const CALME: Duration = Duration::from_secs(5);
 /// Sans calcul depuis ce temps, il n'y a plus rien à surveiller.
 const REPOS: Duration = Duration::from_secs(1);
 
@@ -41,9 +43,10 @@ const FREIN: f32 = 2.0;
 const FOND: i32 = 10;
 /// Attente douce qui vaut d'être dite à l'écran, si elle se répète sans retour au calme.
 const SENSIBLE: Duration = Duration::from_secs(1);
-/// À moins de tant de degrés du seuil, une lecture se calcule couche par couche : elle peut
-/// s'arrêter en une dizaine de millisecondes, au lieu d'attendre la fin du lot (0,3 s, et
-/// jusqu'à 15 degrés).
+/// À moins de tant de degrés du seuil doux, une lecture se calcule couche par couche : elle peut
+/// s'arrêter en une dizaine de millisecondes, au lieu d'attendre la fin du lot. Seulement avec
+/// le seuil doux : au PC (30/12), la puce chauffe de 30 degrés en 0,16 s, plus vite que son
+/// thermomètre ne le montre, et la lecture y perdait sans que le pic baisse.
 const PROCHE: i32 = 20;
 
 /// Ce que la carte va faire. La lecture calcule bien plus à la fois que l'écriture.
@@ -178,8 +181,10 @@ struct Garde {
     pause: AtomicBool,
     ralenti: AtomicBool,
     avertir: Mutex<Option<Avertir>>,
-    /// Dernière température lue, 0 si aucune.
+    /// Dernière température lue, 0 si aucune, et son heure (millisecondes depuis `debut`).
     degres: AtomicI32,
+    lue: AtomicU64,
+    debut: Instant,
     /// Seuil doux, 0 s'il est éteint.
     doux: i32,
     /// À partir d'ici, une lecture se calcule par tranches.
@@ -252,6 +257,8 @@ pub fn surveiller_avec(
             ralenti: AtomicBool::new(false),
             avertir: Mutex::new(None),
             degres: AtomicI32::new(0),
+            lue: AtomicU64::new(0),
+            debut: Instant::now(),
             doux: doux.unwrap_or(0),
             proche: doux.unwrap_or_else(seuil) - PROCHE,
             lecture: AtomicBool::new(false),
@@ -301,7 +308,8 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
     let mut avant = Instant::now();
     loop {
         let actif = *g.actif.lock().unwrap_or_else(|e| e.into_inner());
-        let repos = actif.elapsed() >= REPOS;
+        // Un court silence entre deux calculs n'efface pas l'avertissement : il clignoterait.
+        let repos = actif.elapsed() >= if r.ralenti { CALME } else { REPOS };
         if repos {
             r.reposer();
         } else {
@@ -313,6 +321,8 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
             pic = pic.max(d.unwrap_or(0));
             r.noter(d, t0.elapsed());
             g.degres.store(d.unwrap_or(0), Ordering::SeqCst);
+            g.lue
+                .store(g.debut.elapsed().as_millis() as u64, Ordering::SeqCst);
             r.souffle(g.souffle.swap(0, Ordering::SeqCst), t0.elapsed());
         }
         if g.pause.load(Ordering::SeqCst) {
@@ -364,12 +374,35 @@ pub(crate) fn tranche(nom: impl FnOnce() -> bool, avant: bool) -> bool {
         return !avant;
     };
     if avant {
-        return g.lecture.load(Ordering::Relaxed)
+        return g.doux > 0
+            && g.lecture.load(Ordering::Relaxed)
             && g.degres.load(Ordering::Relaxed) >= g.proche
             && nom();
     }
     attendre(g, None);
     true
+}
+
+/// Après un repos ou un arrêt du programme, la dernière température ne vaut plus rien : en
+/// attendre une neuve, le temps d'une lecture.
+fn rafraichir(g: &Garde) {
+    let perimee = || {
+        let age =
+            (g.debut.elapsed().as_millis() as u64).saturating_sub(g.lue.load(Ordering::SeqCst));
+        age > PERIMEE.as_millis() as u64
+    };
+    if !perimee() {
+        return;
+    }
+    {
+        let mut a = g.actif.lock().unwrap_or_else(|e| e.into_inner());
+        *a = Instant::now();
+        g.reveil.notify_one();
+    }
+    let debut = Instant::now();
+    while perimee() && debut.elapsed() < PAS {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`.
@@ -382,6 +415,7 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail, fond: bool) 
 }
 
 fn attendre(g: &Garde, stop: Option<&AtomicBool>) {
+    rafraichir(g);
     let debut = Instant::now();
     let verrou = || g.travail.lock().unwrap_or_else(|e| e.into_inner());
     // Un long repos avant ce calcul n'est pas du travail à compenser.
@@ -444,17 +478,17 @@ mod tests {
         let mut r = Regulateur::new(100);
         r.noter(Some(101), ms(0));
         assert!(r.pause.is_some() && r.ralenti);
-        r.noter(Some(98), ms(50));
+        r.noter(Some(99), ms(50));
         assert!(r.pause.is_some(), "pas encore assez refroidie");
         r.noter(Some(94), ms(100));
         assert!(r.pause.is_none(), "elle reprend");
         assert!(r.ralenti, "l'avertissement ne clignote pas");
         r.noter(Some(100), ms(300));
         r.noter(Some(90), ms(400));
-        r.noter(Some(95), ms(3300));
+        r.noter(Some(95), ms(5300));
         assert!(r.ralenti);
-        r.noter(Some(95), ms(3400));
-        assert!(!r.ralenti, "vitesse normale depuis 3 s");
+        r.noter(Some(95), ms(5400));
+        assert!(!r.ralenti, "vitesse normale depuis 5 s");
     }
 
     /// Carte simulée, réglée pour refaire la mesure du 30/12 (seuil à 88, sommets jusqu'à 97) :
@@ -563,8 +597,8 @@ mod tests {
         assert_eq!(r.etat(ms(0)), Etat::Normale, "imperceptible");
         r.souffle(800_000, ms(500));
         assert_eq!(r.etat(ms(500)), Etat::Ralentie);
-        r.noter(Some(70), ms(3600));
-        assert_eq!(r.etat(ms(3600)), Etat::Normale);
+        r.noter(Some(70), ms(5600));
+        assert_eq!(r.etat(ms(5600)), Etat::Normale);
     }
 
     /// Un jeu chauffe la carte : attendre n'y change rien, la réponse avance quand même.

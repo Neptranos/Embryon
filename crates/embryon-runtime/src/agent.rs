@@ -1347,9 +1347,9 @@ fn run(
                                 );
                                 prompt.push_str(&note);
                             }
-                            if contexte::demande_un_long_texte(&text) {
+                            if let Some(mots) = contexte::longueur_demandee(&text) {
                                 tracing::info!("texte long demandé : note ajoutée");
-                                prompt.push_str(contexte::NOTE_LONGUEUR);
+                                prompt.push_str(&contexte::note_longueur(mots));
                             }
                             let said = if image.is_some() {
                                 format!("[image] {text}")

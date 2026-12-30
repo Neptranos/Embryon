@@ -918,18 +918,32 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
   en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.
 
-### Chaleur : s'arrêter entre deux couches (30/12)
+### Aucune limite de longueur (30/12, demande de Jérémie)
 
-- Mesuré : la carte gagne 15 °C dans les 0,2 premières secondes d'une lecture, et un lot de 288 tokens (0,3 s) ne s'arrêtait
-  pas en route. Le frein à 100 °C (seuil baissé pour l'essai) laissait donc passer 9 à 14 °C.
-- À moins de 20 °C du seuil, llama.cpp rend maintenant la main à chaque couche (`cb_eval`, sortie `l_out`) : le frein agit en
-  10 ms environ. Lots inchangés : plus petits, ils lisent deux fois moins vite pour les mêmes watts.
-- Mêmes réponses au mot près, carte chaude ou non (`tests/chaleur.rs`, petit modèle, processeur). Carte simulée, seuil 88 : pic
-  91 °C au lieu de 100, même part du temps au travail. **Pas encore mesuré sur la carte.**
-- `[core] chaleur_douce` (éteint) : freine peu à peu sur les 4 derniers degrés avant ce seuil ; les pensées de fond, 10 °C plus
-  tôt. Essai : `EMBRYON_CHALEUR_DOUCE=90`. Hors de la garde : lecteur d'images, création d'images, recherche des souvenirs.
+- Avant : une réponse s'arrêtait après trois morceaux de 8 192 tokens au plus ; d'un message plus long que le contexte, le
+  milieu était coupé sans le dire.
+- Une réponse continue jusqu'à sa fin. Quand le contexte est plein, il est refait avec un résumé de ce qui est déjà écrit et la
+  fin du texte au mot près. Elle s'arrête si elle tourne en rond ou si Jérémie l'arrête.
+- Un message trop long est lu en entier, partie par partie (la moitié du contexte à la fois), en prenant des notes ; elle répond
+  avec elles, le début et la fin mot pour mot. Le texte entier reste dans le coffre.
+- Limite réelle : elle n'a jamais tout sous les yeux à la fois. Une citation exacte du milieu d'un très long texte peut manquer.
+- Testé avec le petit modèle : 80 000 caractères lus par parties, réponse de 20 000 morceaux. Pas essayé avec Gemma 4.
+
+### Chaleur : s'arrêter entre deux couches ne suffit pas (30/12)
+
+- Mesuré : un ou deux lots de lecture suffisent pour passer de 75 à plus de 90 °C, et des répits de 50 à 400 ms entre les lots
+  n'y changent rien. Pour agir plus tôt, llama.cpp peut rendre la main à chaque couche (`cb_eval`, sortie `l_out`), avec les mêmes
+  réponses au mot près (`tests/chaleur.rs`, petit modèle, processeur).
+- En simulation, le pic tombait de 100 à 91 °C. **Sur la carte, non** : seuil 76, pics à 92 et 94, et lecture 3 à 5 fois plus
+  lente (une part vient des pauses de l'essai). La puce gagne plus de 30 °C entre deux relevés espacés de 0,16 s, et chaque
+  reprise repart à 2 450 MHz : un frein qui suit le thermomètre arrive toujours trop tard. La simulation supposait une montée
+  bien plus lente que la vraie.
+- Ce calcul par couches ne sert donc qu'avec `[core] chaleur_douce`, éteint, gardé pour les essais (`EMBRYON_CHALEUR_DOUCE`).
+  Le frein à 100 °C reste entre les lots. Hors de la garde : images et recherche des souvenirs.
+- Une température périmée (repos, programme figé) est relue avant de calculer ; l'avertissement reste 5 s pour ne pas clignoter.
 - Journée complète de 6c9a32f : 27 points sur 27, mais avec les pauses de l'essai dès 80 °C ; à 90 °C, elle avait été coupée à
   100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
+- Au-delà de 20 000 tokens, l'assistant devine aussi bien (62 % contre 59) : la baisse de vitesse vient d'ailleurs.
 
 ### Ses propres sons pris pour des paroles (30/12)
 

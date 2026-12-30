@@ -199,6 +199,65 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Aucune limite de longueur : un message plus long que le contexte est lu en entier, par parties,
+/// et une réponse continue tant que Jérémie ne l'arrête pas.
+#[test]
+fn aucune_limite_de_longueur() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("longueur");
+    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    e.envoyer(1, &"un tres long message ".repeat(4000));
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    let parties: Vec<_> = (v.iter())
+        .filter_map(|e| match e {
+            Event::Progress { message } if message.contains("texte en entier") => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(parties.len() >= 3, "{parties:?}");
+    assert!(
+        matches!(
+            v.last(),
+            Some(Event::Answer {
+                interrompue: false,
+                ..
+            })
+        ),
+        "{v:?}"
+    );
+    e.fermer();
+    let _ = std::fs::remove_dir_all(&d);
+
+    // Ce modèle écrit au hasard, sans fin.
+    let d = dossier("sans-fin");
+    let e = Essai::ouvrir(config(&d, "glissant.gguf"), true);
+    // Il s'arrête parfois par hasard : plusieurs essais, pour une réponse bien plus longue que
+    // deux contextes.
+    let mut record = 0;
+    for i in 1..=40 {
+        e.envoyer(i, "Écris un roman.");
+        let mut morceaux = 0;
+        loop {
+            match e.suivant() {
+                Event::Token { .. } => morceaux += 1,
+                Event::Answer { .. } => break,
+                _ => {}
+            }
+            if morceaux == 20_000 {
+                e.agent.send(Request::Stop);
+            }
+        }
+        record = record.max(morceaux);
+        if record >= 20_000 {
+            break;
+        }
+    }
+    println!("plus longue réponse : {record} morceaux");
+    assert!(record >= 20_000, "{record}");
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// Une note par échange à la place du gros résumé : écrite au calme, gardée dans le coffre, et la
 /// conversation continue une fois le contexte plein.
 #[test]
@@ -259,12 +318,23 @@ fn stop_arrete_la_reponse_et_la_suivante_repart() {
     // Le message déjà en file est annulé aussi, sans réponse.
     let (texte, _, interrompue) = e.reponse(2);
     assert!(interrompue && texte.is_empty());
-    // Le suivant est lu normalement, jusqu'à la limite de place.
+    // Le suivant est lu normalement. Coupée faute de place, elle continue seule dans un contexte
+    // résumé, aussi longtemps qu'il la laisse faire.
     e.envoyer(3, "Reprends.");
-    let (texte, occupe, interrompue) = e.reponse(3);
-    assert!(!interrompue && occupe < 8192);
-    // Coupée faute de place, elle a continué seule dans un contexte résumé.
-    assert!(texte.chars().count() > 8192, "{}", texte.chars().count());
+    let ecrit = std::cell::Cell::new(0);
+    e.jusqu_a(|e| {
+        if let Event::Token { text } = e {
+            ecrit.set(ecrit.get() + text.chars().count());
+        }
+        assert!(
+            !matches!(e, Event::Answer { .. }),
+            "arrêtée à {}",
+            ecrit.get()
+        );
+        ecrit.get() > 20_000
+    });
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 3, .. }));
     e.agent.send(Request::Reset);
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
@@ -393,7 +463,11 @@ fn coeur_illisible_le_petit_modele_repond() {
     cfg.reflex.file = "bavard.gguf".into();
     let e = Essai::ouvrir(cfg, true);
     e.envoyer(7, "Tu es la ?");
-    assert!(!e.reponse(7).0.is_empty());
+    // Ce modèle n'a jamais fini : on l'arrête, comme Jérémie le ferait.
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    assert!(matches!(v.last(), Some(Event::Answer { text, .. }) if !text.is_empty()));
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }

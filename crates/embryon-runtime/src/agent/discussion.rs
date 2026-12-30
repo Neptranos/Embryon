@@ -26,7 +26,8 @@ pub(super) struct Discussion {
     pub(super) ceder: Option<Arc<AtomicBool>>,
 }
 
-/// Nombre de fois où elle continue seule une réponse coupée.
+/// Nombre de fois où elle continue seule un message que Jérémie n'a pas demandé. Ses réponses, elles,
+/// n'ont pas de limite : elles s'arrêtent à la fin, si elle tourne en rond, ou quand il l'arrête.
 pub(super) const SUITES_MAX: usize = 2;
 
 impl Discussion {
@@ -239,12 +240,14 @@ impl Discussion {
 
     /// Suite d'une réponse coupée en plein texte : dans le même contexte s'il reste de la
     /// place, sinon dans un contexte résumé où ce début est repris au mot près.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn suite_de(
         &mut self,
         session: &mut ChatSession<'_>,
         prompt: &str,
         acquis: &[String],
         texte: &str,
+        ecrit: &mut DejaEcrit,
         tools: &Option<Box<dyn ToolBox>>,
         emit: &dyn Fn(Event),
     ) -> Result<(String, embryon_llm::GenStats)> {
@@ -256,16 +259,56 @@ impl Discussion {
         if let Some(r) = session.poursuivre(REPONSE_MAX, on_token)? {
             return Ok(r);
         }
+        // Le début du texte quitte ses yeux : elle en garde un résumé, complété à chaque fois.
+        let max = session.n_ctx() / 4;
+        let debut = fin_de(texte, max, &|t| session.compter(t));
+        let quitte = texte.len() - debut.len();
+        if quitte > ecrit.octets {
+            let place = (session.n_ctx() / 2).min(12288);
+            for partie in
+                contexte::morceaux(&texte[ecrit.octets..quitte], place, &|t| session.compter(t))
+            {
+                session.preparer(contexte::SYSTEME_DEJA_ECRIT, &[], Vec::new(), 0);
+                let lu = format!(
+                    "Demande : {}\n\nRésumé jusqu'ici : {}\n\nCe que tu as écrit ensuite :\n{partie}",
+                    contexte::couper(prompt, place / 8, &|t| session.compter(t)),
+                    ecrit.resume
+                );
+                let (r, s) = session.ask(&lu, 600, |_| {})?;
+                if s.interrompue {
+                    return Ok((String::new(), s));
+                }
+                if !r.trim().is_empty() {
+                    ecrit.resume = r.trim().to_owned();
+                }
+            }
+            ecrit.octets = quitte;
+        }
         self.reconstruire(session, tools.as_deref(), emit);
         let demande = if acquis.is_empty() {
             prompt.to_owned()
         } else {
             reprise(prompt, acquis)
         };
-        let max = session.n_ctx() / 4;
-        let demande = contexte::couper(&demande, max, &|t| session.compter(t));
-        let debut = fin_de(texte, max, &|t| session.compter(t));
-        session.continuer(&demande, debut, REPONSE_MAX, on_token)
+        let mut demande = contexte::couper(&demande, max, &|t| session.compter(t));
+        if !ecrit.resume.is_empty() {
+            demande.push_str(&format!(
+                "\n\n[Pour toi : ta réponse est déjà bien avancée, tu en vois seulement la fin. Ce \
+                 qui précède, en résumé : {}]",
+                ecrit.resume
+            ));
+        }
+        let mut debut = debut;
+        loop {
+            match session.continuer(&demande, debut, REPONSE_MAX, on_token) {
+                // Relire un peu moins de sa fin vaut mieux que s'arrêter là.
+                Err(e) if e.is::<ContextePlein>() && session.compter(debut) > 64 => {
+                    let moins = session.compter(debut) / 2;
+                    debut = fin_de(debut, moins, &|t| session.compter(t));
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Répond à un message : appels d'outils compris, et sans jamais buter sur un
@@ -304,9 +347,10 @@ impl Discussion {
         let mut reprises = 0;
         let mut appels_coupes = 0;
         let mut relancee = false;
-        let mut long_attendu = prompt.contains(contexte::NOTE_LONGUEUR);
+        let mut long_attendu = prompt.contains(contexte::NOTE_LONGUEUR.trim_end_matches(')'));
         let mut vide = false;
         let mut suites = 0;
+        let mut ecrit = DejaEcrit::default();
         // Un travail se poursuivra vraiment après la réponse (création, tâche de fond).
         let mut suite_prevue = false;
         // Ce que les outils ont déjà donné, pour une reprise en contexte neuf.
@@ -353,7 +397,24 @@ impl Discussion {
                         images = image.map(<[u8]>::to_vec).into_iter().collect();
                     }
                     let max = session.n_ctx() / 3;
-                    message = contexte::couper(&message, max, &|t| session.compter(t));
+                    match lire_par_parties(session, &message, max, emit) {
+                        Ok(Some(m)) => message = m,
+                        // Arrêtée pendant la lecture : rien n'est encore dit.
+                        Ok(None) => {
+                            self.reconstruire(session, tools.as_deref(), emit);
+                            return Ok((
+                                answer,
+                                embryon_llm::GenStats {
+                                    interrompue: true,
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                        Err(e) => {
+                            tracing::warn!("lecture par parties : {e:#}");
+                            message = contexte::couper(&message, max, &|t| session.compter(t));
+                        }
+                    }
                     self.reconstruire(session, tools.as_deref(), emit);
                     continue;
                 }
@@ -381,12 +442,14 @@ impl Discussion {
                 if stats.tronquee
                     && !stats.appel_coupe
                     && !texte.is_empty()
-                    && suites < SUITES_MAX
+                    && (suites < SUITES_MAX || !self.silence_permis)
                     && !radote(&texte)
                     && !peu_de_neuf(&texte)
                 {
                     suites += 1;
-                    let suite = match self.suite_de(session, prompt, &acquis, &texte, tools, emit) {
+                    let suite = match self
+                        .suite_de(session, prompt, &acquis, &texte, &mut ecrit, tools, emit)
+                    {
                         Ok(r) => r,
                         // Ce qui est écrit reste écrit.
                         Err(e) => {
@@ -770,6 +833,71 @@ pub(super) fn reponse_de_secours(acquis: &[String]) -> String {
         "Je n'ai pas réussi à écrire ma réponse, même en recommençant.{fait} Redemande-le-moi, \
          si possible avec d'autres mots."
     )
+}
+
+/// Début d'une réponse trop longue pour rester sous ses yeux.
+#[derive(Default)]
+pub(super) struct DejaEcrit {
+    resume: String,
+    /// Longueur du texte déjà résumé.
+    octets: usize,
+}
+
+/// Un message plus long que `max` tokens est lu en entier, partie par partie : elle répond avec
+/// son début et sa fin mot pour mot, et ses notes sur tout le reste. `None` si on l'arrête.
+fn lire_par_parties(
+    session: &mut ChatSession<'_>,
+    message: &str,
+    max: usize,
+    emit: &dyn Fn(Event),
+) -> Result<Option<String>> {
+    if session.compter(message) <= max {
+        return Ok(Some(message.to_owned()));
+    }
+    // Sa demande est presque toujours au début ou à la fin.
+    let bords = contexte::couper(message, max / 4, &|t| session.compter(t));
+    let place = (session.n_ctx() / 2).min(12288);
+    let mut texte = message.to_owned();
+    // Des notes elles-mêmes trop longues sont relues à leur tour.
+    for passage in 0..3 {
+        let parties = contexte::morceaux(&texte, place, &|t| session.compter(t));
+        let n = parties.len();
+        let par_note = (max * 5 / 8 / n).clamp(200, 1500);
+        let mut notes = Vec::new();
+        for (i, partie) in parties.iter().enumerate() {
+            emit(Event::Progress {
+                message: if passage == 0 {
+                    format!("Je lis ton texte en entier : partie {} sur {n}…", i + 1)
+                } else {
+                    "Je relis mes notes sur ton texte…".into()
+                },
+            });
+            session.preparer(contexte::SYSTEME_PARTIE, &[], Vec::new(), 0);
+            let lu = format!(
+                "Son message, début et fin :\n{bords}\n\n---\nPartie {} sur {n} :\n{partie}",
+                i + 1
+            );
+            let (note, stats) = session.ask(&lu, par_note, |_| {})?;
+            if stats.interrompue {
+                return Ok(None);
+            }
+            notes.push(format!("Partie {} sur {n} : {}", i + 1, note.trim()));
+        }
+        texte = notes.join("\n");
+        if session.compter(&texte) <= max * 3 / 4 {
+            break;
+        }
+    }
+    tracing::info!("message trop long pour le contexte : lu par parties");
+    let texte = contexte::couper(&texte, max * 3 / 4, &|t| session.compter(t));
+    // La place que les notes ne prennent pas va au texte lui-même.
+    let libre = max.saturating_sub(session.compter(&texte)).max(max / 4);
+    let bords = contexte::couper(message, libre, &|t| session.compter(t));
+    Ok(Some(format!(
+        "{bords}\n\n[Pour toi : son message est trop long pour être sous tes yeux en entier. Tu l'as \
+         lu en entier, voici tes notes. S'il faut un passage mot pour mot qui n'y est pas, \
+         dis-le-lui.]\n{texte}"
+    )))
 }
 
 /// Le modèle tourne en rond : la fin de son texte y est déjà plusieurs fois.
