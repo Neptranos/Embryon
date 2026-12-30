@@ -120,11 +120,13 @@ impl Geste {
 /// invente les siens.
 pub const DESCRIPTION: &str = "Tu t'exprimes à l'oral par des sons sans mots, que tu inventes \
 toi-même : ton propre langage sonore, qui évolue avec Jérémie. Un geste est un JSON {\"notes\": [...], \
-\"echo\": 0-1}. Chaque note : hz (60-2000), vers_hz (glissé), duree (s, 3 au plus), courbe, \
+\"echo\": 0-1}. Chaque note : hz (60-2000), vers_hz (glissé), duree (s, de 0.02 à 3), courbe, \
 vibrato (0-0.1), vibrato_hz, timbre {harmoniques: [poids 0-1...], fm (0-5), fm_rapport (0.1-8), souffle (0-1), \
-formants: [[hz, poids]...], extinction}, attaque, relache, force (0-1), silence_apres. \
-Tout est facultatif. Un geste dure 6 s au plus ; le volume et les aigus sont plafonnés pour ses \
-oreilles, quoi que tu demandes.";
+formants: [[hz, poids]...], extinction}, attaque, relache, force (0-1), silence_apres (s, 2 au \
+plus). Tout est facultatif. Un geste enchaîne jusqu'à 64 notes et peut durer de quelques \
+centièmes de seconde à 6 s : la durée est à toi. Le même geste sonne toujours pareil, et chaque \
+son gardé a une empreinte (#…) pour le retrouver tel quel. Le volume et les aigus sont plafonnés \
+pour ses oreilles, quoi que tu demandes.";
 
 /// Garde-fous de sortie : constantes du programme, qu'Embryon ne peut pas changer.
 pub mod garde {
@@ -388,6 +390,26 @@ pub struct Creation {
     pub reaction: Option<String>,
 }
 
+/// Empreinte d'un geste (#suivi de 6 caractères) : deux gestes identiques ont la même, et
+/// sonnent pareil, car le rendu ne dépend que du geste.
+pub fn empreinte(geste: &Geste) -> String {
+    use sha2::{Digest, Sha256};
+    let json = serde_json::to_string(geste).unwrap_or_default();
+    let h = Sha256::digest(json.as_bytes());
+    format!("#{:02x}{:02x}{:02x}", h[0], h[1], h[2])
+}
+
+/// Le geste d'un son gardé, par son empreinte (avec ou sans « # »), le plus récent d'abord :
+/// pour le rejouer à l'identique.
+pub fn retrouver<'a>(creations: &'a [Creation], cle: &str) -> Option<&'a Geste> {
+    let cle = format!("#{}", cle.trim().trim_start_matches('#').to_lowercase());
+    creations
+        .iter()
+        .rev()
+        .map(|c| &c.geste)
+        .find(|g| empreinte(g) == cle)
+}
+
 /// Ses dernières créations, à relire avant d'en inventer d'autres.
 pub fn resume(creations: &[Creation], combien: usize) -> String {
     creations
@@ -396,7 +418,8 @@ pub fn resume(creations: &[Creation], combien: usize) -> String {
         .take(combien)
         .map(|c| {
             format!(
-                "- {} « {} » : {} → {}",
+                "- {} {} « {} » : {} → {}",
+                empreinte(&c.geste),
                 c.quand,
                 c.intention,
                 serde_json::to_string(&c.geste).unwrap_or_default(),
@@ -579,6 +602,34 @@ mod tests {
             }
         });
         assert!(recu < 12_000);
+    }
+
+    #[test]
+    fn un_son_garde_se_rejoue_a_l_identique() {
+        let g = Geste::depuis_json(
+            r#"{"notes":[{"hz":320,"vers_hz":610,"duree":1.7,"timbre":{"souffle":0.4,
+               "formants":[[800,0.5]]}},{"hz":500,"duree":2.5,"vibrato":0.03}],"echo":0.3}"#,
+        )
+        .unwrap();
+        // Comme après un redémarrage : relu depuis le carnet, en JSON.
+        let relu: Geste = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        assert_eq!(rendre(&g), rendre(&relu));
+        let c = Creation {
+            quand: "30/12 03h".into(),
+            intention: "un long son".into(),
+            geste: g.clone(),
+            reaction: None,
+        };
+        let cle = empreinte(&g);
+        assert!(resume(std::slice::from_ref(&c), 1).contains(&cle));
+        assert_eq!(retrouver(std::slice::from_ref(&c), &cle), Some(&g));
+        assert_eq!(
+            retrouver(&[c], &cle.to_uppercase().replace('#', "")),
+            Some(&g)
+        );
+        // Un long son reste long : 4,2 s demandées, 4,2 s rendues.
+        let d = rendre(&g).len() as f32 / SAMPLE_RATE as f32;
+        assert!((d - 4.2).abs() < 0.01, "{d}");
     }
 
     #[test]
