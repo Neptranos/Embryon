@@ -736,3 +736,21 @@ exemples (éternuer, se moucher, nombre de personnes, musique) ne sont que des p
 - **Risques qui restent** : le navigateur intégré se pilote par un port local choisi au hasard (127.0.0.1, profil à part) ;
   un programme malveillant déjà installé sur le PC pourrait s'en servir. Un tel programme pourrait aussi lire la
   mémoire d'Embryon coffre ouvert.
+
+### Essai du 30/12 : elle croyait entendre de la musique
+
+Sur le PC (micros simulés), un claquement était nommé « Music » et un micro sans musique donnait « quelques notes de
+musique au loin ». Essai sur 20 enregistrements libres (ESC-50 : éternuement, toux, claquements de mains, frappe à
+la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, souffle et claquement synthétiques :
+
+- **Cause.** La première empreinte (niveaux de bande bruts) rendait presque tous les sons semblables (cosinus > 0,93
+  entre respiration et cloches) ; un son nouveau était pris pour un ancien et en recevait la catégorie, « Music »
+  comprise. Le modèle, lui, ne dépassait jamais 24 % pour « Music » sur ces sons brefs.
+- **Corrigé.** Empreinte cepstrale (coefficients 2 à 13, moyenne et variation, trames du son seulement) et profil du
+  modèle (30 catégories) : deux sons ne sont le même que si les deux se ressemblent. Résultat : 0 confusion entre
+  natures différentes sur 39 sons ; 19 paires de même nature sur 62 reconnues (le reste est vu comme nouveau).
+- **Nom.** Celui donné par Jérémie, sinon la catégorie dont le modèle est sûr maintenant (≥ 40 %, nettement devant la
+  suivante), sinon « son inconnu » ; jamais celle d'un ancien son. La musique demande un son durable et ≥ 60 %.
+  L'éternuement n'est pas reconnu par le modèle sur ces extraits : il reste « inconnu », à nommer par Jérémie.
+- Essai rejouable : `EMBRYON_SONS=<modèle> EMBRYON_SONS_ESSAIS=<WAV 16 kHz> cargo test -p embryon-ui enregistrements_libres`.
+

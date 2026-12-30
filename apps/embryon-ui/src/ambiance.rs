@@ -64,6 +64,72 @@ const VAGUES: &[&str] = &[
     "Pink noise",
 ];
 
+/// Catégorie donnée au son, seulement si le modèle est sûr ; sinon il reste « inconnu »
+/// (mieux vaut ne pas nommer qu'inventer).
+fn categorie_sure<'a>(categories: &'a [(String, f32)], seg: &Segment) -> Option<&'a str> {
+    let (top, prob) = categories.first().map(|(n, p)| (n.as_str(), *p))?;
+    let second = categories.get(1).map(|(_, p)| *p).unwrap_or(0.0);
+    if VAGUES.contains(&top) || prob < 0.4 {
+        return None;
+    }
+    // La musique, ses instruments et ses genres : le modèle en voit dans bien des bruits
+    // brefs (claquement, éternuement). Il faut qu'elle dure et qu'il en soit très sûr.
+    if est_musique(top) && (!seg.durable || prob < 0.6) {
+        return None;
+    }
+    // Deux catégories presque aussi probables : il hésite, sauf si elles vont ensemble.
+    if prob - second < 0.1 && !proches(top, &categories[1].0) {
+        return None;
+    }
+    Some(top)
+}
+
+fn est_musique(c: &str) -> bool {
+    let c = c.to_lowercase();
+    [
+        "music",
+        "musical",
+        "song",
+        "singing",
+        "guitar",
+        "piano",
+        "drum",
+        "synthesizer",
+        "beatboxing",
+        "orchestra",
+        "violin",
+        "bass",
+        "techno",
+        "rock",
+        "pop",
+        "jazz",
+        "hip hop",
+        "electronic",
+        "keyboard (musical)",
+        "percussion",
+        "strum",
+        "choir",
+    ]
+    .iter()
+    .any(|m| c.contains(m))
+}
+
+/// Deux catégories voisines (« Clapping » et « Applause », « Bell » et « Church bell »).
+fn proches(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    a.contains(&b) || b.contains(&a) || {
+        const GROUPES: &[&[&str]] = &[
+            &["clapping", "applause"],
+            &["tick", "tick-tock", "clock"],
+            &["typing", "computer keyboard"],
+            &["knock", "wood block"],
+        ];
+        GROUPES
+            .iter()
+            .any(|g| g.contains(&a.as_str()) && g.contains(&b.as_str()))
+    }
+}
+
 fn est_parole(c: &str) -> bool {
     let c = c.to_lowercase();
     c.contains("speech") || c == "conversation" || c.starts_with("narration") || c == "babbling"
@@ -317,12 +383,8 @@ impl Ambiance {
         t: f64,
     ) {
         let debut = Instant::now();
-        let categories =
-            crate::sons::etiqueter(dossier_sons, &seg.echantillons).unwrap_or_default();
-        let (top, prob) = categories
-            .first()
-            .map(|(n, p)| (n.as_str(), *p))
-            .unwrap_or(("", 0.0));
+        let categories = crate::sons::profil(dossier_sons, &seg.echantillons).unwrap_or_default();
+        let top = categories.first().map(|(n, _)| n.as_str()).unwrap_or("");
         if vient_d_elle() {
             return;
         }
@@ -346,14 +408,23 @@ impl Ambiance {
             }
             return;
         }
-        let categorie = (prob >= 0.4 && !VAGUES.contains(&top)).then_some(top);
+        let categorie = categorie_sure(&categories, seg);
         let quand = maintenant();
         let (id, familiarite, nom) = {
             let mut r = self.repertoire.lock().unwrap();
-            let (id, f) = r.entendre(empreinte(&seg.echantillons, seg.duree), categorie, &quand);
-            let s = r.son(id);
-            let nom = s
-                .and_then(|s| s.nom.clone().or(s.categorie.clone()))
+            let (id, f) = r.entendre(
+                empreinte(&seg.echantillons, seg.duree),
+                categories.clone(),
+                categorie,
+                &quand,
+            );
+            // Le nom vient de Jérémie (ou d'elle) ; sinon de ce que le modèle est sûr
+            // d'entendre maintenant ; sinon le son reste inconnu. Jamais la catégorie d'un
+            // ancien son qui lui ressemble : c'est ainsi qu'un claquement devenait « Music ».
+            let nom = r
+                .son(id)
+                .and_then(|s| s.nom.clone())
+                .or(categorie.map(str::to_owned))
                 .unwrap_or_else(|| "son inconnu".into());
             (id, f, nom)
         };
@@ -536,5 +607,97 @@ mod tests {
         assert!(vient_d_elle(), "l'écho est encore d'elle");
         std::thread::sleep(ECHO + Duration::from_millis(50));
         assert!(!vient_d_elle());
+    }
+}
+
+#[cfg(test)]
+mod essais_reels {
+    /// Essai sur de vrais enregistrements si `EMBRYON_SONS` (modèle) et
+    /// `EMBRYON_SONS_ESSAIS` (dossier de WAV 16 kHz mono) sont donnés.
+    #[test]
+    fn enregistrements_libres() {
+        let (Ok(m), Ok(d)) = (
+            std::env::var("EMBRYON_SONS"),
+            std::env::var("EMBRYON_SONS_ESSAIS"),
+        ) else {
+            return;
+        };
+        let m = std::path::PathBuf::from(m);
+        let mut fichiers: Vec<_> = std::fs::read_dir(d).unwrap().flatten().collect();
+        fichiers.sort_by_key(|f| f.file_name());
+        let mut empreintes: Vec<(String, Vec<f32>, embryon_perception::ambiance::Profil)> =
+            Vec::new();
+        for f in fichiers {
+            let o = std::fs::read(f.path()).unwrap();
+            let i = o.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let clip: Vec<f32> = o[i..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                .collect();
+            // 4 s de souffle de micro avant, pour apprendre le fond.
+            let mut g = 5u32;
+            let mut x: Vec<f32> = (0..64_000)
+                .map(|_| {
+                    g = g.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (g as f32 / u32::MAX as f32 - 0.5) * 0.004
+                })
+                .collect();
+            x.extend(&clip);
+            x.extend(vec![0.0005; 16_000]);
+            let mut det = embryon_perception::ambiance::Detecteur::default();
+            let segs = det.nourrir(&x);
+            let nom = f.file_name().to_string_lossy().into_owned();
+            if segs.is_empty() {
+                println!("{nom} : rien remarqué");
+            }
+            for s in segs {
+                let c = crate::sons::profil(&m, &s.echantillons).unwrap();
+                empreintes.push((
+                    nom.split('-').next().unwrap_or("").to_owned(),
+                    embryon_perception::ambiance::empreinte(&s.echantillons, s.duree),
+                    c.clone(),
+                ));
+                let top: Vec<String> = c
+                    .iter()
+                    .take(3)
+                    .map(|(n, p)| format!("{n} {:.0} %", p * 100.0))
+                    .collect();
+                println!(
+                    "{nom} : {:.1} s, +{:.0} dB{} → {:?} ; retenu : {:?}",
+                    s.duree,
+                    s.saillance,
+                    if s.durable { ", durable" } else { "" },
+                    top,
+                    super::categorie_sure(&c, &s)
+                );
+            }
+        }
+        // Deux sons de natures différentes ne doivent pas passer pour le même ; deux sons
+        // de même nature, si possible, si.
+        let mut confusions = 0;
+        let mut reconnus = (0, 0);
+        for (i, (a, ea, pa)) in empreintes.iter().enumerate() {
+            for (b, eb, pb) in &empreintes[i + 1..] {
+                let mut r = embryon_perception::ambiance::Repertoire::default();
+                r.entendre(ea.clone(), pa.clone(), None, "t");
+                let meme = r.meme_son(eb, pb).is_some();
+                if a == b {
+                    reconnus.1 += 1;
+                    reconnus.0 += meme as usize;
+                } else if meme {
+                    confusions += 1;
+                    println!("confusion {a} / {b}");
+                }
+            }
+        }
+        println!(
+            "même nature reconnue : {} sur {} paires",
+            reconnus.0, reconnus.1
+        );
+        println!("{confusions} confusions sur {} sons", empreintes.len());
+        assert!(
+            confusions * 20 <= empreintes.len() * empreintes.len() / 2,
+            "trop de confusions"
+        );
     }
 }

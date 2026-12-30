@@ -185,11 +185,15 @@ impl Detecteur {
 
 /// Bandes de l'empreinte.
 pub const BANDES: usize = 24;
+/// Coefficients cepstraux gardés (le 0, le volume, est écarté ; le 1, la pente générale
+/// du spectre que presque tous les sons partagent, aussi).
+const CEPSTRES: std::ops::Range<usize> = 2..14;
 
-/// Empreinte d'un son : pour chaque bande de fréquences (échelle proche de l'oreille), son
-/// niveau moyen relatif et sa variation dans le temps, puis la durée. Normalisée : deux
-/// sons pareils ont un cosinus proche de 1, quel que soit leur volume.
-pub fn empreinte(echantillons: &[f32], duree: f32) -> Vec<f32> {
+/// Empreinte d'un son : sa « couleur » (coefficients cepstraux sur une échelle proche de
+/// l'oreille, comme pour la parole), en moyenne et en variation dans le temps. Normalisée :
+/// le même son plus fort ou plus faible garde la même empreinte. Le 29/12, une première
+/// version (niveaux de bande bruts) rendait presque tous les sons semblables.
+pub fn empreinte(echantillons: &[f32], _duree: f32) -> Vec<f32> {
     use realfft::RealFftPlanner;
     const N: usize = 512;
     let mut planner = RealFftPlanner::<f32>::new();
@@ -206,44 +210,73 @@ pub fn empreinte(echantillons: &[f32], duree: f32) -> Vec<f32> {
             ((f / FREQUENCE as f32 * N as f32) as usize).clamp(1, N / 2)
         })
         .collect();
-    let mut trames: Vec<[f32; BANDES]> = Vec::new();
+    let nc = CEPSTRES.len();
+    let mut trames: Vec<Vec<f32>> = Vec::new();
     let mut i = 0;
+    // Seules les trames qui portent le son comptent (pas le silence autour).
+    let seuil = niveau_db(echantillons) - 15.0;
     while i + N <= echantillons.len() {
-        for (k, x) in entree.iter_mut().enumerate() {
-            // Fenêtre de Hann.
-            let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * k as f32 / N as f32).cos();
-            *x = echantillons[i + k] * w;
-        }
-        if fft.process(&mut entree, &mut sortie).is_ok() {
-            let mut b = [0f32; BANDES];
-            for (j, v) in b.iter_mut().enumerate() {
-                let (a, z) = (bornes[j], bornes[j + 1].max(bornes[j] + 1));
-                let e: f32 = sortie[a..z].iter().map(|c| c.norm_sqr()).sum::<f32>();
-                *v = (e / (z - a) as f32 + 1e-9).log10();
+        if niveau_db(&echantillons[i..i + N]) >= seuil {
+            for (k, x) in entree.iter_mut().enumerate() {
+                // Fenêtre de Hann.
+                let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * k as f32 / N as f32).cos();
+                *x = echantillons[i + k] * w;
             }
-            trames.push(b);
+            if fft.process(&mut entree, &mut sortie).is_ok() {
+                let mut b = [0f32; BANDES];
+                for (j, v) in b.iter_mut().enumerate() {
+                    let (a, z) = (bornes[j], bornes[j + 1].max(bornes[j] + 1));
+                    let e: f32 = sortie[a..z].iter().map(|c| c.norm_sqr()).sum::<f32>();
+                    *v = (e / (z - a) as f32 + 1e-9).ln();
+                }
+                let c: Vec<f32> = CEPSTRES
+                    .map(|k| {
+                        b.iter()
+                            .enumerate()
+                            .map(|(j, x)| {
+                                x * (std::f32::consts::PI * k as f32 * (j as f32 + 0.5)
+                                    / BANDES as f32)
+                                    .cos()
+                            })
+                            .sum::<f32>()
+                    })
+                    .collect();
+                trames.push(c);
+            }
         }
         i += N / 2;
     }
-    let mut v = vec![0f32; 2 * BANDES + 1];
+    let mut v = vec![0f32; 2 * nc];
     if trames.is_empty() {
         return v;
     }
     let n = trames.len() as f32;
-    for j in 0..BANDES {
-        let m = trames.iter().map(|t| t[j]).sum::<f32>() / n;
-        let var = trames.iter().map(|t| (t[j] - m).powi(2)).sum::<f32>() / n;
-        v[j] = m;
-        v[BANDES + j] = var.sqrt();
+    for k in 0..nc {
+        let m = trames.iter().map(|t| t[k]).sum::<f32>() / n;
+        let var = trames.iter().map(|t| (t[k] - m).powi(2)).sum::<f32>() / n;
+        v[k] = m;
+        v[nc + k] = var.sqrt();
     }
-    // Niveau relatif : la forme du spectre, pas le volume.
-    let moyenne = v[..BANDES].iter().sum::<f32>() / BANDES as f32;
-    for x in &mut v[..BANDES] {
-        *x -= moyenne;
-    }
-    v[2 * BANDES] = (1.0 + duree).ln();
     normaliser(&mut v);
     v
+}
+
+/// Ce que le modèle de sons pense d'un son : catégories et probabilités (les plus sûres).
+pub type Profil = Vec<(String, f32)>;
+
+/// Ressemblance de deux profils (cosinus sur la racine des probabilités) ; `None` si l'un
+/// est vide (modèle absent).
+pub fn ressemblance_profils(a: &Profil, b: &Profil) -> Option<f32> {
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let na: f32 = a.iter().map(|(_, p)| p).sum();
+    let nb: f32 = b.iter().map(|(_, p)| p).sum();
+    let p: f32 = a
+        .iter()
+        .filter_map(|(n, x)| b.iter().find(|(m, _)| m == n).map(|(_, y)| (x * y).sqrt()))
+        .sum();
+    Some(p / (na * nb).sqrt().max(1e-9))
 }
 
 fn normaliser(v: &mut [f32]) {
@@ -281,6 +314,9 @@ pub struct SonConnu {
     #[serde(default)]
     pub categorie: Option<String>,
     pub empreinte: Vec<f32>,
+    /// Ce que le modèle de sons en pensait (sert à ne pas confondre deux sons).
+    #[serde(default)]
+    pub profil: Profil,
     pub fois: u32,
     /// Première et dernière fois (« AAAA-MM-JJ HH:MM »).
     pub premier: String,
@@ -308,14 +344,16 @@ pub struct Repertoire {
 }
 
 /// Ressemblance à partir de laquelle deux empreintes sont le même son.
-pub const MEME_SON: f32 = 0.93;
+pub const MEME_SON: f32 = 0.9;
+/// Et celle de leurs profils, quand le modèle de sons est là.
+pub const MEME_PROFIL: f32 = 0.6;
 /// Fois à partir desquelles un son est habituel.
 pub const HABITUEL: u32 = 6;
 /// Sons retenus au plus (les moins entendus et sans nom partent d'abord).
 pub const MAX_SONS: usize = 300;
 
 impl Repertoire {
-    /// Le son connu le plus proche, et sa ressemblance.
+    /// Le son connu le plus proche par l'empreinte, et sa ressemblance.
     pub fn plus_proche(&self, e: &[f32]) -> Option<(&SonConnu, f32)> {
         self.sons
             .iter()
@@ -323,17 +361,27 @@ impl Repertoire {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// Le même son déjà entendu : empreinte proche et, si le modèle était là les deux fois,
+    /// profil proche aussi.
+    pub fn meme_son(&self, e: &[f32], profil: &Profil) -> Option<u32> {
+        self.sons
+            .iter()
+            .filter(|s| ressemblance_profils(&s.profil, profil).is_none_or(|c| c >= MEME_PROFIL))
+            .map(|s| (s.id, cosinus(&s.empreinte, e)))
+            .filter(|(_, c)| *c >= MEME_SON)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+
     /// Retient un son entendu et dit ce qu'il est pour elle (avant cette écoute).
     pub fn entendre(
         &mut self,
         e: Vec<f32>,
+        profil: Profil,
         categorie: Option<&str>,
         quand: &str,
     ) -> (u32, Familiarite) {
-        let proche = self
-            .plus_proche(&e)
-            .filter(|(_, c)| *c >= MEME_SON)
-            .map(|(s, _)| s.id);
+        let proche = self.meme_son(&e, &profil);
         if let Some(id) = proche {
             let s = self.sons.iter_mut().find(|s| s.id == id).expect("trouvé");
             let f = if s.fois >= HABITUEL {
@@ -351,6 +399,9 @@ impl Repertoire {
             if s.categorie.is_none() {
                 s.categorie = categorie.map(str::to_owned);
             }
+            if s.profil.is_empty() {
+                s.profil = profil;
+            }
             return (id, f);
         }
         self.suivant += 1;
@@ -360,6 +411,7 @@ impl Repertoire {
             nom: None,
             categorie: categorie.map(str::to_owned),
             empreinte: e,
+            profil,
             fois: 1,
             premier: quand.to_owned(),
             dernier: quand.to_owned(),
@@ -538,14 +590,17 @@ mod tests {
         assert!(cosinus(&ea, &eg) < MEME_SON, "deux sons différents");
 
         let mut r = Repertoire::default();
-        let (id, f) = r.entendre(ea.clone(), None, "2026-12-29 23:00");
+        let (id, f) = r.entendre(ea.clone(), vec![], None, "2026-12-29 23:00");
         assert_eq!(f, Familiarite::Nouveau);
-        assert_eq!(r.entendre(ef.clone(), None, "t").1, Familiarite::Rare);
-        assert_eq!(r.entendre(eg, None, "t").1, Familiarite::Nouveau);
+        assert_eq!(
+            r.entendre(ef.clone(), vec![], None, "t").1,
+            Familiarite::Rare
+        );
+        assert_eq!(r.entendre(eg, vec![], None, "t").1, Familiarite::Nouveau);
         for _ in 0..HABITUEL {
-            r.entendre(ea.clone(), None, "t");
+            r.entendre(ea.clone(), vec![], None, "t");
         }
-        assert_eq!(r.entendre(ea, None, "t").1, Familiarite::Habituel);
+        assert_eq!(r.entendre(ea, vec![], None, "t").1, Familiarite::Habituel);
         assert!(r.nommer(id, "la bouilloire"));
         let json = serde_json::to_string(&r).unwrap();
         let r2: Repertoire = serde_json::from_str(&json).unwrap();
