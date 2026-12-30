@@ -497,6 +497,19 @@ pub const NOTE_SONS: &str =
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
 
+/// Pose-t-il une question où « je », c'est lui ? Le modèle la prend parfois pour lui-même.
+pub fn question_sur_lui(texte: &str) -> bool {
+    let t = texte.to_lowercase().replace('’', "'");
+    t.contains('?')
+        && t.split(|c: char| !c.is_alphanumeric())
+            .any(|m| ["je", "j", "m", "me", "moi", "mon", "ma", "mes"].contains(&m))
+}
+
+/// Jointe à une telle question.
+pub const NOTE_JE: &str =
+    "\n\n(Pour toi : c'est Jérémie qui parle. « Je », « moi » et « mon », dans son message, c'est \
+     Jérémie, pas toi.)";
+
 /// L'outil de ses sons (fenêtre).
 pub const OUTIL_SON: &str = "exprimer_son";
 
@@ -521,10 +534,17 @@ pub const NOTE_LONGUEUR: &str =
     dans ta structure ne t'en empêche : la suite s'enchaîne toute seule. Écris le texte demandé en \
     entier, à la longueur voulue, sans parler de limite et sans t'arrêter avant la fin.)";
 
-/// Dite une fois si elle refuse quand même.
-pub const RELANCE_LONGUEUR: &str = "[Note du système, pas écrite par Jérémie : tu te trompes, tu \
-    peux écrire ce texte en entier. Commence-le maintenant, dès ta première phrase, à la longueur \
-    demandée, sans t'excuser ni parler de tes limites.]";
+/// Dites l'une après l'autre si elle refuse quand même. Elle ne reçoit plus qu'un morceau à sa
+/// portée, sans la longueur totale qui l'effraie : la suite lui est demandée ensuite, partie par
+/// partie (« Je n'ai pas la capacité technique de générer 8 000 mots », malgré une relance, 30/12).
+pub const RELANCES_LONGUEUR: [&str; 2] = [
+    "[Note du système, pas écrite par Jérémie : personne ne te demande tout d'un coup. Choisis \
+     toi-même un plan en plusieurs parties, sans le montrer, et écris seulement la prochaine \
+     partie du texte, environ 300 mots. Commence dès le premier mot du texte, sans t'excuser, sans \
+     poser de question ni parler de longueur.]",
+    "[Note du système, pas écrite par Jérémie : écris trois paragraphes de ce texte, rien de plus. \
+     Ta réponse commence par la première phrase de ces paragraphes.]",
+];
 
 /// Une réponse courte, à la place du long texte demandé, qui parle de ses propres limites ?
 pub fn refuse_un_long_texte(reponse: &str) -> bool {
@@ -539,6 +559,8 @@ pub fn refuse_un_long_texte(reponse: &str) -> bool {
         "je ne suis pas capable",
         "je suis incapable",
         "ma capacite",
+        "pas la capacite",
+        "techniquement impossible",
         "mes capacites",
         "ma limite",
         "mes limites",
@@ -1051,6 +1073,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn je_dans_sa_question_c_est_lui() {
+        for t in [
+            "Au fait, comment est-ce que je m'appelle ?",
+            "C'est quoi mon métier ?",
+        ] {
+            assert!(question_sur_lui(t), "{t}");
+        }
+        for t in [
+            "Comment t'appelles-tu ?",
+            "Je rentre.",
+            "Quel temps fait-il ?",
+        ] {
+            assert!(!question_sur_lui(t), "{t}");
+        }
+    }
+
+    #[test]
     fn les_bruits_ont_leur_groupe() {
         for o in ["nommer_son", "oublier_son", "sons_connus"] {
             let g = GROUPES.iter().find(|g| g.outils.contains(&o));
@@ -1222,6 +1261,7 @@ mod tests {
         for r in [
             "La structure de mes pensées ne me permet pas de maintenir une telle longueur.",
             "Ma capacité de sortie est limitée, je te propose un résumé.",
+            "Je n'ai pas la capacité technique de générer 8 000 mots.",
         ] {
             assert!(refuse_un_long_texte(r), "{r}");
         }

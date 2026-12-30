@@ -16,6 +16,8 @@ pub(super) struct Discussion {
     pub(super) groupes: BTreeSet<&'static str>,
     /// Ce qu'il vient de dire. Vide quand elle parle d'elle-même.
     pub(super) dit: String,
+    /// Empreintes de ses sons, données par le programme : jamais à l'écran.
+    pub(super) empreintes: std::collections::HashSet<String>,
     /// Adresses web vues dans ses messages ou rendues par un outil : les autres sont inventées.
     pub(super) adresses: std::collections::HashSet<String>,
     /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
@@ -207,9 +209,19 @@ impl Discussion {
             .extend(crate::illustrations::adresses(texte).map(str::to_owned));
     }
 
+    /// Retient les empreintes de sons de ce texte, sauf une couleur qu'il a écrite lui-même.
+    fn retenir_empreintes(&mut self, texte: &str) {
+        let vues = crate::illustrations::empreintes(texte).filter(|e| !self.dit.contains(*e));
+        self.empreintes.extend(vues.map(str::to_owned));
+    }
+
     /// La réponse à garder et à montrer, sans les images qui n'existent pas.
     pub(super) fn au_propre(&self, reponse: &str) -> String {
-        crate::illustrations::sans_image_decrite(reponse, &|a| self.adresses.contains(a))
+        use crate::illustrations::{sans_empreintes, sans_image_decrite};
+        // Un long texte demandé à voix haute garde ses crochets.
+        let oral = self.sons && !self.dit.is_empty() && reponse.chars().count() < 600;
+        let t = sans_image_decrite(reponse, &|a| self.adresses.contains(a), oral);
+        sans_empreintes(&t, &self.empreintes)
     }
 
     /// Remet le contexte à neuf : invite, outils, résumé du début si le fil est trop
@@ -406,6 +418,7 @@ impl Discussion {
             t.debut_reponse();
         }
         self.retenir_adresses(prompt);
+        self.retenir_empreintes(prompt);
         let _duree = Duree {
             debut,
             premier: &premier,
@@ -415,12 +428,14 @@ impl Discussion {
         let mut reprises = 0;
         let mut appels_coupes = 0;
         let mut relancee = false;
-        let mut long_attendu = prompt.contains(contexte::NOTE_LONGUEUR.trim_end_matches(')'));
+        let long_attendu = prompt.contains(contexte::NOTE_LONGUEUR.trim_end_matches(')'));
         let mots_voulus = if long_attendu {
             contexte::mots_voulus(prompt)
         } else {
             0
         };
+        // Fois où elle s'est crue incapable d'écrire ce texte.
+        let mut refus = 0;
         // Mots écrits quand elle a été priée de continuer, et où est cette note dans `acquis`.
         let mut rallonge: Option<(usize, usize)> = None;
         let mut vide = false;
@@ -540,6 +555,11 @@ impl Discussion {
                 }
                 let Some(call) = session.take_tool_call() else {
                     // Jérémie ne doit jamais recevoir une réponse vide.
+                    if !answer.is_empty() && self.au_propre(&answer).trim().is_empty() {
+                        // Rien de ce qu'elle a écrit n'est pour lui.
+                        answer.clear();
+                        on_token("");
+                    }
                     if answer.trim().is_empty() && !self.silence_permis {
                         tracing::warn!(
                             "réponse vide : {} tokens écrits, dont {} de réflexion ; {} octets \
@@ -565,10 +585,12 @@ impl Discussion {
                         on_token(&answer);
                         return Ok((answer, stats));
                     }
-                    if long_attendu && !stats.interrompue && contexte::refuse_un_long_texte(&texte)
+                    if long_attendu
+                        && refus < contexte::RELANCES_LONGUEUR.len()
+                        && !stats.interrompue
+                        && contexte::refuse_un_long_texte(&texte)
                     {
                         tracing::warn!("long texte refusé : relance");
-                        long_attendu = false;
                         note = true;
                         images.clear();
                         // Ce refus n'est pas une réponse : il quitte l'écran et le texte gardé.
@@ -577,7 +599,8 @@ impl Discussion {
                         if !answer.is_empty() {
                             on_token(&format!("{answer}\n"));
                         }
-                        message = self.consigne(contexte::RELANCE_LONGUEUR);
+                        message = self.consigne(contexte::RELANCES_LONGUEUR[refus]);
+                        refus += 1;
                         continue 'demande;
                     }
                     // Arrêtée loin de la longueur demandée : elle continue, tant qu'elle avance.
@@ -841,6 +864,9 @@ impl Discussion {
                     if let Some(o) = response.as_object_mut() {
                         o.insert(cle.into(), rappel.into());
                     }
+                }
+                if call.name == contexte::OUTIL_SON {
+                    self.retenir_empreintes(&response.to_string());
                 }
                 // Le son joué, elle répondait parfois à son intention, et non à ce qu'il avait dit.
                 if out.ok && call.name == contexte::OUTIL_SON && !self.dit.trim().is_empty() {

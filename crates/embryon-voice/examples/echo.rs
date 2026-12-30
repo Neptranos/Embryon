@@ -66,11 +66,21 @@ fn main() -> anyhow::Result<()> {
     voix.set_voice(6);
     let sr = SAMPLE_RATE as usize;
     let mut dites = Vec::new();
-    for t in [
-        "Non, attends un peu.",
-        "Oui, j'aime bien.",
-        "Et toi, qu'est-ce que tu vois ?",
-    ] {
+    // `DEBUT=1` : le premier mot de ce qu'il dit par-dessus un son est-il entendu ?
+    let debuts = std::env::var_os("DEBUT").is_some();
+    for t in if debuts {
+        [
+            "Attends, fais plutôt un résumé en une phrase.",
+            "Fais plutôt un résumé en une phrase.",
+            "Dis-moi quelle heure il est.",
+        ]
+    } else {
+        [
+            "Non, attends un peu.",
+            "Oui, j'aime bien.",
+            "Et toi, qu'est-ce que tu vois ?",
+        ]
+    } {
         let s = voix.speak(t)?;
         dites.push(Resampler::new(s.sample_rate, SAMPLE_RATE as u32).process(&s.samples, true));
     }
@@ -88,6 +98,9 @@ fn main() -> anyhow::Result<()> {
         (0.2, 0.5, 60),
     ] {
         let parle = force > 0.0;
+        if debuts && !parle {
+            continue;
+        }
         let mut g = 7u32;
         let (mut paroles, mut coupures, mut textes) = (0, 0, Vec::new());
         let mut sons = 0;

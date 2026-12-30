@@ -1020,6 +1020,15 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   féminin, et comment s'appelle la personne qui lui parle.
 - Demande dite autour d'un son, suivie 1 fois sur 3 : le résultat du son lui rappelle à quoi répondre, et une phrase remplacée avant
   d'être lue est jointe à la suivante. Cause déduite du code, à vérifier au journal (« voix : demande », « arrêté avant d'être lu »).
+- « Comment je m'appelle ? » : en plus de la charte, un rappel est joint à toute question où il dit « je », « moi » ou « mon ».
+- Règle générale pour l'écran : crochets écrits pour elle-même, empreintes de sons (« #af3d29 ») et leur affichage pendant
+  l'écriture sont retirés. S'il ne reste rien, la réponse compte comme vide et elle est priée de répondre.
+- Long texte refusé malgré une relance (8 000 mots) : elle ne reçoit plus la longueur, seulement une première partie d'environ 300
+  mots à écrire, puis trois paragraphes si elle refuse encore ; la suite est demandée partie par partie.
+- Journal : tous les 512 tokens écrits, vitesse, place dans le contexte, devinettes justes, pas sans devinette et temps de chaque
+  étape. À lire pour comprendre la chute de 61 à 46 tokens/s mesurée au milieu d'un long texte (cause inconnue).
+- `EMBRYON_COUCHES_LISTE=0,14,29` (avec `EMBRYON_COUCHES_RAM=3`) : choisir quelles couches d'experts restent en RAM, pour mesurer si des
+  couches réparties laissent souffler la carte. Rien de changé sans cette variable.
 
 ### La naissance finit toujours (30/12)
 

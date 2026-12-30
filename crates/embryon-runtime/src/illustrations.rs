@@ -29,9 +29,11 @@ la façon dont tu la fais.\n";
 /// leur place. Le code n'est pas touché. Si la réponse n'était que cela, la description reste,
 /// sans ses crochets : une réponse n'est jamais vide.
 /// `connue` : cette adresse web vient de Jérémie ou d'une page lue ; sinon, elle l'a inventée.
-pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String {
+/// `oral` : dans une réponse courte dite avec un son, tout « [ … ] » est un mot pour elle-même.
+pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool, oral: bool) -> String {
     let mut out = String::with_capacity(texte.len());
     let mut dites = Vec::new();
+    let mut change = false;
     let mut code = false;
     for ligne in texte.split_inclusive('\n') {
         if ligne.trim_start().starts_with("```") {
@@ -48,14 +50,17 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String 
             let vue = if avant.ends_with('!') {
                 sans_fichier(apres, connue)
             } else {
-                decrite(apres)
+                decrite(apres, oral)
             };
             match vue {
                 Some((dit, n)) => {
                     if avant.ends_with('!') && apres[..n].ends_with(')') {
                         out.pop();
                     }
-                    dites.push(dit);
+                    change = true;
+                    if !dit.is_empty() {
+                        dites.push(dit);
+                    }
                     reste = &apres[n..];
                 }
                 None => {
@@ -66,7 +71,7 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String 
         }
         out.push_str(reste);
     }
-    if dites.is_empty() {
+    if !change {
         texte.to_owned()
     } else if out.trim().is_empty() {
         dites.join("\n")
@@ -75,17 +80,70 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool) -> String 
     }
 }
 
-/// `t` commence par « [image : … ] » ou « [note : … ] », sans lien derrière : sa description et sa longueur.
-fn decrite(t: &str) -> Option<(&str, usize)> {
+/// `t` commence par « [image : … ] » ou un mot pour elle-même, sans lien derrière : la
+/// description de l'image (vide pour le reste, qui ne se montre jamais) et la longueur.
+fn decrite(t: &str, oral: bool) -> Option<(&str, usize)> {
+    const IMAGES: [&str; 5] = ["image", "images", "photo", "illustration", "dessin"];
+    // « [Note : j'ai dû couper mon son en deux.] »
+    const POUR_ELLE: [&str; 14] = [
+        "note",
+        "notes",
+        "pensée",
+        "pensées",
+        "réflexion",
+        "son",
+        "sons",
+        "geste",
+        "intention",
+        "action",
+        "outil",
+        "silence",
+        "émotion",
+        "système",
+    ];
     let fin = t.find(']')?;
-    let (mot, dit) = t[1..fin].split_once(':')?;
-    let mot = mot.trim().to_lowercase();
-    // « [Note : j'ai dû couper mon son en deux.] » : un mot pour elle-même.
-    let cachee = ["image", "images", "photo", "illustration", "dessin", "note"]
-        .contains(&mot.as_str())
-        || mot.starts_with("note ");
-    (cachee && !dit.contains('\n') && !t[fin + 1..].starts_with('('))
-        .then_some((dit.trim(), fin + 1))
+    let dedans = &t[1..fin];
+    if dedans.contains('\n') || t[fin + 1..].starts_with('(') {
+        return None;
+    }
+    let (etiquette, dit) = dedans.split_once(':').unwrap_or(("", dedans));
+    let etiquette = etiquette.trim().to_lowercase();
+    let premier = etiquette.split_whitespace().next().unwrap_or_default();
+    if IMAGES.contains(&etiquette.as_str()) {
+        Some((dit.trim(), fin + 1))
+    } else if POUR_ELLE.contains(&premier)
+        || (oral && dedans.chars().filter(|c| c.is_alphabetic()).count() > 1)
+    {
+        Some(("", fin + 1))
+    } else {
+        None
+    }
+}
+
+/// Empreintes de sons (« #a1b2c3 ») écrites dans un texte.
+pub fn empreintes(texte: &str) -> impl Iterator<Item = &str> {
+    texte.match_indices('#').filter_map(|(i, _)| {
+        let e = texte.get(i..i + 7)?;
+        let suite = texte[i + 7..].chars().next();
+        (e[1..].chars().all(|c| c.is_ascii_hexdigit()) && !suite.is_some_and(char::is_alphanumeric))
+            .then_some(e)
+    })
+}
+
+/// Retire les empreintes de ses sons, que seul le programme lit.
+pub fn sans_empreintes(texte: &str, connues: &std::collections::HashSet<String>) -> String {
+    let mut s = texte.to_owned();
+    for e in connues.iter().filter(|e| texte.contains(e.as_str())) {
+        for autour in [
+            format!(" ({e})"),
+            format!("({e})"),
+            format!("`{e}`"),
+            e.clone(),
+        ] {
+            s = s.replace(&autour, "");
+        }
+    }
+    s
 }
 
 /// Adresses web écrites dans un texte, ou dans une réponse d'outil.
@@ -111,10 +169,10 @@ fn sans_fichier<'a>(t: &'a str, connue: &dyn Fn(&str) -> bool) -> Option<(&'a st
 
 #[cfg(test)]
 mod tests {
-    use super::{adresses, sans_image_decrite};
+    use super::{adresses, empreintes, sans_empreintes, sans_image_decrite};
 
     fn f(t: &str) -> String {
-        sans_image_decrite(t, &|a| a == "https://exemple.fr/a.png")
+        sans_image_decrite(t, &|a| a == "https://exemple.fr/a.png", false)
     }
 
     #[test]
@@ -128,6 +186,22 @@ mod tests {
             f("Notes : [a, b] et [notes](https://b.fr)"),
             "Notes : [a, b] et [notes](https://b.fr)"
         );
+    }
+
+    #[test]
+    fn rien_d_interne_ne_s_affiche() {
+        // Une note seule ne devient pas la réponse.
+        assert_eq!(f("[Note : son coupé en deux]"), "");
+        assert_eq!(f("Cher [Nom : à remplir],"), "Cher [Nom : à remplir],");
+        let oral = |t: &str| sans_image_decrite(t, &|_| false, true);
+        assert_eq!(oral("[un souffle doux] Je suis là."), "Je suis là.");
+        assert_eq!(oral("Le tableau t[0] = 3"), "Le tableau t[0] = 3");
+        let sons = empreintes("joué : 1.2 s, gardé (#af3d29) ; #12, #af3d29ff")
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(sans_empreintes("#af3d29", &sons), "");
+        assert_eq!(sans_empreintes("Voilà (#af3d29).", &sons), "Voilà.");
+        assert_eq!(sans_empreintes("color: #ff0000", &sons), "color: #ff0000");
     }
 
     #[test]

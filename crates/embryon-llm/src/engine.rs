@@ -310,11 +310,12 @@ impl Engine {
         }
         let mut params = pin!(params);
         // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
-        let motif = motif_couches(couches);
+        let choisies = couches_choisies(couches, std::env::var("EMBRYON_COUCHES_LISTE").ok());
+        let motif = motif_couches(&choisies);
         if opts.experts_ram == ExpertsRam::Toutes {
             params.as_mut().add_cpu_moe_override();
         } else if let Some(m) = &motif {
-            tracing::info!("experts de {couches} couches en RAM");
+            tracing::info!("experts de {couches} couches en RAM : {choisies:?}");
             params.as_mut().add_cpu_buft_override(m);
         }
         let model = LlamaModel::load_from_file(self.backend, path, &params)
@@ -364,11 +365,22 @@ pub fn taille_auto(libre: Option<usize>) -> u32 {
     }
 }
 
-fn motif_couches(n: u32) -> Option<std::ffi::CString> {
-    if n == 0 {
+/// Les `n` premières couches, ou, pour comparer, `n` couches de `liste` (« 0,10,20 ») : réparties
+/// dans le modèle, leur recopie laisserait la carte souffler plusieurs fois par lot (à mesurer).
+fn couches_choisies(n: u32, liste: Option<String>) -> Vec<u32> {
+    let voulues: Option<std::collections::BTreeSet<u32>> =
+        liste.and_then(|l| l.split(',').map(|c| c.trim().parse().ok()).collect());
+    match voulues {
+        Some(v) if v.len() == n as usize => v.into_iter().collect(),
+        _ => (0..n).collect(),
+    }
+}
+
+fn motif_couches(couches: &[u32]) -> Option<std::ffi::CString> {
+    if couches.is_empty() {
         return None;
     }
-    let v: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+    let v: Vec<String> = couches.iter().map(u32::to_string).collect();
     std::ffi::CString::new(format!(
         r"blk\.({})\.ffn_(up|down|gate|gate_up)_(ch|)exps",
         v.join("|")
@@ -613,14 +625,22 @@ impl<'e> Model<'e> {
 
 #[cfg(test)]
 mod tests {
-    use super::{motif_couches, taille_auto};
+    use super::{couches_choisies, motif_couches, taille_auto};
 
     #[test]
     fn motif_des_couches() {
         assert_eq!(
-            motif_couches(3).unwrap().to_str().unwrap(),
+            motif_couches(&couches_choisies(3, None))
+                .unwrap()
+                .to_str()
+                .unwrap(),
             r"blk\.(0|1|2)\.ffn_(up|down|gate|gate_up)_(ch|)exps"
         );
+        let l = |n, t: &str| couches_choisies(n, Some(t.into()));
+        assert_eq!(l(3, "20, 0,10"), [0, 10, 20]);
+        // Pas le bon nombre, ou illisible : les premières.
+        assert_eq!(l(2, "0,10,20"), [0, 1]);
+        assert_eq!(l(2, "a,b"), [0, 1]);
     }
 
     #[test]

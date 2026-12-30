@@ -1459,6 +1459,7 @@ impl<'m> ChatSession<'m> {
         let mut answer = String::new();
         let mut gen = 0usize;
         let mut last_idx = first_logits_idx;
+        let mut depuis = Instant::now();
         // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
         let mut call: Option<(Utf8Buffer, String)> = None;
         let mut called = false;
@@ -1659,6 +1660,17 @@ impl<'m> ChatSession<'m> {
             }
 
             last_idx = self.ecrire(tok, &mut batch)?;
+            if gen % 512 == 0 {
+                let vitesse = 512.0 / depuis.elapsed().as_secs_f64();
+                depuis = Instant::now();
+                tracing::info!(
+                    "écriture à {} tokens de contexte : {vitesse:.0} tokens/s ; {}",
+                    self.n_past,
+                    self.predicteur
+                        .as_mut()
+                        .map_or("sans assistant".into(), Predicteur::morceau)
+                );
+            }
             if gen % 1024 == 0 {
                 // Sans aucun texte : de quoi comprendre une réponse qui n'en finit pas.
                 tracing::info!(

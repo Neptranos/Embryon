@@ -355,6 +355,7 @@ fn run(
         reflexion: 0,
         fil: Fil::default(),
         dit: String::new(),
+        empreintes: Default::default(),
         adresses: Default::default(),
         notes: (cfg.memory.notes_par_echange).then(|| Notes::lire(&memory)),
         groupes: BTreeSet::new(),
@@ -1377,6 +1378,9 @@ fn run(
                                      chose de toi-même. Laisse cela, réponds à ce qu'il vient \
                                      de dire.)",
                                 ));
+                            }
+                            if contexte::question_sur_lui(&text) {
+                                prompt.push_str(&disc.consigne(contexte::NOTE_JE));
                             }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {

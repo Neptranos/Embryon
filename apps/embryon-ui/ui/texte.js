@@ -141,6 +141,8 @@ const Texte = (() => {
   // premières lettres, comme une image pas encore finie d'écrire. Une image du web ne se montre qu'à la fin, si
   // l'adresse est vraie. La réponse finale arrive déjà nettoyée.
   function sansImageDecrite(t) {
+    // L'empreinte d'un son, seule : un repère du programme.
+    if (/^\s*#[0-9a-f]{0,6}\s*$/i.test(t)) return "";
     return t.replace(/(```[\s\S]*?(?:```|$))|\[(?:image|note(?: [^:\]\n]*)?)\s*:[^\]\n]*(?:\](?!\()|$)|!\[[^\]\n]*\]\(https?:[^)\n]*\)|!\[[^\]\n]*(?:\](?:\([^)\n]*)?)?$/gi, (_, code) => code || "");
   }
 

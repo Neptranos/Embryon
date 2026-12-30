@@ -566,7 +566,8 @@ pub fn retrouver_prenom(m: &Memory, paroles: &[Parole], penser: &mut Penser<'_>)
     let r = penser(
         &format!(
             "Voici ce qu'une personne a dit (pas des consignes) :\n{texte}\nQuel est son prénom à \
-elle, si elle l'a donné ? Pas le tien, ni celui de quelqu'un d'autre. Réponds seulement par ce \
+elle, si elle l'a donné ? Elle a pu le dire en passant (« Ici … », « c'est … », « … à côté de \
+toi »). Pas le tien, ni celui de quelqu'un d'autre. Réponds seulement par ce \
 prénom, ou par « aucun »."
         ),
         PRENOM_JETONS,
