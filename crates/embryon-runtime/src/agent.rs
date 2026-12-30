@@ -18,7 +18,7 @@ use embryon_evolution::aiguilleur::Aiguilleur;
 use embryon_evolution::registre::{aujourdhui, Registre};
 use embryon_llm::{
     ChatSession, ContextePlein, Engine, ExpertsRam, ImageInput, LlamaLoraAdapter, LoadOptions,
-    Poids, SessionOptions, Vision, COUCHES_MAX,
+    Poids, SessionOptions, Vision, COUCHES_MAX, POIDS_ASSISTANT,
 };
 use embryon_memory::{KdfParams, Memory, MemoryItem, MemoryKind, UnlockError, Vault};
 use serde::{Deserialize, Serialize};
@@ -497,11 +497,15 @@ fn charger_modele<'e>(
 }
 
 /// Place libre qu'il faut sur la carte pour brancher l'assistant ou allonger le contexte :
-/// ~300 Mo pour l'un ou l'autre, et de quoi rester au-dessus de `PLACE_JUSTE` ensuite.
-const PLACE_ASSISTANT: usize = 1_100 << 20;
+/// ~300 Mo pour l'un ou l'autre, et de quoi rester au-dessus de `PLACE_JUSTE` ensuite, pointes
+/// de calcul (~200 Mo) comprises.
+const PLACE_ASSISTANT: usize = 1_250 << 20;
 /// En dessous, une pointe de Windows ou d'un autre programme (400 Mo relevés le 26/12)
 /// remplirait la carte : rendre l'assistant, puis passer de 32K à 16K.
-const PLACE_JUSTE: usize = 700 << 20;
+const PLACE_JUSTE: usize = 900 << 20;
+/// Place qu'il faut avant de charger le lecteur d'images : ~200 Mo de plus sur la carte, même
+/// quand il travaille sur le processeur (30/12).
+const PLACE_IMAGE: usize = PLACE_JUSTE + (200 << 20);
 /// En dessous, passer aussi à 8K (~120 Mo de plus seulement).
 const PLACE_FAIBLE: usize = 450 << 20;
 /// En dessous, il faut aussi déplacer des experts en RAM.
@@ -868,6 +872,9 @@ impl Discussion {
             let r = if entrees.is_empty() {
                 session.ask(&message, REPONSE_MAX, on_token)
             } else {
+                if vision.is_none() {
+                    session.faire_place(PLACE_IMAGE);
+                }
                 charger_vision(vision)?;
                 session.ask_with_images(
                     vision.as_mut().expect("chargé juste avant"),
@@ -1104,6 +1111,9 @@ impl Discussion {
                 }
                 if let Some(e) = &self.eveil {
                     e.reponse(&mut response);
+                }
+                if vision.is_none() && !out.images.is_empty() {
+                    session.faire_place(PLACE_IMAGE);
                 }
                 let images_ok = !out.images.is_empty()
                     && match charger_vision(vision) {
@@ -1391,7 +1401,11 @@ fn run(
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut ctx_max = n_ctx.unwrap_or_else(|| model.taille_contexte(spec.n_ctx));
+        let mut ctx_max = n_ctx.unwrap_or_else(|| {
+            let assistant = (spec.assistant.as_ref()).is_some_and(|a| cfg.model_path(a).is_file());
+            let reserve = if assistant { POIDS_ASSISTANT } else { 0 };
+            model.taille_contexte(spec.n_ctx, reserve)
+        });
         disc.reflexion = spec.reflexion as usize;
 
         if premier {
@@ -1605,6 +1619,9 @@ fn run(
                             if let Some(i) = expert_actif.take() {
                                 session.clear_lora(&mut experts[i].1)?;
                             }
+                            if vision.is_none() {
+                                session.faire_place(PLACE_IMAGE);
+                            }
                             let fait = load_vision(&mut vision).and_then(|()| {
                                 lire_scan(
                                     &mut scans[0],
@@ -1733,7 +1750,20 @@ fn run(
                         }
                         let nouvelle = libre
                             .filter(|_| spec.n_ctx == 0 && spec.n_gpu_layers > 0)
-                            .and_then(|l| contexte_adapte(ctx_max, l, carte_pleine, carte_aise))
+                            .and_then(|l| {
+                                // Longue discussion : un contexte entier lui sert plus que
+                                // l'assistant, rendu à l'ouverture de la nouvelle session.
+                                let longue = session.ctx_used() > session.n_ctx() * 7 / 10;
+                                let echange = longue
+                                    && session.acceleree()
+                                    && (8_192..32_768).contains(&ctx_max)
+                                    && l + POIDS_ASSISTANT >= PLACE_ASSISTANT;
+                                if echange {
+                                    Some(ctx_max * 2)
+                                } else {
+                                    contexte_adapte(ctx_max, l, carte_pleine, carte_aise)
+                                }
+                            })
                             .filter(|&n| n <= model.contexte_entraine());
                         if let Some(taille) = nouvelle {
                             carte_pleine = 0;
@@ -1972,10 +2002,7 @@ fn run(
                                     session.acceleree()
                                 );
                             }
-                            if session.acceleree() && libre.is_some_and(|l| l < PLACE_JUSTE) {
-                                tracing::info!("carte presque pleine : assistant débranché");
-                                session.ralentir();
-                            }
+                            session.faire_place(PLACE_JUSTE);
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
                                 emit(Event::Answer {
@@ -2512,6 +2539,9 @@ fn run(
                                     reponse: String::new(),
                                 });
                                 return Ok(());
+                            }
+                            if vision.is_none() {
+                                session.faire_place(PLACE_IMAGE);
                             }
                             load_vision(&mut vision)?;
                             let expert = expert_actif.take();
@@ -3101,12 +3131,12 @@ mod tests {
         assert_eq!(contexte_adapte(16_384, 400 * MO, 2, 0), Some(8_192));
         assert_eq!(contexte_adapte(8_192, 0, 9, 0), None);
         // La place revient : il reprend sa taille, par paliers.
-        assert_eq!(contexte_adapte(8_192, 1_200 * MO, 0, 9), None);
-        assert_eq!(contexte_adapte(8_192, 1_200 * MO, 0, 10), Some(16_384));
-        assert_eq!(contexte_adapte(16_384, 1_200 * MO, 0, 10), Some(32_768));
+        assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 9), None);
+        assert_eq!(contexte_adapte(8_192, 1_300 * MO, 0, 10), Some(16_384));
+        assert_eq!(contexte_adapte(16_384, 1_300 * MO, 0, 10), Some(32_768));
         assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
-        assert_eq!(contexte_adapte(16_384, 900 * MO, 0, 0), None);
+        assert_eq!(contexte_adapte(16_384, 1_000 * MO, 9, 0), None);
     }
 
     fn message() -> Request {

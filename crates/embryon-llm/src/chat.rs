@@ -349,6 +349,22 @@ impl<'m> ChatSession<'m> {
         self.predicteur = None;
     }
 
+    /// Débranche l'assistant s'il ne reste pas `besoin` octets libres sur la carte, avant un
+    /// travail qui en prendra davantage.
+    pub fn faire_place(&mut self, besoin: usize) {
+        if !self.acceleree() {
+            return;
+        }
+        // llama.cpp est déjà démarré : on ne fait que le retrouver.
+        let libre = crate::Engine::new(false)
+            .ok()
+            .and_then(|e| e.gpu_free_memory());
+        if libre.is_some_and(|l| l < besoin) {
+            tracing::info!("carte presque pleine : assistant débranché");
+            self.ralentir();
+        }
+    }
+
     /// L'assistant est branché.
     pub fn acceleree(&self) -> bool {
         self.predicteur.is_some()
