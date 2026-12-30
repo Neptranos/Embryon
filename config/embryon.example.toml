@@ -82,6 +82,7 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # Copie des sauvegardes chiffrées ailleurs, dans un sous-dossier « Embryon » (3 gardées).
 # Apostrophes simples, pour les barres obliques inverses de Windows.
 # copie_sauvegardes = 'S:\My files'
+# notes_par_echange = true   # à l'essai : une note par échange au lieu d'un gros résumé
 
 # Voix : tout tourne sur le processeur, hors ligne.
 [voix]

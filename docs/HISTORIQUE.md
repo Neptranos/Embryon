@@ -831,7 +831,7 @@ processeur, 30 résumés justes sur 30 avec et sans lui, le défaut ne s'y montr
 ## Première passe d'optimisation (30/12, PR 29)
 
 **Où part le temps.** Premier mot en 0,3 à 0,5 s pour une question simple. L'attente vient de la réflexion (10 à 42 s, à
-44 tokens/s avec 2 ou 3 couches en RAM) et des longs textes : la lecture tombe de 1 167 tokens/s à environ 100 à 170 quand
+44 tokens/s avec 2 ou 3 couches en RAM) et des longs textes : la lecture passe de 1 167 tokens/s à beaucoup moins quand
 le contexte est rempli. Cause cherchée sur la carte : cache q8_0, attention, taille des lots.
 
 **Pistes gardées** : cache d'experts sur la carte (`moe_cache_size` de llama.cpp, déjà dans notre version ; essais publiés
@@ -861,4 +861,14 @@ sur 21 messages : par oui ou non, il répondait au message au lieu de le classer
 
 **Attention des couches globales.** Mesuré sur la carte (cache q8_0, 4 couches en RAM, lots de 256) : à 16K, 970 ms sur
 1 270 par lot vont aux 5 couches globales, têtes de 512 ; les couches glissantes et les experts ne grandissent pas. Sans
-attention rapide, la lecture va plus vite mais l'écriture tombe de moitié : écarté. Réglages du shader à comparer.
+attention rapide, l'écriture tombe de moitié : écarté. llama.cpp ne règle ce calcul sur RDNA2 que pour des têtes de 64 et
+128 ; `regler_attention_rdna2` (`vendor/llama-cpp-sys-2/build.rs`) ajoute les nôtres, trouvées par essais sur la carte :
+tête 512, moins de lignes par bloc et tête découpée en 16, 285 → 513 tokens/s à 8 192 déjà lus ; tête 256, 829 → 948 à
+vide. Des vitesses de lecture relevées le matin étaient faussées par les pauses de refroidissement : ne garder que
+celles des essais sans pause.
+
+**Une note par échange** (idée de Jérémie, éteinte : `memory.notes_par_echange`). Quatre secondes après une réponse, s'il
+n'enchaîne pas, elle note cet échange en une ligne dans le contexte déjà lu, qui revient où il en était ; un message
+l'interrompt. Contexte plein, les notes remplacent les vieux échanges, dans l'ordre et sans être réécrites ; celles qui
+manquent sont écrites à ce moment-là, et une vieille discussion rouverte garde le résumé. À comparer au résumé : détails
+rendus, date corrigée, attente, chaleur.

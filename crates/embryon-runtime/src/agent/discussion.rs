@@ -11,6 +11,8 @@ pub(super) struct Discussion {
     pub(super) ordinateur: String,
     pub(super) reflexion: usize,
     pub(super) fil: Fil,
+    /// Une note par échange, si c'est réglé ainsi (`None` : gros résumé).
+    pub(super) notes: Option<Notes>,
     pub(super) groupes: BTreeSet<&'static str>,
     /// Éléments posés pendant la réponse en cours, à ranger avec la conversation.
     pub(super) poses: Vec<serde_json::Value>,
@@ -115,6 +117,80 @@ impl Discussion {
         );
     }
 
+    /// Contexte plein : met les notes à la place des `n` plus vieux échanges, en écrivant celles
+    /// qui manquent. Faux si un résumé convient mieux. Le contexte est à refaire ensuite.
+    fn remplacer_par_notes(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        n: usize,
+        emit: &dyn Fn(Event),
+    ) -> bool {
+        let Some(mut notes) = self.notes.take() else {
+            return false;
+        };
+        let manquent: Vec<_> = (self.fil.tours[..n].iter())
+            .filter(|t| notes.manque(t, &|t| session.compter(t)))
+            .cloned()
+            .collect();
+        let assez = manquent.len() <= notes::RATTRAPAGE || !self.fil.resume.is_empty();
+        if assez {
+            if !manquent.is_empty() {
+                emit(Event::Progress {
+                    message: "Je note le début de notre conversation…".into(),
+                });
+            }
+            let part = (session.n_ctx() / 4).min(4096);
+            for t in &manquent {
+                let echange = format!(
+                    "Jérémie : {}\n\nToi : {}\n\n{}",
+                    contexte::couper(&t.0, part, &|t| session.compter(t)),
+                    contexte::couper(&t.1, part, &|t| session.compter(t)),
+                    notes::CONSIGNE
+                );
+                session.preparer("Tu es Embryon.", &[], Vec::new(), 0);
+                match session.ask(&echange, notes::NOTE_MAX, |_| {}) {
+                    Ok((r, s)) if !s.interrompue && !r.trim().is_empty() => {
+                        notes.ranger(t, &r, &self.fil);
+                    }
+                    // Le début de l'échange en tiendra lieu.
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("note d'un échange : {e:#}"),
+                }
+            }
+            let max = (session.n_ctx() / 10).clamp(64, 3072);
+            notes.remplacer(&mut self.fil, n, max, &|t| session.compter(t));
+        }
+        self.notes = Some(notes);
+        assez
+    }
+
+    /// Le dernier échange attend-il sa note ?
+    pub(super) fn note_due(&self, session: &ChatSession<'_>) -> Option<u64> {
+        let t = self.fil.tours.last()?;
+        (self.notes.as_ref()?)
+            .manque(t, &|t| session.compter(t))
+            .then(|| notes::cle(t))
+    }
+
+    /// Écrit la note du dernier échange dans le contexte déjà lu, qui revient où il en était.
+    pub(super) fn noter(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        memory: &Memory,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let debut = Instant::now();
+        let Some(note) = session.sonder("", notes::CONSIGNE, notes::NOTE_MAX, stop)? else {
+            return Ok(());
+        };
+        if let (Some(notes), Some(t)) = (self.notes.as_mut(), self.fil.tours.last()) {
+            notes.ranger(t, &note, &self.fil);
+            notes.garder(memory)?;
+        }
+        tracing::info!("échange noté en {:.1} s", debut.elapsed().as_secs_f32());
+        Ok(())
+    }
+
     /// Remet le contexte à neuf : invite, outils, résumé du début si le fil est trop
     /// long, puis les derniers échanges mot pour mot.
     pub(super) fn reconstruire(
@@ -126,7 +202,7 @@ impl Discussion {
         // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
         let budget = (session.n_ctx() / 4).min(6144);
         let n = self.fil.a_resumer(budget, &|t| session.compter(t));
-        if n > 0 {
+        if n > 0 && !self.remplacer_par_notes(session, n, emit) {
             emit(Event::Progress {
                 message: "Je résume le début de notre conversation…".into(),
             });

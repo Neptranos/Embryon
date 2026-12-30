@@ -11,6 +11,7 @@ pub mod illustrations;
 pub mod index;
 pub mod monde;
 pub mod naissance;
+pub mod notes;
 pub mod objectifs;
 pub mod octets;
 pub mod outils;

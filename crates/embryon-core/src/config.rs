@@ -242,6 +242,9 @@ pub struct MemoryConfig {
     /// chiffrées du coffre, dans un sous-dossier « Embryon ». Absent : pas de copie.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copie_sauvegardes: Option<PathBuf>,
+    /// Une note courte après chaque échange, au lieu d'un gros résumé quand la conversation est
+    /// longue. À l'essai : éteint tant qu'elle n'a pas fait au moins aussi bien.
+    pub notes_par_echange: bool,
 }
 
 impl Default for MemoryConfig {
@@ -252,6 +255,7 @@ impl Default for MemoryConfig {
             max_distance: 0.6,
             n_gpu_layers: 0,
             copie_sauvegardes: None,
+            notes_par_echange: false,
         }
     }
 }

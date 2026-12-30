@@ -25,6 +25,7 @@ use embryon_memory::{KdfParams, Memory, MemoryKind, UnlockError, Vault};
 use crate::contexte::{self, Fil};
 use crate::index::{load_embedder_model, prepare_index, sens};
 use crate::naissance::Eveil;
+use crate::notes::{self, Notes};
 use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
 
@@ -155,6 +156,9 @@ fn sauvegarder(cfg: &Config, memory: &Memory, emit: &dyn Fn(Event)) {
         });
     }
 }
+
+/// Silence avant d'écrire la note d'un échange : s'il enchaîne, elle ne fait rien.
+const AVANT_NOTE: Duration = Duration::from_secs(4);
 
 /// La seconde copie peut viser un disque en ligne qui ne répond plus : la fermeture n'attend pas
 /// davantage. Une copie coupée n'est jamais prise pour bonne ; elle est refaite à l'ouverture.
@@ -290,6 +294,8 @@ fn run(
     let mut reactions = 0;
     // Sa vitesse d'écriture à la dernière réponse, en tokens par seconde (0 : inconnue).
     let mut vitesse = 0.0;
+    // Dernier échange dont elle a tenté la note : une seule fois.
+    let mut note_essayee: Option<u64> = None;
     let mut reactions_de_suite = 0;
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
@@ -309,6 +315,7 @@ fn run(
         ),
         reflexion: 0,
         fil: Fil::default(),
+        notes: (cfg.memory.notes_par_echange).then(|| Notes::lire(&memory)),
         groupes: BTreeSet::new(),
         poses: Vec::new(),
         eveil: Eveil::lire(&memory, tools.as_deref())?,
@@ -637,10 +644,20 @@ fn run(
                     }
                 }
                 let envie = disc.eveil.as_ref().and_then(Eveil::attente);
+                // Le second niveau a répondu à sa place : cet échange n'est pas dans le contexte.
+                let a_noter = (deleguees.is_empty() && session.ctx_used() > 0)
+                    .then(|| disc.note_due(&session))
+                    .flatten()
+                    .filter(|n| note_essayee != Some(*n));
                 let req = match rx.recv_timeout(if urgence {
                     Duration::from_secs(1)
                 } else if scans.is_empty() {
-                    envie.unwrap_or(minute).min(minute)
+                    let note =
+                        a_noter.map(|_| AVANT_NOTE.saturating_sub(derniere_activite.elapsed()));
+                    envie
+                        .unwrap_or(minute)
+                        .min(note.unwrap_or(minute))
+                        .min(minute)
                 } else {
                     Duration::from_millis(200)
                 }) {
@@ -682,6 +699,23 @@ fn run(
                                 }
                             }
                             continue;
+                        }
+                        if a_noter.is_some()
+                            && !urgence
+                            && derniere_activite.elapsed() >= AVANT_NOTE
+                        {
+                            if let Err(e) = disc.noter(&mut session, &memory, &signaux.arret) {
+                                tracing::warn!("note d'un échange : {e:#}");
+                                session.reset();
+                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            }
+                            // Interrompue par un message : elle réessaiera au prochain calme.
+                            if !signaux.en_attente() {
+                                note_essayee = a_noter;
+                            }
+                            if dernier_fond.elapsed() < minute {
+                                continue;
+                            }
                         }
                         if let Some(e) = disc
                             .eveil

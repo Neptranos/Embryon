@@ -198,6 +198,46 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Une note par échange à la place du gros résumé : écrite au calme, gardée dans le coffre, et la
+/// conversation continue une fois le contexte plein.
+#[test]
+fn une_note_par_echange() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("notes");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.memory.notes_par_echange = true;
+    let e = Essai::ouvrir(cfg.clone(), true);
+    let texte = |i| format!("Question numero {i}. {}", "encore un peu ".repeat(120));
+    let mut progres = 0;
+    for i in 1..=24 {
+        e.envoyer(i, &texte(i));
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(
+            matches!(v.last(), Some(Event::Answer { ctx_used, .. }) if *ctx_used <= 8192),
+            "{:?}",
+            v.last()
+        );
+        progres += (v.iter())
+            .filter(|e| matches!(e, Event::Progress { message } if message.contains("Je note")))
+            .count();
+        assert!(!v
+            .iter()
+            .any(|e| matches!(e, Event::Progress { message } if message.contains("Je résume"))));
+    }
+    assert!(progres > 0, "le contexte doit s'être rempli");
+    // Il ne dit plus rien : elle note le dernier échange, puis répond comme avant.
+    std::thread::sleep(Duration::from_secs(12));
+    e.envoyer(25, "Et maintenant ?");
+    assert!(!e.reponse(25).2);
+    e.fermer();
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    let notes = m.meta("notes_echanges").unwrap().expect("notes gardées");
+    assert!(notes.len() > 20, "{notes}");
+    drop(m);
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn stop_arrete_la_reponse_et_la_suivante_repart() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
