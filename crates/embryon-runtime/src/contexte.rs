@@ -506,8 +506,37 @@ pub const RAPPEL_SONS: &str =
 
 /// Ajouté quand il demande un texte long : elle se croit parfois incapable de l'écrire (30/12).
 pub const NOTE_LONGUEUR: &str = "\n\n(Pour toi : une seule de tes réponses peut contenir environ \
-    4 000 mots. Écris le texte demandé en entier, à la longueur voulue, sans parler de limite ; \
+    4 000 mots, c'est mesuré, et rien dans ta structure ne t'en empêche. Écris le texte demandé en entier, à la longueur voulue, sans parler de limite ; \
     au-delà, écris le début et propose de continuer.)";
+
+/// Dite une fois si elle refuse quand même.
+pub const RELANCE_LONGUEUR: &str = "[Note du système, pas écrite par Jérémie : tu te trompes, tu \
+    peux écrire ce texte en entier. Commence-le maintenant, dès ta première phrase, à la longueur \
+    demandée, sans t'excuser ni parler de tes limites.]";
+
+/// Une réponse courte, à la place du long texte demandé, qui parle de ses propres limites ?
+pub fn refuse_un_long_texte(reponse: &str) -> bool {
+    if reponse.split_whitespace().count() > 250 {
+        return false;
+    }
+    let s = simplifier(reponse).replace('’', "'");
+    [
+        "ne me permet pas",
+        "ne me permettent pas",
+        "je ne peux pas",
+        "je ne suis pas capable",
+        "je suis incapable",
+        "ma capacite",
+        "mes capacites",
+        "ma limite",
+        "mes limites",
+        "est limitee",
+        "trop long pour moi",
+        "maintenir une telle longueur",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+}
 
 /// Demande-t-il un texte de plusieurs centaines de mots ou de plusieurs pages ?
 pub fn demande_un_long_texte(message: &str) -> bool {
@@ -1047,6 +1076,24 @@ mod tests {
         assert!(groupes_pour("Range ma clé USB").contains("appareils"));
         // « encodeur » ne commence pas par « code ».
         assert!(!groupes_pour("un encodeur").contains("code"));
+    }
+
+    #[test]
+    fn un_refus_de_longueur_se_reconnait() {
+        for r in [
+            "La structure de mes pensées ne me permet pas de maintenir une telle longueur.",
+            "Ma capacité de sortie est limitée, je te propose un résumé.",
+        ] {
+            assert!(refuse_un_long_texte(r), "{r}");
+        }
+        assert!(!refuse_un_long_texte(
+            "De quoi veux-tu que parle ce texte ?"
+        ));
+        let conte = format!(
+            "Je ne peux pas dormir, dit-il. {}",
+            "Le vent souffle. ".repeat(100)
+        );
+        assert!(!refuse_un_long_texte(&conte), "un vrai texte");
     }
 
     #[test]

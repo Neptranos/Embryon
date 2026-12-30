@@ -201,6 +201,7 @@ impl Discussion {
         tools: Option<&dyn ToolBox>,
         emit: &dyn Fn(Event),
     ) {
+        let debut = std::time::Instant::now();
         // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
         let budget = (session.n_ctx() / 4).min(6144);
         let n = self.fil.a_resumer(budget, &|t| session.compter(t));
@@ -228,6 +229,11 @@ impl Discussion {
             &self.outils(tools),
             amorce,
             self.reflexion,
+        );
+        // Calcul soutenu de la carte : sans cette ligne, un pic de chaleur ici reste inexpliqué.
+        tracing::info!(
+            "conversation reprise en {:.1} s ({n} tours résumés)",
+            debut.elapsed().as_secs_f32()
         );
     }
 
@@ -298,6 +304,7 @@ impl Discussion {
         let mut reprises = 0;
         let mut appels_coupes = 0;
         let mut relancee = false;
+        let mut long_attendu = prompt.contains(contexte::NOTE_LONGUEUR);
         let mut vide = false;
         let mut suites = 0;
         // Un travail se poursuivra vraiment après la réponse (création, tâche de fond).
@@ -418,6 +425,16 @@ impl Discussion {
                         answer = reponse_de_secours(&acquis);
                         on_token(&answer);
                         return Ok((answer, stats));
+                    }
+                    if long_attendu && !stats.interrompue && contexte::refuse_un_long_texte(&texte)
+                    {
+                        tracing::warn!("long texte refusé : relance");
+                        long_attendu = false;
+                        note = true;
+                        images.clear();
+                        on_token("\n\n");
+                        message = self.consigne(contexte::RELANCE_LONGUEUR);
+                        continue 'demande;
                     }
                     // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.
                     if tools.is_some() && !relancee && !suite_prevue && contexte::promesse(&texte) {

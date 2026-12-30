@@ -78,7 +78,7 @@ pub fn spawn_with_tools(
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
-            embryon_llm::chaleur::surveiller(move |etat| {
+            embryon_llm::chaleur::surveiller(cfg.core.chaleur_douce, move |etat| {
                 if let Some(f) = faible.upgrade() {
                     f.lock().unwrap_or_else(|p| p.into_inner())(Event::Chaleur { etat });
                 }
@@ -1348,6 +1348,7 @@ fn run(
                                 prompt.push_str(&note);
                             }
                             if contexte::demande_un_long_texte(&text) {
+                                tracing::info!("texte long demandé : note ajoutée");
                                 prompt.push_str(contexte::NOTE_LONGUEUR);
                             }
                             let said = if image.is_some() {
