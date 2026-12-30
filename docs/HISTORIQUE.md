@@ -105,6 +105,15 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   entre chaque fait : 2 faits rappelés sur 6 et 0 corrigé sur 2 avant ; en relisant chaque
   long message à part et les courts par 500 jetons, 11 sur 12 et 4 sur 4 en deux journées. Raccourcir les documents ne suffisait pas (5 informations sur 8).
   `EPREUVES.cmd lendemain --fois 5` répète cet essai et liste les souvenirs retenus.
+- **Petites choses dites en passant** : sur la carte (5526232, cinq journées), les faits corrigés étaient tous à jour, mais
+  le plombier de jeudi et la place du passeport se perdaient. La consigne de relecture demandait des « faits durables, à
+  long terme ». Elle demande maintenant ce que Jérémie pourrait redemander un autre jour, même dès demain. Mesuré avec le
+  même fichier que sur le PC (26B Q3_K_XL, processeur), un échange à la fois : 11 phrases retenues sur 16 avant, 16 après,
+  dont 8 jamais utilisées pour régler la consigne ; cinq échanges banals ne laissent rien. E2B et la version Q2 ne
+  montrent pas ce défaut : essayer une consigne avec le vrai fichier (12,9 Go, il tient en mémoire ici).
+  Un rendez-vous porte son dernier jour utile (`jusqua`, base version 3) : passé, il vient après les autres et le dit,
+  sans être effacé. Gemma datait « dimanche » du lundi suivant : le numéro est accordé au nom du jour. Le rangement se
+  fait aussi à la fermeture : l'ancienne valeur d'un fait corrigé part aux archives, et reste citée après la nouvelle.
 - **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
   moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
   suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.
@@ -112,7 +121,9 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   Cause probable : la réflexion, arrêtée au budget au milieu d'une ligne, continuait dans la réponse. Elle finit
   maintenant sa ligne et annonce la réponse ; une réponse qui répète le même passage sur 6 000 octets est arrêtée. Gemma
   E2B ne montre pas ce défaut (4 réponses saines sur 4 dans les deux cas) : `EPREUVES.cmd reflexion` compare les
-  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte.
+  fermetures avec le vrai modèle. Le test signale ces réponses et garde leur texte. Sur la carte
+  (19bc6ec, 24 réflexions coupées par façon) : 2 réponses abîmées en coupant net, 1 en finissant la ligne, 0 avec la
+  phrase de transition, qui reste en service. L'écart est petit : il ne prouve pas à lui seul qu'elle est la meilleure.
 - **Jour de la semaine** : « jeudi » avait été retenu comme « jeudi 1er janvier 2027 », un vendredi. La relecture reçoit
   maintenant les sept jours suivants, et chaque message le nom du jour.
 - Un duel n'installe plus les exercices d'entraînement : TACO-verified (1,4 Go) restait en mémoire dans PowerShell.

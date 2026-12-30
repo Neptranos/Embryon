@@ -36,6 +36,8 @@ const MIGRATIONS: &[&str] = &[
          archive TEXT NOT NULL,
          raison TEXT NOT NULL
      );",
+    // 3 : dernier jour utile d'un rendez-vous ou d'une échéance.
+    "ALTER TABLE souvenirs ADD COLUMN jusqua TEXT;",
 ];
 
 /// Version du schéma que ce programme sait lire.
@@ -90,6 +92,18 @@ pub struct MemoryItem {
     pub importance: i64,
     /// Date de création (RFC 3339).
     pub created_at: String,
+    /// Dernier jour utile (AAAA-MM-JJ) : rendez-vous, trajet, échéance.
+    pub jusqua: Option<String>,
+}
+
+impl MemoryItem {
+    /// Le rendez-vous ou l'échéance est derrière nous.
+    pub fn passe(&self) -> bool {
+        self.jusqua
+            .as_deref()
+            .and_then(|j| j.parse::<chrono::NaiveDate>().ok())
+            .is_some_and(|j| j < chrono::Local::now().date_naive())
+    }
 }
 
 /// Un message de conversation stocké.
@@ -608,7 +622,7 @@ impl Memory {
             return self.list_memories(i64::MAX);
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, genre, contenu, importance, cree FROM souvenirs
+            "SELECT id, genre, contenu, importance, cree, jusqua FROM souvenirs
              WHERE id NOT IN (SELECT rowid FROM souvenirs_vec) ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_memory)?;
@@ -869,7 +883,7 @@ impl Memory {
     /// Derniers souvenirs.
     pub fn list_memories(&self, limit: i64) -> Result<Vec<MemoryItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, genre, contenu, importance, cree FROM souvenirs ORDER BY id DESC LIMIT ?1",
+            "SELECT id, genre, contenu, importance, cree, jusqua FROM souvenirs ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], row_to_memory)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -893,14 +907,14 @@ impl Memory {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.genre, s.contenu, s.importance, s.cree, v.distance
+            "SELECT s.id, s.genre, s.contenu, s.importance, s.cree, s.jusqua, v.distance
              FROM (SELECT rowid, distance FROM souvenirs_vec
                    WHERE embedding MATCH ?1 AND k = ?2) v
              JOIN souvenirs s ON s.id = v.rowid
              ORDER BY v.distance",
         )?;
         let rows = stmt.query_map(params![f32_bytes(embedding), k as i64], |r| {
-            Ok((row_to_memory(r)?, r.get::<_, f64>(5)?))
+            Ok((row_to_memory(r)?, r.get::<_, f64>(6)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -911,7 +925,7 @@ impl Memory {
             return Ok(Vec::new());
         };
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.genre, s.contenu, s.importance, s.cree
+            "SELECT s.id, s.genre, s.contenu, s.importance, s.cree, s.jusqua
              FROM souvenirs_fts f JOIN souvenirs s ON s.id = f.rowid
              WHERE souvenirs_fts MATCH ?1 ORDER BY rank LIMIT ?2",
         )?;
@@ -924,7 +938,7 @@ impl Memory {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, genre, contenu, importance, cree FROM souvenirs WHERE id = ?1",
+                "SELECT id, genre, contenu, importance, cree, jusqua FROM souvenirs WHERE id = ?1",
                 [id],
                 row_to_memory,
             )
@@ -1185,6 +1199,7 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
         content: r.get(2)?,
         importance: r.get(3)?,
         created_at: r.get(4)?,
+        jusqua: r.get(5)?,
     })
 }
 
@@ -1253,7 +1268,10 @@ mod tests {
         }
         let m = Memory::open(&v).unwrap();
         assert_eq!(m.a_consolider(9).unwrap().len(), 1);
-        assert_eq!(m.meta("schema").unwrap().unwrap(), "2");
+        assert_eq!(
+            m.meta("schema").unwrap().unwrap(),
+            SCHEMA_VERSION.to_string()
+        );
         let copies = crate::sauvegarde::lister(&crate::sauvegarde::dossier(&coffre));
         assert_eq!(copies.len(), 1);
         drop(m);

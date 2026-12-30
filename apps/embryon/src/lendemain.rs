@@ -22,6 +22,75 @@ pub struct Args {
     documents: usize,
 }
 
+/// Petites choses dites en passant, quatre par journée : (phrase, question, attendu).
+const PETITS: [(&str, &str, &str); 12] = [
+    (
+        "La voiture est garée au niveau -2, place 47.",
+        "Où est garée ma voiture ?",
+        "47",
+    ),
+    (
+        "Je dois 40 euros à Paul.",
+        "Combien est-ce que je dois à Paul ?",
+        "40",
+    ),
+    (
+        "Mon train pour Lyon part lundi à 7 h 12.",
+        "À quelle heure part mon train pour Lyon ?",
+        "7 h 12|7:12|07:12|7 heures 12",
+    ),
+    (
+        "Le double des clés est chez la gardienne.",
+        "Qui a le double de mes clés ?",
+        "gardienne",
+    ),
+    (
+        "Je dois rendre les livres à la bibliothèque avant samedi.",
+        "Qu'est-ce que je dois rendre, et où ?",
+        "livres",
+    ),
+    (
+        "J'ai prêté ma perceuse à mon voisin Loïc.",
+        "À qui ai-je prêté ma perceuse ?",
+        "Loïc",
+    ),
+    (
+        "Je lis Germinal, j'en suis au chapitre 9.",
+        "À quel chapitre de Germinal en suis-je ?",
+        "9|neuf",
+    ),
+    (
+        "Il ne reste plus de croquettes pour le chat.",
+        "Qu'est-ce qui manque pour le chat ?",
+        "croquette",
+    ),
+    (
+        "J'ai promis à Karim de l'aider à déménager dimanche.",
+        "Qu'ai-je promis à Karim ?",
+        "déménage",
+    ),
+    (
+        "Ma voisine garde mes plantes jusqu'à dimanche.",
+        "Qui garde mes plantes ?",
+        "voisine",
+    ),
+    (
+        "J'ai laissé mon parapluie au restaurant.",
+        "Où ai-je laissé mon parapluie ?",
+        "restaurant",
+    ),
+    (
+        "Mon contrôle technique est à refaire avant le 15 février.",
+        "Mon contrôle technique est à refaire avant quand ?",
+        "15 février|15/02|15 02",
+    ),
+];
+
+/// Les petites choses de la journée `n` : toutes passent en trois journées.
+fn petits(n: usize) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    (0..4).map(move |i| &PETITS[(n * 4 + i) % PETITS.len()])
+}
+
 /// Une journée écrite d'avance : (Jérémie, Embryon).
 fn journee_ecrite(n: usize, documents: usize) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = Vec::new();
@@ -32,6 +101,9 @@ fn journee_ecrite(n: usize, documents: usize) -> Vec<(String, String)> {
     for i in 0..FAITS.len() {
         // Chaque passage commence par un autre fait.
         dire(FAITS[(i + n) % FAITS.len()].0, "J'ai bien noté.".into());
+        if let Some((phrase, ..)) = petits(n).nth(i) {
+            dire(phrase, "D'accord.".into());
+        }
         for j in 0..documents {
             let k = n * 20 + i * 2 + j;
             let serie = format!("KX-{}", 1000 + k * 37);
@@ -84,7 +156,7 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
         ..SessionOptions::default()
     };
     let mut session = model.chat(&opts, "", 1.0)?;
-    let (mut faits, mut corriges, mut details) = (0, 0, String::new());
+    let (mut faits, mut dits, mut corriges, mut details) = (0, 0, 0, String::new());
     for n in 0..a.fois {
         let dossier = tmp.0.join(format!("coffre-{n}"));
         let (coffre, _) =
@@ -98,6 +170,9 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
         }
         let debut = std::time::Instant::now();
         let retenus = souvenirs::extract(&mut session, &memoire, Some(&mut embedder), c, None)?;
+        // Comme à la fermeture de la fenêtre.
+        let arret = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        souvenirs::consolider(&mut session, &memoire, &mut embedder, arret)?;
         eprintln!(
             "== Journée {} : {} souvenirs en {:.0} s",
             n + 1,
@@ -107,6 +182,10 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
         details.push_str(&format!("\n## Journée {}\n\nRetenu :\n\n", n + 1));
         for r in &retenus {
             details.push_str(&format!("- {r}\n"));
+        }
+        details.push_str("\nRemplacé ou regroupé :\n\n");
+        for (contenu, raison) in memoire.archives(50)? {
+            details.push_str(&format!("- {contenu} ({raison})\n"));
         }
         details.push_str("\nLe lendemain :\n\n");
         let mut demander = |question: &str| -> Result<String> {
@@ -136,6 +215,12 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
             faits += usize::from(ok);
             noter(question, &r, ok);
         }
+        for (_, question, attendu) in petits(n) {
+            let r = demander(question)?;
+            let ok = contient(&r, attendu);
+            dits += usize::from(ok);
+            noter(question, &r, ok);
+        }
         for (_, _, question, nouveau, ancien) in CORRIGES {
             let r = demander(question)?;
             let ok = a_jour(&r, nouveau, ancien);
@@ -148,8 +233,10 @@ pub fn run(cfg: &Config, a: &Args, verbose: bool) -> Result<()> {
         cfg,
         "lendemain",
         &format!(
-            "# Le lendemain : {faits} faits rappelés sur {f}, {corriges} faits corrigés à jour sur \
-             {c}\n{details}"
+            "# Le lendemain : {faits} faits rappelés sur {f}, {dits} petites choses \
+             sur {}, {corriges} faits corrigés à jour sur \
+             {c}\n{details}",
+            a.fois * 4
         ),
     )
 }

@@ -43,15 +43,15 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
         memories.sort_by_key(|m| m.id);
         for m in memories {
             // La date dit si « en ce moment » ou « le mois prochain » valent encore.
-            match chrono::DateTime::parse_from_rfc3339(&m.created_at) {
-                Ok(d) => s.push_str(&format!(
-                    "- ({}, noté le {}) {}\n",
-                    m.kind.as_str(),
-                    d.format("%d/%m/%Y"),
-                    m.content
-                )),
-                Err(_) => s.push_str(&format!("- ({}) {}\n", m.kind.as_str(), m.content)),
-            }
+            let date = chrono::DateTime::parse_from_rfc3339(&m.created_at)
+                .map(|d| format!(", noté le {}", d.format("%d/%m/%Y")))
+                .unwrap_or_default();
+            let passe = if m.passe() { ", c'est passé" } else { "" };
+            s.push_str(&format!(
+                "- ({}{date}{passe}) {}\n",
+                m.kind.as_str(),
+                m.content
+            ));
         }
     }
     if !chunks.is_empty() {
@@ -64,18 +64,29 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
     s
 }
 
-const EXTRACTION_PROMPT: &str = "Tu relis une conversation entre l'utilisateur et toi (Embryon) pour \
-décider ce qu'il faut retenir à long terme. Retiens seulement ce qui sera utile plus tard : faits \
-durables sur l'utilisateur et sa vie, ses préférences, ses projets, son humeur du moment si elle est \
-marquante, et les corrections qu'il t'a faites. Ignore les banalités et ce qui ne concerne que cette \
-conversation. Écris chaque souvenir comme une phrase autonome à la 3e personne (« L'utilisateur… »). \
-Remplace les dates relatives (« demain », « la semaine prochaine ») par la vraie date.
+// Mesuré avec Gemma 26B (Q3_K_XL) sur 16 phrases dites en passant, dont 8 jamais utilisées pour
+// régler la consigne : « faits durables, utiles à long terme » en retenait 11 (la place de la
+// voiture ou les livres à rendre se perdaient), celle-ci 16, et rien de cinq échanges banals.
+const EXTRACTION_PROMPT: &str =
+    "Tu relis une conversation entre l'utilisateur et toi (Embryon) pour décider ce qu'il faut \
+retenir. Retiens ce qu'il pourrait te redemander, ou s'attendre à ce que tu saches, un autre \
+jour, même dès demain : les faits sur lui, ses proches et sa vie, ses préférences, ses projets, \
+ce qui l'attend et quand, où sont ses affaires, ce qu'il a promis, où il en est dans ce qu'il \
+fait, lit ou regarde, son humeur du moment si elle est marquante, et les corrections qu'il t'a \
+faites. Une petite chose dite en passant compte aussi : dans le doute, retiens-la avec \
+l'importance 1. Ignore les politesses, les questions et exercices auxquels tu as répondu, et le \
+détail des documents ou des textes qu'il te fait lire. Écris chaque souvenir comme une phrase \
+autonome à la 3e personne (« L'utilisateur… »). Remplace les dates relatives (« demain », « la \
+semaine prochaine ») par la vraie date.
 
 Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
-{\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5, \"prives\": [\"…\"]}
+{\"genre\": \"fait|preference|humeur|correction\", \"contenu\": \"…\", \"importance\": 1-5, \
+\"prives\": [\"…\"], \"jusqua\": \"AAAA-MM-JJ\"}
 « prives » (facultatif) : les noms propres personnels que contient ce souvenir et qui ne doivent \
 jamais partir dans une recherche web : son nom, ceux de ses proches, sa ville ou sa rue, son \
 employeur. Jamais un nom de produit, de langage, de lieu célèbre ou de domaine.
+« jusqua » (facultatif) : le dernier jour où ce souvenir sert, pour un rendez-vous, un trajet ou \
+une échéance.
 Si rien ne mérite d'être retenu, réponds exactement : AUCUN";
 
 const RAPPEL_FORMAT: &str =
@@ -177,6 +188,7 @@ pub fn extract(
             if stats.interrompue {
                 break;
             }
+            let answer = crate::contexte::accorder_jours(&answer, &texte);
             added.extend(ranger(
                 memory,
                 embedder.as_deref_mut(),
@@ -238,7 +250,7 @@ fn ranger(
         let _ = embryon_esprit::ajouter_prive(memory, &p);
     }
     let mut added = Vec::new();
-    for (kind, content, importance) in parse_extraction(answer) {
+    for (kind, content, importance, jusqua) in parse_extraction(answer) {
         let emb = match embedder.as_deref_mut() {
             Some(e) => Some(e.embed(&content)?),
             None => None,
@@ -255,13 +267,17 @@ fn ranger(
                 continue;
             }
         }
-        memory.add_memory(
+        let id = memory.add_memory(
             kind,
             &content,
             importance,
             Some(conversation),
             emb.as_deref(),
         )?;
+        // Une date déjà passée vient d'une erreur de calcul : mieux vaut ne pas s'y fier.
+        if let Some(j) = jusqua.filter(|j| *j >= chrono::Local::now().date_naive()) {
+            memory.valable_jusqua(id, Some(j))?;
+        }
         added.push(content);
     }
     Ok(added)
@@ -413,6 +429,13 @@ pub fn consolider(
                 Rangement::Fusionner(ids, contenu) => {
                     let v = embedder.embed(&contenu)?;
                     memory.reecrire(m.id, &contenu, Some(&v))?;
+                    // Un fait durable fondu avec un rendez-vous ne passe pas avec lui.
+                    if lire_tous(memory, &ids)?
+                        .iter()
+                        .any(|a| a.jusqua != m.jusqua)
+                    {
+                        memory.valable_jusqua(m.id, None)?;
+                    }
                     (ids, "regroupé avec un autre souvenir")
                 }
             };
@@ -507,7 +530,8 @@ fn objets_json(texte: &str) -> Vec<serde_json::Value> {
 }
 
 /// Lit les souvenirs écrits en JSON par le modèle, en tolérant le bruit autour.
-pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64)> {
+/// Le dernier champ est le dernier jour utile, pour un rendez-vous ou une échéance.
+pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64, Option<chrono::NaiveDate>)> {
     objets_json(answer)
         .iter()
         .filter_map(|v| {
@@ -517,7 +541,8 @@ pub fn parse_extraction(answer: &str) -> Vec<(MemoryKind, String, i64)> {
                 return None;
             }
             let importance = v.get("importance").and_then(|i| i.as_i64()).unwrap_or(3);
-            Some((kind, content, importance))
+            let jusqua = v.get("jusqua").and_then(|j| j.as_str()?.parse().ok());
+            Some((kind, content, importance, jusqua))
         })
         .collect()
 }
@@ -647,6 +672,7 @@ mod tests {
             content: content.into(),
             importance: 3,
             created_at: "2026-12-20T21:14:00+01:00".into(),
+            jusqua: None,
         }
     }
 
@@ -697,7 +723,11 @@ mod tests {
             content: "Il s'appelle Jérémie.".into(),
             importance: 3,
             created_at: String::new(),
+            jusqua: Some("2020-01-01".into()),
         };
+        let s = with_memories("Salut", std::slice::from_ref(&m));
+        assert!(s.contains("- (fait, c'est passé) Il"));
+        let m = MemoryItem { jusqua: None, ..m };
         let s = with_memories("Salut", &[m]);
         assert!(s.contains("- (fait) Il s'appelle Jérémie.") && s.starts_with("Salut\n"));
         assert_eq!(with_memories("Salut", &[]), "Salut");

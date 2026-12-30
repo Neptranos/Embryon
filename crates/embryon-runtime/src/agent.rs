@@ -2632,7 +2632,19 @@ fn run(
                             conversation,
                             None,
                         ) {
-                            Ok(r) => retained = r,
+                            Ok(r) => {
+                                // Tout de suite : le PC peut être éteint avant un moment calme,
+                                // et l'ancienne valeur d'un fait corrigé resterait à côté.
+                                if let Some(e) = embedder.as_mut().filter(|_| !r.is_empty()) {
+                                    let stop = Arc::new(AtomicBool::new(false));
+                                    if let Err(e) =
+                                        souvenirs::consolider(&mut session, &memory, e, stop)
+                                    {
+                                        tracing::warn!("rangement à la fermeture : {e:#}");
+                                    }
+                                }
+                                retained = r;
+                            }
                             // Elle reste à relire : ce sera fait au prochain moment calme.
                             Err(e) => tracing::warn!("relecture à la fermeture : {e:#}"),
                         }
