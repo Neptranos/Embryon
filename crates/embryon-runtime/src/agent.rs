@@ -1231,6 +1231,13 @@ impl Discussion {
                         .into(),
                     );
                 }
+                if out.ok && crate::barriere::vient_d_ailleurs(&call.name) {
+                    let (cle, rappel) = crate::barriere::RAPPEL;
+                    let rappel = self.consigne(rappel);
+                    if let Some(o) = response.as_object_mut() {
+                        o.insert(cle.into(), rappel.into());
+                    }
+                }
                 if let Some(e) = &self.eveil {
                     e.reponse(&mut response);
                 }
