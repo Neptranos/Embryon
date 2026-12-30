@@ -161,3 +161,22 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 - Écriture : 80 à 91 tokens/s avec le petit modèle, 67 à 71 sans. Image : 9 à 10 s, lecteur sur le processeur.
 - Recherche web : 25,7 s, dont 12,8 s de chargement de la page et 9,6 s pour lire 2 697 tokens.
 - Endurance : 416 messages en une heure sans plantage.
+
+## Attention sur RDNA2 (30/12)
+
+`llama-bench`, 4 couches en RAM, cache q8_0, sans puis avec nos réglages (têtes 512 et 256), en tokens/s :
+
+| Déjà lus | Lot | Lecture | Écriture |
+|---|---|---|---|
+| 0 | 256 | 968 → 1 070 | 62 → 64 |
+| 0 | 512 | 1 335 → 1 520 | 61 → 64 |
+| 8 192 (tête 512 seule) | 256 | 285 → 513 | non mesuré |
+| 16 000 | 256 | non fiable (pauses) | 45 → 55 |
+| 16 000 | 512 | environ 697 avec, référence inconnue | 47 → 57 |
+| 24 000 | 256 | non fiable (pauses) | 43 → 55 |
+| 24 000 | 512 | référence arrêtée à 100 °C | 55 avec |
+
+- Justesse (`test-backend-ops`, `FLASH_ATTN_EXT`) : tête 512, 41 sur 41 ; tête 256, 145 sur 145.
+- Watts inchangés, point chaud de 92 à 95 °C dans les deux cas.
+- Lots de 512 : carte à 14 129 Mo à vide, 14 480 à 16 000, 14 579 à 24 000, sans le petit modèle ni la fenêtre.
+- Fait avec le patch d'essai, pas encore dans Embryon.

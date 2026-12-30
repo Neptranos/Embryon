@@ -389,6 +389,8 @@ fn regler_attention_rdna2(llama_src: &Path) {
     const FIN: &str = "    // Embryon : fin du reglage RDNA2\n";
     const REPERE: &str =
         "    // On AMD RDNA, for small head sizes and big batch size the shader uses";
+    // F16 aussi : à partir de 64 tokens lus d'un coup, llama.cpp copie le cache q8_0 en F16
+    // avant l'attention, et c'est ce type qui arrive ici.
     // Tête, lignes, colonnes, row_split, d_split, sous-groupe, groupe : mesurés sur RX 6900 XT.
     const REGLAGES: &[[u32; 7]] = &[[512, 4, 32, 4, 16, 32, 128], [256, 8, 32, 4, 16, 64, 256]];
 
@@ -397,13 +399,18 @@ fn regler_attention_rdna2(llama_src: &Path) {
         bloc.push_str(&format!(
             "    if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA2 &&\n\
              \x20       device->subgroup_size_control && device->subgroup_min_size <= {sous_groupe} && device->subgroup_max_size >= {sous_groupe} &&\n\
-             \x20       n_rows >= 16 && hsk == {tete} && hsv == {tete} && k_type == GGML_TYPE_Q8_0 && v_type == GGML_TYPE_Q8_0) {{\n\
-             \x20       result.block_rows = {lignes};\n\
-             \x20       result.block_cols = {colonnes};\n\
-             \x20       result.row_split = {rangs};\n\
-             \x20       result.d_split = {largeur};\n\
-             \x20       result.subgroup_size = {sous_groupe};\n\
-             \x20       result.workgroup_size = {groupe};\n\
+             \x20       n_rows >= 16 && hsk == {tete} && hsv == {tete} && k_type == v_type &&\n\
+             \x20       (k_type == GGML_TYPE_Q8_0 || k_type == GGML_TYPE_F16)) {{\n\
+             \x20       vk_fa_tuning_params t = result;\n\
+             \x20       t.block_rows = {lignes};\n\
+             \x20       t.block_cols = {colonnes};\n\
+             \x20       t.row_split = {rangs};\n\
+             \x20       t.d_split = {largeur};\n\
+             \x20       t.subgroup_size = {sous_groupe};\n\
+             \x20       t.workgroup_size = {groupe};\n\
+             \x20       if (ggml_vk_flash_attn_scalar_shmem_support(device, t, hsk, hsv, f32acc, k_type, v_type)) {{\n\
+             \x20           result = t;\n\
+             \x20       }}\n\
              \x20   }}\n"
         ));
     }

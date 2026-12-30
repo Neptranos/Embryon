@@ -865,7 +865,8 @@ attention rapide, l'écriture tombe de moitié : écarté. llama.cpp ne règle c
 128 ; `regler_attention_rdna2` (`vendor/llama-cpp-sys-2/build.rs`) ajoute les nôtres, trouvées par essais sur la carte :
 tête 512, moins de lignes par bloc et tête découpée en 16, 285 → 513 tokens/s à 8 192 déjà lus ; tête 256, 829 → 948 à
 vide. Des vitesses de lecture relevées le matin étaient faussées par les pauses de refroidissement : ne garder que
-celles des essais sans pause.
+celles des essais sans pause. Piège : le cache est en q8_0, mais llama.cpp le copie en F16 avant l'attention dès 64 tokens
+lus d'un coup ; un réglage limité à q8_0 ne servirait donc pas aux grands lots.
 
 **Une note par échange** (idée de Jérémie, éteinte : `memory.notes_par_echange`). Quatre secondes après une réponse, s'il
 n'enchaîne pas, elle note cet échange en une ligne dans le contexte déjà lu, qui revient où il en était ; un message

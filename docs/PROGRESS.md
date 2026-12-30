@@ -19,7 +19,7 @@ points sur 26. Le reste est souvent **à essayer sur le PC** avec le vrai modèl
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | page piégée résumée au lieu d'être refusée en anglais ; ensuite lecture par lots plus grands et choix des couches en RAM, si le PC mesure un gain | rappel de vigilance sans effet néfaste (26B sur processeur : 30 résumés justes sur 30, avec et sans), son utilité n'est pas prouvée |
+| `lytwp4` (PR 29) | page piégée résumée, sauvegarde à la fermeture, attention plus rapide sur la carte ; éteints : réflexion qu'elle décide seule, une note par échange | justesse et vitesse de l'attention mesurées sur la carte avec le patch d'essai ; restent les contrôles, la vitesse dans Embryon et une journée complète sur le PC |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
