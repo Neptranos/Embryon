@@ -235,6 +235,21 @@ fn ouvrir_par_habitude(
     });
 }
 
+/// Née sans que son prénom ait été dit : elle le lui demande, une fois.
+fn demander_prenom(disc: &Discussion, suites: &mut VecDeque<crate::outils::Suite>) {
+    let inconnu = (disc.eveil.as_ref())
+        .is_some_and(|e| e.phase() == embryon_naissance::Phase::Nee && !e.connait_son_prenom());
+    if inconnu {
+        suites.push_back(crate::outils::Suite {
+            note: "tu ne sais pas encore comment s'appelle la personne qui est là. \
+                   Demande-lui son prénom, simplement, à ta façon."
+                .into(),
+            reagir: true,
+            ..Default::default()
+        });
+    }
+}
+
 /// Lit l'invite d'avance ; en cas d'échec, elle sera lue avec le prochain message.
 fn prechauffer(session: &mut ChatSession<'_>) {
     if let Err(e) = session.prechauffer() {
@@ -563,6 +578,20 @@ fn run(
                 Ok(())
             };
             loop {
+                // La limite de sa naissance ne dépend ni d'un silence, ni d'un bilan, ni d'un prénom.
+                if (disc.eveil.as_ref()).is_some_and(|e| e.doit_finir(signaux.en_attente())) {
+                    finir_naissance(
+                        &mut disc,
+                        &mut session,
+                        &memory,
+                        tools.as_deref(),
+                        embedder.as_mut(),
+                        None,
+                        emit,
+                    );
+                    demander_prenom(&disc, &mut suites);
+                    prechauffer(&mut session);
+                }
                 // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
                 if let Some(i) = (suites.iter().any(|s| s.reagir) && signaux.debut_fond())
                     .then(|| suites.iter().position(|s| s.reagir))
@@ -763,13 +792,22 @@ fn run(
                             .filter(|e| !urgence && e.attente().is_some_and(|a| a.is_zero()))
                         {
                             // Sa naissance : personne ne parle, elle choisit la suite.
-                            let choix = e.choisir(
+                            let choix = match e.choisir(
                                 &mut session,
                                 &memory,
                                 tools.as_deref(),
                                 &disc.charte,
                                 &signaux.arret,
-                            )?;
+                            ) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    tracing::warn!("naissance, son envie : {err:#}");
+                                    e.patienter();
+                                    session.reset();
+                                    disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                                    continue;
+                                }
+                            };
                             // Il a écrit pendant qu'elle y pensait : lui d'abord.
                             if signaux.en_attente() && !choix.prenom_appris && !choix.pas.finie {
                                 continue;
@@ -781,9 +819,10 @@ fn run(
                                     &memory,
                                     tools.as_deref(),
                                     embedder.as_mut(),
-                                    signaux,
+                                    Some(&signaux.arret),
                                     emit,
                                 );
+                                demander_prenom(&disc, &mut suites);
                             }
                             if choix.pas.actif() && !signaux.en_attente() {
                                 suites.push_back(crate::outils::Suite {
@@ -804,6 +843,23 @@ fn run(
                         }
                         dernier_fond = Instant::now();
                         urgence = false;
+                        // Née sans connaître son prénom : elle l'apprend quand il le dit.
+                        if let Some(e) = (disc.eveil.as_mut())
+                            .filter(|e| e.phase() == embryon_naissance::Phase::Nee)
+                        {
+                            let appris = e
+                                .chercher_prenom(&mut session, &memory, &signaux.arret)
+                                .unwrap_or_else(|e| {
+                                    tracing::warn!("prénom non relu : {e:#}");
+                                    session.reset();
+                                    false
+                                });
+                            if appris || (session.ctx_used() == 0 && !disc.fil.vide()) {
+                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                                deleguees.clear();
+                                prechauffer(&mut session);
+                            }
+                        }
                         let calme = derniere_activite.elapsed();
                         // Le second niveau ne garde pas sa mémoire quand on ne s'en sert plus.
                         if calme >= Duration::from_secs(5 * 60) {
@@ -1055,7 +1111,7 @@ fn run(
                                 &memory,
                                 tools.as_deref(),
                                 embedder.as_mut(),
-                                signaux,
+                                Some(&signaux.arret),
                                 emit,
                             );
                             evoluer = true;
@@ -1086,7 +1142,7 @@ fn run(
                         &memory,
                         tools.as_deref(),
                         embedder.as_mut(),
-                        signaux,
+                        Some(&signaux.arret),
                         emit,
                     );
                     evoluer = true;

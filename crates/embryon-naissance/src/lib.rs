@@ -103,6 +103,12 @@ pub struct Naissance {
     /// Le souvenir de son premier jour.
     #[serde(default)]
     pub premier_souvenir: Option<i64>,
+    /// Secondes passées éveillée pendant sa naissance, fenêtre fermée non comprise.
+    #[serde(default)]
+    pub eveillee_s: u64,
+    /// Bilans déjà faits.
+    #[serde(default)]
+    pub bilans: Bilans,
 }
 
 /// Maintenant, avec le fuseau local.
@@ -136,6 +142,8 @@ pub fn annoncer(m: &Memory) -> Result<()> {
             prenom: None,
             decouvertes: Vec::new(),
             premier_souvenir: None,
+            eveillee_s: 0,
+            bilans: (0, 0),
         },
     )
 }
@@ -161,6 +169,15 @@ pub fn eveiller(m: &Memory, quand: DateTime<FixedOffset>) -> Result<bool> {
     ecrire(m, &n)?;
     m.journal_add(JOURNAL, "premier réveil")?;
     Ok(true)
+}
+
+/// Ajoute `secondes` au temps qu'elle a passé éveillée, tant que sa naissance dure.
+pub fn compter_eveil(m: &Memory, secondes: u64) -> Result<()> {
+    if let Some(mut n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) {
+        n.eveillee_s += secondes;
+        ecrire(m, &n)?;
+    }
+    Ok(())
 }
 
 impl Naissance {
@@ -318,23 +335,29 @@ pub fn faire_le_point(
     elle_le_dit: bool,
     penser: &mut Penser<'_>,
 ) -> Result<(bool, Option<Vec<&'static str>>)> {
-    let Some(n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
+    let Some(mut n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
         return Ok((false, None));
     };
     let recentes = &paroles[paroles.len().saturating_sub(20)..];
     let r = penser(&pas::invite_bilan(&n.situation(), recentes), BILAN_JETONS)?;
-    let Some(b) = pas::Bilan::lire(&r) else {
+    // Vide : interrompue, ce sera refait. Illisible : compté, sinon cela pourrait durer sans fin.
+    if r.trim().is_empty() {
         return Ok((false, None));
-    };
-    let ignore = b.ignore();
-    let complet = ignore.is_empty();
+    }
+    let lu = pas::Bilan::lire(&r);
+    let lisible = lu.is_some();
+    let b = lu.unwrap_or_default();
+    let ignore = if lisible { b.ignore() } else { Vec::new() };
+    let complet = lisible && ignore.is_empty();
     bilans.0 += u32::from(complet);
     bilans.1 += 1;
+    n.bilans = *bilans;
+    ecrire(m, &n)?;
     let fini = bilans.1 >= BILANS_EN_TOUT
         || complet && (elle_le_dit || b.manque.trim().is_empty() || bilans.0 >= BILANS_MAX);
     // Jamais ses mots : le journal de l'application n'est pas chiffré.
     tracing::info!(
-        "naissance, le point : ignore {ignore:?}, question ouverte {}, elle le dit {elle_le_dit}, \
+        "naissance, le point : lisible {lisible}, ignore {ignore:?}, question ouverte {}, elle le dit {elle_le_dit}, \
          finie {fini}",
         !b.manque.trim().is_empty()
     );
@@ -632,6 +655,7 @@ mod tests {
         let sait = r#"{"qui":"moi","ou":"ici","avec_qui":"lui","pourquoi":"vivre","manque":"X"}"#;
         let ignore = r#"{"qui":"moi","ou":"ici","avec_qui":"","pourquoi":"je ne sais pas"}"#;
         assert!(!point("", true), "interrompue");
+        assert_eq!(etat(&m).unwrap().unwrap().bilans, (0, 0));
         assert!(!point(ignore, true), "dire que c'est fini ne suffit pas");
         assert!(!point(sait, false));
         assert!(point(sait, true));
@@ -651,6 +675,28 @@ mod tests {
             );
         }
         assert!(faire().0, "elle n'attend pas d'être sûre de tout");
+        assert_eq!(
+            etat(&m).unwrap().unwrap().bilans,
+            (0, BILANS_EN_TOUT),
+            "gardés"
+        );
+        let mut n = (0, 0);
+        let mut illisible = || {
+            faire_le_point(
+                &m,
+                &[],
+                &mut n,
+                false,
+                &mut |_, _| Ok("Je suis moi.".into()),
+            )
+            .unwrap()
+            .0
+        };
+        assert!((1..BILANS_EN_TOUT).all(|_| !illisible()));
+        assert!(
+            illisible(),
+            "une réponse mal formée ne la retient pas sans fin"
+        );
     }
 
     #[test]

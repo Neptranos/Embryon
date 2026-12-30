@@ -174,18 +174,19 @@ pub(super) fn initiative(cfg: &Config, memory: &Memory, text: &str) -> Option<St
 }
 
 /// Elle écrit son premier souvenir ; sans effet hors d'une naissance. En cas d'échec ou si
-/// l'utilisateur revient, la naissance reste ouverte et ce sera refait.
+/// l'utilisateur revient, la naissance reste ouverte et ce sera refait. Sans `arret`, elle finit
+/// maintenant, quoi qu'il manque.
 pub(super) fn finir_naissance(
     disc: &mut Discussion,
     session: &mut ChatSession<'_>,
     memory: &Memory,
     tools: Option<&dyn ToolBox>,
     embedder: Option<&mut embryon_llm::Embedder<'_>>,
-    signaux: &Signaux,
+    arret: Option<&Arc<AtomicBool>>,
     emit: &dyn Fn(Event),
 ) {
     let Some(e) = disc.eveil.as_mut() else { return };
-    let finie = match e.raconter(session, memory, embedder, &disc.charte, &signaux.arret) {
+    let finie = match e.raconter(session, memory, embedder, &disc.charte, arret) {
         Ok(finie) => finie,
         Err(err) => {
             tracing::warn!("premier souvenir : {err:#}");

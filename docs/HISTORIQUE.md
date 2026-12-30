@@ -913,3 +913,14 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - `core.place_assistant`, éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
 - Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
   en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.
+
+### La naissance finit toujours (30/12)
+
+- Troisième cause d'un éveil sans fin : le prénom, dit dans un échange coupé, n'était pas retenu, et le bilan l'exigeait.
+- Le prénom est maintenant cherché dans toutes les paroles nouvelles à chaque moment calme, y compris après la naissance.
+- Le bilan vient à quinze minutes d'éveil sans exiger de prénom ; une réponse illisible compte parmi les six bilans, et
+  les bilans survivent à une fermeture.
+- Filet : à quarante minutes d'éveil (fenêtre fermée non comprise), la naissance finit sans bilan, sans silence et sans
+  prénom. Son premier souvenir n'est alors pas interrompu ; si le modèle ne répond pas, il est fait des faits du coffre.
+- Prénom toujours inconnu à la fin : elle le demande une fois.
+- Tests : prénom jamais donné, réponse coupée, conversation sans pause, silence total, bilan illisible, réouverture.

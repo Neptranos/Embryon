@@ -654,6 +654,56 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Le modèle d'essai écrit au hasard : ni prénom, ni bilan lisible. La naissance finit quand même,
+/// à la limite, juste après une réponse coupée comme dans un silence total.
+#[test]
+fn la_naissance_finit_toujours() {
+    use embryon_naissance::Phase;
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for parle in [true, false] {
+        let d = dossier(if parle { "fin-parle" } else { "fin-silence" });
+        let cfg = config(&d, if parle { "bavard.gguf" } else { "bref.gguf" });
+        let creer = Request::Create {
+            password: MDP.into(),
+            naissance: true,
+        };
+        let (e, _) = Essai::ouvrir_par(cfg.clone(), creer);
+        e.envoyer(1, "Reveille-toi Embryon");
+        e.jusqu_a(|e| matches!(e, Event::Token { .. } | Event::Answer { .. }));
+        e.agent.send(Request::Stop);
+        std::thread::sleep(Duration::from_millis(500));
+        e.fermer();
+        // Quarante minutes éveillée, sans rien savoir de l'essentiel.
+        {
+            let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+            let m = embryon_memory::Memory::open(&v).unwrap();
+            assert!(embryon_naissance::en_cours(&m));
+            embryon_naissance::compter_eveil(&m, 40 * 60).unwrap();
+        }
+        let ouvrir = Request::Unlock {
+            password: MDP.into(),
+        };
+        let (e, vus) = Essai::ouvrir_par(cfg.clone(), ouvrir);
+        if parle {
+            e.envoyer(2, "Raconte");
+            e.agent.send(Request::Stop);
+        }
+        let nee = |e: &Event| phase(e) == Some(Phase::Nee);
+        if !vus.iter().any(nee) {
+            e.jusqu_a(nee);
+        }
+        e.agent.send(Request::Stop);
+        e.fermer();
+        let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+        let m = embryon_memory::Memory::open(&v).unwrap();
+        let n = embryon_naissance::etat(&m).unwrap().unwrap();
+        assert_eq!((n.phase, n.prenom), (Phase::Nee, None));
+        assert!(n.premier_souvenir.is_some());
+        drop((m, v));
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// Un décor sans outil pour agir : elle ne peut que percevoir ce qui l'entoure.
 struct Decor;
 
