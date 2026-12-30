@@ -173,6 +173,7 @@ impl Modele for Eleve {
             lecture: 0.0,
             pause: 0.0,
             coupee: false,
+            ..Reponse::default()
         })
     }
 }

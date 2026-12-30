@@ -142,6 +142,9 @@ pub struct GenStats {
     /// Réponse arrêtée parce qu'elle répétait sans fin le même passage. Elle ne compte pas
     /// comme tronquée : la continuer repartirait en boucle.
     pub repetee: bool,
+    /// Il tournait en rond : arrêté, il a dit où il bloquait
+    /// ([`arreter_les_doutes`](ChatSession::arreter_les_doutes)). Jamais comptée tronquée.
+    pub doute: bool,
 }
 
 /// Comment fermer une réflexion qui a épuisé son budget.
@@ -162,6 +165,8 @@ const TRANSITION: &str =
     "J'ai assez réfléchi. J'écris maintenant ma réponse complète, depuis le début.\n";
 /// Tokens de plus que le budget pour finir la ligne en cours.
 const FIN_DE_LIGNE: usize = 64;
+/// Tokens pour dire où il bloque, après avoir tourné en rond.
+const AVEU_MAX: usize = 512;
 /// Réflexions ouvertes dans une même réponse, avant de devoir écrire.
 const OUVERTURES_MAX: usize = 3;
 
@@ -219,6 +224,8 @@ pub struct ChatSession<'m> {
     /// Répondre directement au prochain message, même si la réflexion est permise.
     direct: bool,
     fin_reflexion: FinReflexion,
+    /// Hésitations permises dans une réponse avant de l'arrêter ; `None` : sans limite.
+    doutes_max: Option<usize>,
     /// Finir son tour sans rien dire est permis.
     silence_permis: bool,
     /// Rien n'a encore été dit à Jérémie dans ce tour.
@@ -298,6 +305,7 @@ impl<'e> Model<'e> {
             plafond: usize::MAX,
             direct: false,
             fin_reflexion: FinReflexion::default(),
+            doutes_max: None,
             silence_permis: false,
             reponse_due: true,
             suite: false,
@@ -440,6 +448,12 @@ impl<'m> ChatSession<'m> {
     /// Comment fermer une réflexion trop longue (pour les comparer).
     pub fn fermer_reflexion(&mut self, fin: FinReflexion) {
         self.fin_reflexion = fin;
+    }
+
+    /// Au-delà de `max` hésitations dans une réponse, le modèle s'arrête et dit où il bloque.
+    /// Éteint au départ.
+    pub fn arreter_les_doutes(&mut self, max: Option<usize>) {
+        self.doutes_max = max;
     }
 
     /// Réflexion permise aux prochaines réponses, en tokens, dans la limite donnée à
@@ -1264,7 +1278,7 @@ impl<'m> ChatSession<'m> {
         // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
         let mut call: Option<(Utf8Buffer, String)> = None;
         let mut called = false;
-        let max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.occupe));
+        let mut max_tokens = max_tokens.min((self.n_ctx - 1).saturating_sub(self.occupe));
         let (pensee_ouvre, pensee_ferme) = self.famille.pensee();
         let (appel_ouvre, appel_ferme) = self.famille.appel();
         let mut dans_pensee = !self.suite && self.famille.commence_en_pensee(self.volonte());
@@ -1293,6 +1307,9 @@ impl<'m> ChatSession<'m> {
         let mut brouillon_ouvert = false;
         let mut debut_de_ligne = true;
         let mut repetee = false;
+        // Il tourne en rond, depuis ce nombre de tokens ; puis l'aveu est écrit.
+        let mut perdu: Option<usize> = None;
+        let mut doute = false;
         let mut finie = false;
         let mut interrompue = false;
         let t1 = Instant::now();
@@ -1314,6 +1331,20 @@ impl<'m> ChatSession<'m> {
                         a_imposer.extend(vocab.tokenize(texte.as_bytes(), false, false));
                     }
                     a_imposer.push_back(f);
+                }
+            }
+            if let Some(depuis) = perdu.filter(|_| !doute && !dans_pensee && call.is_none()) {
+                if answer.ends_with('\n') || gen >= depuis + FIN_DE_LIGNE {
+                    tracing::info!("réponse arrêtée après {gen} tokens : elle tourne en rond");
+                    let bloc = if answer.matches("```").count() % 2 == 1 {
+                        "\n```"
+                    } else {
+                        ""
+                    };
+                    let texte = format!("{bloc}\n\n{}", crate::doutes::aveu(&answer));
+                    a_imposer.extend(vocab.tokenize(texte.as_bytes(), false, false));
+                    max_tokens = max_tokens.min(gen + a_imposer.len() + AVEU_MAX);
+                    doute = true;
                 }
             }
             let tok = match a_imposer.pop_front() {
@@ -1434,6 +1465,12 @@ impl<'m> ChatSession<'m> {
                     tracing::warn!("réponse arrêtée après {gen} tokens : elle se répète sans fin");
                     repetee = true;
                 }
+                if gen % 32 == 0 && perdu.is_none() {
+                    perdu = self
+                        .doutes_max
+                        .filter(|m| crate::doutes::doutes(&answer) > *m)
+                        .map(|_| gen);
+                }
             }
 
             last_idx = self.ecrire(tok, &mut batch)?;
@@ -1460,7 +1497,7 @@ impl<'m> ChatSession<'m> {
         }
         // Après un appel d'outil, le tour du modèle reste ouvert.
         self.close_pending = !called;
-        let tronquee = !finie && !called && !interrompue && !repetee;
+        let tronquee = !finie && !called && !interrompue && !repetee && !doute;
         let gen_s = t1.elapsed().as_secs_f64();
 
         Ok((
@@ -1477,6 +1514,7 @@ impl<'m> ChatSession<'m> {
                 pensees,
                 efface,
                 repetee,
+                doute,
             },
         ))
     }

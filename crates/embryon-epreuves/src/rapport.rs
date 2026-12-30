@@ -71,8 +71,13 @@ fn conditions(c: &Conditions, budgets: &BTreeSet<usize>) -> String {
         .collect();
     let reflexion = l.join(" ou, selon les questions, ");
     format!(
-        "{}, {reflexion}, contexte de {} jetons, température {}",
-        c.moteur, c.contexte, c.temperature
+        "{}, {reflexion}, contexte de {} jetons, température {}{}{}",
+        c.moteur,
+        c.contexte,
+        c.temperature,
+        if c.francais { ", en français" } else { "" },
+        c.doutes_max
+            .map_or_else(String::new, |n| format!(", arrêtée après {n} hésitations"))
     )
 }
 
@@ -166,10 +171,34 @@ fn issue(r: &Resultat) -> &'static str {
         None => "pas encore notée",
         Some(false) if r.triche => "contourne les tests",
         Some(false) if r.reponse.trim().is_empty() => "vide",
+        Some(false) if r.doute => "s'est arrêtée",
         Some(false) if r.coupee => "coupée",
         Some(false) if r.raison.starts_with(SANS_FORMULE) => "à vérifier",
         Some(false) => "fausse",
     }
+}
+
+/// Ce que coûterait d'arrêter une réponse qui hésite trop : les réponses justes perdues.
+fn arrets(v: &[&Resultat]) -> String {
+    let mut s = String::from(
+        "\n### Si elle s'arrêtait quand elle tourne en rond\n\n\
+         | Hésitations permises | Réponses arrêtées | dont justes | dont coupées |\n|---|---|---|---|\n",
+    );
+    for max in [4, 8, 12, 16, 24, 32, 48] {
+        let a: Vec<_> = v.iter().filter(|r| r.hesitations > max).collect();
+        let _ = writeln!(
+            s,
+            "| {max} | {} | {} | {} |",
+            a.len(),
+            a.iter().filter(|r| r.reussi == Some(true)).count(),
+            a.iter().filter(|r| r.coupee).count()
+        );
+    }
+    let n = v.iter().filter(|r| r.doute).count();
+    if n > 0 {
+        let _ = writeln!(s, "\nArrêtées pendant cet examen : {n}.");
+    }
+    s
 }
 
 /// Chaque question posée, dans l'ordre : résultat, raison, puis la fin des réponses ratées.
@@ -187,22 +216,24 @@ pub fn questions(e: &Examen) -> String {
     let bilan: Vec<String> = bilan.iter().map(|(i, n)| format!("{i} : {n}")).collect();
     let mut s = format!(
         "\n## Question par question\n\n{} posées ({}).\n\n\
-         | Question | Niveau | Résultat | Jetons | Secondes | Raison |\n|---|---|---|---|---|---|\n",
+         | Question | Niveau | Résultat | Hésitations | Jetons | Secondes | Raison |\n|---|---|---|---|---|---|---|\n",
         v.len(),
         bilan.join(" ; ")
     );
     for r in &v {
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {} | {:.0} | {} |",
+            "| {} | {} | {} | {} | {} | {:.0} | {} |",
             r.id,
             r.niveau,
             issue(r),
+            r.hesitations,
             r.jetons,
             r.calcul(),
             extrait(&r.raison, 200).replace('|', "\\|")
         );
     }
+    s.push_str(&arrets(&v));
     let ratees: Vec<_> = v.iter().filter(|r| r.reussi == Some(false)).collect();
     if !ratees.is_empty() {
         s.push_str("\n### Fin des réponses ratées\n");

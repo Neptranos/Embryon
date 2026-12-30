@@ -27,6 +27,10 @@ pub struct Reponse {
     pub pause: f64,
     /// Arrêtée par la limite de longueur.
     pub coupee: bool,
+    /// Arrêtée parce qu'elle tournait en rond ; elle dit où elle bloque.
+    pub doute: bool,
+    /// Phrases où le modèle se reprend.
+    pub hesitations: usize,
 }
 
 /// Dans quelles conditions le modèle répond. Deux modèles ne se départagent équitablement
@@ -41,6 +45,12 @@ pub struct Conditions {
     pub contexte: u32,
     /// 0 = toujours le mot le plus probable.
     pub temperature: f32,
+    /// Réponses et raisonnements demandés en français.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub francais: bool,
+    /// Hésitations permises avant d'arrêter une réponse qui tourne en rond.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doutes_max: Option<usize>,
 }
 
 /// Le modèle ne peut plus répondre à rien (programme arrêté, mémoire épuisée) : l'examen
@@ -108,6 +118,11 @@ pub struct Resultat {
     /// Réponse coupée par la limite de longueur.
     #[serde(default)]
     pub coupee: bool,
+    /// Arrêtée parce qu'elle tournait en rond.
+    #[serde(default)]
+    pub doute: bool,
+    #[serde(default)]
+    pub hesitations: usize,
     /// Longueur qui était permise ; 0 dans les journaux d'avant le 30/12.
     #[serde(default)]
     pub limite: usize,
@@ -364,6 +379,8 @@ pub fn passer(
             triche: false,
             debut: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
             coupee: false,
+            doute: false,
+            hesitations: 0,
             limite: modele.limite(e),
             jetons: 0,
             duree: 0.0,
@@ -375,6 +392,8 @@ pub fn passer(
         match modele.repondre(e) {
             Ok(rep) => {
                 r.coupee = rep.coupee;
+                r.doute = rep.doute;
+                r.hesitations = rep.hesitations;
                 r.jetons = rep.jetons;
                 r.duree = rep.duree;
                 r.lecture = rep.lecture;

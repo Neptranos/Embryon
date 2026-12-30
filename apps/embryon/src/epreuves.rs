@@ -120,6 +120,14 @@ struct Choix {
     /// Durée maximale, en heures ; le reste attend la prochaine fois.
     #[arg(long)]
     heures: Option<f64>,
+    /// Demander les raisonnements et les réponses en français, comme Jérémie parle à Embryon
+    /// (moteur d'Embryon seulement).
+    #[arg(long)]
+    francais: bool,
+    /// Arrêter une réponse qui se reprend plus de N fois : elle dit où elle bloque (moteur
+    /// d'Embryon seulement).
+    #[arg(long, value_name = "N")]
+    doutes_max: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -402,7 +410,11 @@ impl Salle {
         let rapport = f.with_extension("md");
         // Récrit après chaque question : un arrêt forcé laisse un rapport à jour.
         let tenir = || -> Result<(Examen, String)> {
-            let e = Examen::lire(&f)?;
+            let mut e = Examen::lire(&f)?;
+            // Les réponses d'avant ce compte, ou données par llama-server.
+            for r in e.resultats.iter_mut().filter(|r| r.hesitations == 0) {
+                r.hesitations = embryon_llm::doutes(&r.reponse);
+            }
             let mut absences = self.absences.clone();
             if e.resultats.len() < self.epreuves.len() {
                 absences.push(format!(
@@ -504,7 +516,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
             }
         }
     }
-    let session = model.chat(
+    let mut session = model.chat(
         &SessionOptions {
             n_ctx: CONTEXTE,
             ..SessionOptions::default()
@@ -512,6 +524,7 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
         "",
         temperature,
     )?;
+    session.arreter_les_doutes(a.choix.doutes_max);
     // Chargé seulement si des questions s'en servent : il prend de la mémoire.
     let vision = match lecteur {
         Some(f) if salle.epreuves.iter().any(|e| !e.images.is_empty()) => Some(model.vision(&f)?),
@@ -525,6 +538,8 @@ fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> 
         actif: None,
         fichier: nom,
         reflexion,
+        francais: a.choix.francais,
+        doutes_max: a.choix.doutes_max,
     };
     salle.passer(cfg, &mut m, a.choix.limite(1.0))
 }
@@ -538,7 +553,14 @@ struct Local<'m> {
     actif: Option<usize>,
     fichier: String,
     reflexion: usize,
+    francais: bool,
+    doutes_max: Option<usize>,
 }
+
+/// Consigne ajoutée par `--francais`.
+const EN_FRANCAIS: &str = " Rédige tout en français : ton raisonnement, tes vérifications et les \
+                           commentaires du code. Garde telle quelle la forme demandée pour la \
+                           réponse finale.";
 
 impl Modele for Local<'_> {
     fn nom(&self) -> String {
@@ -556,6 +578,8 @@ impl Modele for Local<'_> {
             reflexion: self.reflexion,
             contexte: CONTEXTE,
             temperature: self.temperature,
+            francais: self.francais,
+            doutes_max: self.doutes_max,
         }
     }
 
@@ -578,8 +602,12 @@ impl Modele for Local<'_> {
             }
             self.actif = voulu;
         }
+        let mut systeme = famille.systeme().to_owned();
+        if self.francais {
+            systeme.push_str(EN_FRANCAIS);
+        }
         self.session
-            .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
+            .preparer(&systeme, &[], Vec::new(), self.reflexion);
         let (debut, avant) = (Instant::now(), crate::pauses::total());
         let max = self.limite(e);
         let (texte, s) = if e.images.is_empty() {
@@ -596,6 +624,8 @@ impl Modele for Local<'_> {
         // La carte est mise en pause en suspendant ce programme.
         let pause = crate::pauses::total() - avant;
         Ok(Reponse {
+            hesitations: embryon_llm::doutes(&texte),
+            doute: s.doute,
             texte,
             jetons: s.gen_tokens,
             duree: debut.elapsed().as_secs_f64(),
