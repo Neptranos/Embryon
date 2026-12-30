@@ -493,6 +493,7 @@ fn dossier_webview(cfg: &Config) -> std::path::PathBuf {
 
 fn main() {
     embryon_core::preparer_portable();
+    std::thread::spawn(|| embryon_core::effacer_restes(&std::env::temp_dir()));
     let use_reflex = std::env::args().any(|a| a == "--reflex");
     let commandes: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![

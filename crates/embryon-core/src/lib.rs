@@ -8,8 +8,8 @@ pub mod reglages;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{
-    preparer_portable, AvatarConfig, BrowserConfig, Coeur, Config, EspritConfig, EvolutionConfig,
-    MemoryConfig, ModelSpec, PerceptionConfig,
+    effacer_restes, preparer_portable, AvatarConfig, BrowserConfig, Coeur, Config, EspritConfig,
+    EvolutionConfig, MemoryConfig, ModelSpec, PerceptionConfig,
 };
 
 /// Charte par défaut (copiée dans le coffre à sa création, modifiable ensuite).

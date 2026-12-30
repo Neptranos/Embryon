@@ -555,6 +555,32 @@ pub fn preparer_portable() {
     std::env::set_var("EMBRYON_HOME", &d);
 }
 
+/// Efface ce qu'Embryon a laissé dans le dossier temporaire en s'arrêtant de force : des images
+/// et des sons tirés de médias joints, en clair. Un jour de délai : un autre essai peut tourner.
+pub fn effacer_restes(tmp: &Path) -> usize {
+    let vieux = |e: &std::fs::DirEntry| {
+        e.metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|a| a > std::time::Duration::from_secs(86_400))
+    };
+    std::fs::read_dir(tmp)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("embryon-") && vieux(e))
+        .filter(|e| {
+            // Un lien n'est pas suivi : seul un vrai dossier est vidé.
+            match e.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(e.path()).is_ok(),
+                Ok(t) if t.is_file() => std::fs::remove_file(e.path()).is_ok(),
+                _ => false,
+            }
+        })
+        .count()
+}
+
 /// Dossier racine par défaut : `%LOCALAPPDATA%\Embryon` sous Windows,
 /// `~/.local/share/Embryon` sous Linux. Surchargé par `EMBRYON_HOME`.
 /// Les scripts Windows (`scripts/windows/commun.ps1`) utilisent le même chemin.
@@ -869,5 +895,25 @@ mod tests {
             d.join("experts").join("second-niveau")
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restes_effaces_sans_toucher_au_reste() {
+        let d = std::env::temp_dir().join(format!("test-restes-{}", std::process::id()));
+        let vieux = std::time::SystemTime::now() - std::time::Duration::from_secs(200_000);
+        for n in ["embryon-media-1", "embryon-media-2", "autre"] {
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        for n in ["embryon-media-1", "autre"] {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(d.join(n))
+                .unwrap();
+            f.set_modified(vieux).unwrap();
+        }
+        assert_eq!(effacer_restes(&d), 1);
+        assert!(d.join("embryon-media-2").exists() && d.join("autre").exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
