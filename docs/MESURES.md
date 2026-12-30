@@ -176,6 +176,9 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 | 24 000 | 256 | non fiable (pauses) | 43 → 55 |
 | 24 000 | 512 | référence arrêtée à 100 °C | 55 avec |
 
+- Lecture en temps compté par la carte (512 derniers tokens, un seul passage ; un plafond, pas la vitesse vécue) :
+  à 16 000, 200 → 676 tokens/s par 256 et 217 → 801 par 512 ; à 24 000, 144 → 519 par 256, et 615 par 512 avec réglage.
+  Temps d'attention à 16 000 : tête 512, 1 972 → 427 ms ; tête 256, 295 → 34 ms.
 - Justesse (`test-backend-ops`, `FLASH_ATTN_EXT`) : tête 512, 41 sur 41 ; tête 256, 145 sur 145.
 - Watts inchangés, point chaud de 92 à 95 °C dans les deux cas.
 - Lots de 512 : carte à 14 129 Mo à vide, 14 480 à 16 000, 14 579 à 24 000, sans le petit modèle ni la fenêtre.
