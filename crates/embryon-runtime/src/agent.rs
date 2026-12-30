@@ -512,6 +512,8 @@ const PLACE_CONTEXTE: usize = 950 << 20;
 /// En dessous, il faut rendre de la place : le contexte d'abord, s'il suffit. Un autre programme
 /// prend parfois 200 Mo d'un coup (30/12), et une carte pleine fait tomber le pilote.
 const PLACE_SERREE: usize = 750 << 20;
+/// Après une réponse, on n'attend pas deux minutes de calme en dessous de cette place.
+const PLACE_URGENTE: usize = 700 << 20;
 /// Place à retrouver quand des experts partent en mémoire vive : de quoi rouvrir tout le
 /// contexte et rester loin de `PLACE_SERREE`.
 const PLACE_VOULUE: usize = 1_300 << 20;
@@ -1601,6 +1603,10 @@ fn run(
             let mut expert_actif: Option<usize> = None;
             let mut carte_pleine = 0u32;
             let mut carte_vue = Instant::now();
+            // Place à regarder tout de suite : contexte neuf, ou réponse qui vient de finir.
+            let mut a_verifier = true;
+            let mut depuis_ouverture = 0u32;
+            let mut urgence = false;
             let minute = Duration::from_secs(60);
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
@@ -1741,8 +1747,21 @@ fn run(
                     }
                     continue;
                 }
+                if std::mem::take(&mut a_verifier) && spec.n_gpu_layers > 0 {
+                    let seuil = if depuis_ouverture < 2 {
+                        PLACE_SERREE
+                    } else {
+                        PLACE_URGENTE
+                    };
+                    if engine.gpu_free_memory().is_some_and(|l| l < seuil) {
+                        urgence = true;
+                        carte_pleine = carte_pleine.max(1);
+                    }
+                }
                 let envie = disc.eveil.as_ref().and_then(Eveil::attente);
-                let req = match rx.recv_timeout(if scans.is_empty() {
+                let req = match rx.recv_timeout(if urgence {
+                    Duration::from_secs(1)
+                } else if scans.is_empty() {
                     envie.unwrap_or(minute).min(minute)
                 } else {
                     Duration::from_millis(200)
@@ -1754,7 +1773,7 @@ fn run(
                         if !signaux.debut_fond() {
                             continue;
                         }
-                        if !scans.is_empty() {
+                        if !scans.is_empty() && !urgence {
                             if let Some(i) = expert_actif.take() {
                                 session.clear_lora(&mut experts[i].1)?;
                             }
@@ -1789,7 +1808,7 @@ fn run(
                         if let Some(e) = disc
                             .eveil
                             .as_mut()
-                            .filter(|e| e.attente().is_some_and(|a| a.is_zero()))
+                            .filter(|e| !urgence && e.attente().is_some_and(|a| a.is_zero()))
                         {
                             // Sa naissance : personne ne parle, elle choisit la suite.
                             let choix =
@@ -1826,6 +1845,7 @@ fn run(
                             }
                         }
                         dernier_fond = Instant::now();
+                        urgence = false;
                         let calme = derniere_activite.elapsed();
                         // Le second niveau ne garde pas sa mémoire quand on ne s'en sert plus.
                         if calme >= Duration::from_secs(5 * 60) {
@@ -1912,6 +1932,8 @@ fn run(
                             let copie = session.sauver();
                             drop(session);
                             ctx_max = taille;
+                            a_verifier = true;
+                            depuis_ouverture = 0;
                             session = ouvrir_session(&model, &mut ctx_max)?;
                             n_ctx = Some(ctx_max);
                             session.set_stop(Some(Arc::clone(&signaux.stop)));
@@ -2140,6 +2162,8 @@ fn run(
                                     session.acceleree()
                                 );
                             }
+                            a_verifier = true;
+                            depuis_ouverture += 1;
                             // Quand il écrit sans pause, la carte se remplit sans temps mort pour
                             // le voir : la mesure compte ici aussi, et la place sera faite dès
                             // la première minute de calme.

@@ -324,9 +324,10 @@ pub fn ram_libre() -> Option<usize> {
 const ECART_WINDOWS: usize = 600 << 20;
 
 /// Taille du contexte selon la mémoire libre de la carte **une fois le modèle chargé**.
-/// Mesuré sur la RX 6900 XT : 16K prend ~450 Mo, 32K ~700, à vitesse égale. Il doit rester
-/// ~900 Mo : les calculs en prennent ~200 de plus par moments, les autres programmes jusqu'à
-/// 400, et une carte pleine fait tomber le pilote. Le contexte passe avant l'assistant
+/// Mesuré sur la RX 6900 XT le 30/12 : ouvrir 32K prend 696 Mo, le premier calcul 252 de plus et
+/// la première minute de conversation une centaine. Il doit rester 800 Mo : une carte pleine fait
+/// tomber le pilote. Le placement des couches ([`crate::placement`]) vise cette place avant
+/// le chargement ; les paliers ne servent que s'il n'a pas pu la faire. Le contexte passe avant l'assistant
 /// d'écriture : se souvenir de la discussion compte plus que la vitesse. L'agent rend ou
 /// reprend de la place ensuite, selon ce qui est libre. Passer de 32K à 24K ne rend
 /// que 90 Mo (mesuré le 30/12) : 32K dès que possible.
@@ -334,9 +335,9 @@ const ECART_WINDOWS: usize = 600 << 20;
 pub fn taille_auto(libre: Option<usize>) -> u32 {
     const MO: usize = 1 << 20;
     match libre {
-        Some(l) if l >= 1_550 * MO => 32_768,
-        Some(l) if l >= 1_460 * MO => 24_576,
-        Some(l) if l >= 1_370 * MO => 16_384,
+        Some(l) if l >= 1_850 * MO => 32_768,
+        Some(l) if l >= 1_760 * MO => 24_576,
+        Some(l) if l >= 1_670 * MO => 16_384,
         _ => 8_192,
     }
 }
@@ -604,10 +605,10 @@ mod tests {
     fn taille_du_contexte() {
         assert_eq!(taille_auto(None), 8192);
         assert_eq!(taille_auto(Some(1 << 30)), 8192);
-        assert_eq!(taille_auto(Some(1_400 << 20)), 16_384);
+        assert_eq!(taille_auto(Some(1_700 << 20)), 16_384);
         assert_eq!(taille_auto(Some(6 << 30)), 32_768);
-        // Ouvrir 32K prend environ 750 Mo : il doit rester 800 Mo réels.
-        assert_eq!(taille_auto(Some(1_600 << 20)), 32_768);
-        assert_eq!(taille_auto(Some(1_500 << 20)), 24_576);
+        // Ouvrir 32K et s'en servir prend environ 1 050 Mo : il doit rester 800 Mo réels.
+        assert_eq!(taille_auto(Some(1_900 << 20)), 32_768);
+        assert_eq!(taille_auto(Some(1_800 << 20)), 24_576);
     }
 }

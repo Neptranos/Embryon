@@ -809,11 +809,13 @@ la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, sou
   500 Mo pendant deux minutes, le contexte baisse d'un palier (90 Mo) si les paliers suffisent. Sinon il reste entier et trois
   couches d'experts passent en mémoire vive (environ 1 Go, mais écriture plus lente), jusqu'à ce que la place revienne.
 
-**Marge sur la carte relevée.** Avec un autre programme gourmand, le contexte de 32 768 montait la carte
-à 15 803 Mo. Il faut maintenant 1 550 Mo libres avant de l'ouvrir (il en reste environ 800 ensuite), et
-la baisse commence sous 750 Mo au lieu de 500. Quand raccourcir le contexte ne suffit pas, seules les
-couches d'experts nécessaires pour retrouver 1 300 Mo vont en mémoire vive, au lieu de trois d'office.
-Tout revient quand la place revient. La vitesse avec ces couches en mémoire vive reste à mesurer.
+**Marge sur la carte.** ProtonVPN peut prendre 3 Go. 32K coûte alors 1 050 Mo et non 750 : 696 à
+l'ouverture, 252 au premier calcul, une centaine dans la première minute. Passer à 24K n'en rend que 90,
+donc raccourcir le contexte ne suffit pas. Dès le chargement, les couches d'experts nécessaires (une ou
+deux) vont en mémoire vive pour garder 800 Mo libres avec 32K ; carte dégagée, rien ne change. Juste
+après l'ouverture et la première réponse, une place sous 750 Mo est corrigée en une seconde, sans
+attendre deux minutes de calme ; ensuite, sous 700 Mo après une réponse. Tout revient quand la place
+revient. Vitesse avec ces couches en mémoire vive : à mesurer.
 
 **Un message n'attend plus la fin d'une pensée de fond.** La lecture d'une consigne « à part » ne
 regardait pas l'arrêt : seule l'écriture s'interrompait. Elle s'arrête maintenant entre deux lots.

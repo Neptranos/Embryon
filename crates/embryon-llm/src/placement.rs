@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use llama_cpp_2::gguf::GgufContext;
 
 const MO: u64 = 1 << 20;
-/// Place qui suffit à côté du modèle : petit contexte (480 Mo) et calculs, avec 800 Mo réels encore libres.
-const PLACE_SERREE: u64 = 1_370 * MO;
+/// Place qui suffit à côté du modèle : le contexte de 32K, ses calculs et la première minute de
+/// conversation en prennent 1 050 (30/12), et il doit rester 800 Mo réels. Une ou deux couches
+/// en mémoire vive coûtent moins qu'une mémoire de conversation coupée.
+const PLACE_SERREE: u64 = 1_900 * MO;
 /// Place visée quand des couches vont de toute façon en mémoire vive.
 const PLACE_A_L_AISE: u64 = 2_200 * MO;
 /// Mémoire vive à laisser au reste (Windows, voix, navigateur) quand on y met des experts.
@@ -197,7 +199,7 @@ mod tests {
     fn experts_en_ram_seulement_s_il_le_faut() {
         let g = gemma4();
         // Bureau et fenêtre ouverts, sans navigateur : tout tient sur la carte.
-        assert_eq!(couches(&g, 14_170), 0);
+        assert_eq!(couches(&g, 14_400), 0);
         // Avec un navigateur (~750 Mo) : quelques couches en RAM.
         assert_eq!(couches(&g, 13_420), 4);
         // Pas de carte : jamais.
@@ -208,7 +210,7 @@ mod tests {
         let ram =
             |mo: u64| g.couches_en_ram(Some((13_420 * MO) as usize), Some((mo * MO) as usize));
         assert_eq!(ram(8_000), 4);
-        assert_eq!(ram(2_100), 1);
+        assert_eq!(ram(2_100), 3);
 
         let q = qwen4();
         assert_eq!(q.experts.len(), 40, "la couche MTP ne compte pas");
