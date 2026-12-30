@@ -414,7 +414,9 @@ pub fn extraire(reponse: &str, langages: &[&str]) -> String {
             Some((etiquette, corps)) => {
                 if t.starts_with("```") {
                     let (e, c) = (std::mem::take(etiquette), std::mem::take(corps));
-                    if langages.contains(&e.as_str()) {
+                    if c.trim_end().ends_with("\n[…]") {
+                        // Bloc inachevé, fermé par le moteur quand le modèle tournait en rond.
+                    } else if langages.contains(&e.as_str()) {
                         bon = Some(c);
                     } else if e.is_empty() {
                         nu = Some(c);
@@ -739,6 +741,9 @@ mod tests {
         assert_eq!(extraire(r, &["python"]), "x = 2\n");
         assert_eq!(extraire("```\nx\n```", &["python"]), "x\n");
         assert_eq!(extraire("x = 3", &["python"]), "x = 3");
+        // Bloc inachevé fermé par le moteur : le précédent, complet, reste la réponse.
+        let r = "```python\nx = 2\n```\nWait.\n```python\nx = \n[…]\n```\n\nJe tourne en rond.";
+        assert_eq!(extraire(r, &["python"]), "x = 2\n");
     }
 
     #[test]

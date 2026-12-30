@@ -1387,7 +1387,8 @@ impl<'m> ChatSession<'m> {
                 if answer.ends_with('\n') || gen >= depuis + FIN_DE_LIGNE {
                     tracing::info!("réponse arrêtée après {gen} tokens : elle tourne en rond");
                     let bloc = if answer.matches("```").count() % 2 == 1 {
-                        "\n```"
+                        // Le bloc est inachevé : le dire, il ne doit pas passer pour la réponse.
+                        "\n[…]\n```"
                     } else {
                         ""
                     };
