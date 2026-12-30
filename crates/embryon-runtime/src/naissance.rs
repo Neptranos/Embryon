@@ -19,17 +19,22 @@ use crate::outils::{ToolBox, ToolOutput};
 
 /// Silence avant qu'elle se demande ce qu'elle a envie de faire.
 const SILENCE: Duration = Duration::from_secs(20);
-/// Éveillée depuis ce temps, elle fait le point au prochain silence, quoi qu'elle ignore encore.
-const ASSEZ_LONG: Duration = Duration::from_secs(15 * 60);
-/// Éveillée depuis ce temps, sa naissance finit, sans bilan ni silence : le filet qui ne dépend
-/// de rien d'autre. Le chemin ordinaire (`ASSEZ_LONG`, puis six bilans au plus) finit avant.
-const LIMITE: Duration = Duration::from_secs(40 * 60);
-/// Passé la limite, un message en attente ne la retient plus au-delà de ce temps.
-const SURSIS: Duration = Duration::from_secs(5 * 60);
+/// Silence qui suffit pour faire le point ou finir : cela ne s'entend pas, et s'il reparle, le
+/// bilan s'arrête.
+const CALME: Duration = Duration::from_secs(10);
+/// Éveillée depuis ce temps, elle fait le point au prochain calme, quoi qu'elle ignore encore ;
+/// si elle sait l'essentiel, sa naissance finit. Jérémie la veut en cinq minutes environ.
+const ASSEZ_LONG: Duration = Duration::from_secs(4 * 60);
+/// Éveillée depuis ce temps, sa naissance finit au premier calme, sans bilan. Le chemin
+/// ordinaire (`ASSEZ_LONG`, puis quatre bilans au plus) finit avant.
+const LIMITE: Duration = Duration::from_secs(12 * 60);
+/// Passé la limite, une conversation sans aucune pause la retient encore ce temps, pas plus :
+/// le filet qui ne dépend de rien d'autre.
+const SURSIS: Duration = Duration::from_secs(8 * 60);
 /// Entre deux essais de finir, si le coffre refuse d'écrire.
 const REESSAI: Duration = Duration::from_secs(60);
 /// Entre deux bilans.
-const ENTRE_BILANS: Duration = Duration::from_secs(3 * 60);
+const ENTRE_BILANS: Duration = Duration::from_secs(60);
 /// Caractères lus ou écoutés par seconde : le temps qu'il finisse sa réponse à elle.
 const RYTHME: u64 = 14;
 
@@ -139,6 +144,10 @@ pub struct Eveil {
     en_cours: Option<String>,
     /// Prochain bilan, dès qu'elle en connaît assez.
     bilan_a: Instant,
+    /// Personne ne parle plus à partir d'ici, si rien ne se dit d'ici là.
+    calme_a: Instant,
+    /// Son bilan a suffi, mais il a reparlé avant qu'elle écrive son premier souvenir.
+    prete: bool,
     /// Bilans déjà faits.
     bilans: naissance::Bilans,
     /// Temps éveillé déjà compté jusqu'ici ; `None` : rien à compter.
@@ -186,6 +195,8 @@ impl Eveil {
             prises: 0,
             en_cours: None,
             bilan_a: maintenant,
+            calme_a: maintenant,
+            prete: false,
             ignore: Vec::new(),
             faites: Vec::new(),
             percus: Default::default(),
@@ -256,7 +267,11 @@ impl Eveil {
 
     /// Dans combien de temps sa naissance doit finir quoi qu'il manque.
     fn avant_la_limite(&self) -> Duration {
-        let limite = LIMITE.saturating_sub(self.eveillee());
+        let eveillee = self.eveillee();
+        // Une conversation en cours n'est pas coupée, mais pas sans fin.
+        let limite = (LIMITE.saturating_sub(eveillee))
+            .max(self.calme_a.saturating_duration_since(Instant::now()))
+            .min((LIMITE + SURSIS).saturating_sub(eveillee));
         let reessai =
             (self.fin_essayee).map_or(Duration::ZERO, |f| REESSAI.saturating_sub(f.elapsed()));
         limite.max(reessai)
@@ -393,7 +408,8 @@ impl Eveil {
     pub fn il_parle(&mut self, memory: &Memory, message: bool) -> Result<bool> {
         self.silence = Instant::now();
         self.prochain = self.silence + SILENCE;
-        self.bilan_a = self.bilan_a.max(self.prochain);
+        self.calme_a = self.silence + CALME;
+        self.bilan_a = self.bilan_a.max(self.calme_a);
         self.prises = 0;
         self.faites.clear();
         self.en_cours = None;
@@ -412,9 +428,10 @@ impl Eveil {
     /// Elle a répondu : le temps de la lire ou de l'écouter, puis un silence.
     pub fn elle_a_parle(&mut self, texte: &str) {
         let lecture = Duration::from_secs(texte.chars().count() as u64 / RYTHME);
-        let lu = Instant::now() + lecture + SILENCE;
-        self.prochain = self.prochain.max(lu);
-        self.bilan_a = self.bilan_a.max(lu);
+        let lu = Instant::now() + lecture;
+        self.prochain = self.prochain.max(lu + SILENCE);
+        self.calme_a = self.calme_a.max(lu + CALME);
+        self.bilan_a = self.bilan_a.max(self.calme_a);
     }
 
     /// Dans combien de temps se demander ce qu'elle veut faire (`None` : pas de naissance).
@@ -538,22 +555,27 @@ impl Eveil {
         let mut pas = pas.unwrap_or_default();
         // Son mot en passant ne suffit pas, et son oubli ne doit pas la retenir : on lui demande.
         let a_faire = self.connait_assez() && Instant::now() >= self.bilan_a;
-        if (pas.finie || a_faire) && !arret.load(Ordering::SeqCst) {
+        if self.prete && a_faire {
+            pas.finie = true;
+        } else if (pas.finie || a_faire) && !arret.load(Ordering::SeqCst) {
             let dit = pas.finie;
+            let assez_long = self.eveillee() >= ASSEZ_LONG;
             let (finie, ignore) = naissance::faire_le_point(
                 memory,
                 &paroles,
                 &mut self.bilans,
                 dit,
+                assez_long,
                 &mut |i, max| penser(session, charte, i, max, arret),
             )?;
             pas.finie = finie;
+            self.prete = finie;
             // Sans réponse (il a parlé), ce sera redemandé bientôt.
             self.bilan_a = Instant::now()
-                + if ignore.is_some() {
+                + if ignore.is_some() && !finie {
                     ENTRE_BILANS
                 } else {
-                    SILENCE
+                    CALME
                 };
             if let Some(mut i) = ignore {
                 if !self.connait_son_prenom() {
@@ -742,9 +764,9 @@ mod tests {
         // Personne ne répond : elle ne reparlera que dans une demi-heure.
         e.prochain = Instant::now() + Duration::from_secs(1800);
         e.bilan_a = Instant::now() + ENTRE_BILANS;
-        // Au plus tard, le point de ses quinze minutes.
-        let quinze = ASSEZ_LONG - Duration::from_secs(5)..=ASSEZ_LONG;
-        assert!(quinze.contains(&e.attente().unwrap()));
+        // Au plus tard, le premier point.
+        let point = ASSEZ_LONG - Duration::from_secs(5)..=ASSEZ_LONG;
+        assert!(point.contains(&e.attente().unwrap()));
         // Elle connaît l'essentiel : le bilan, lui, garde son rythme.
         e.etat.prenom = Some("Camille".into());
         for i in 0..naissance::ASSEZ_VU {
@@ -772,7 +794,7 @@ mod tests {
         // Il parle : lui d'abord.
         e.bilan_a = Instant::now();
         e.il_parle(&m, true).unwrap();
-        assert!(e.attente().unwrap() > SILENCE / 2);
+        assert!(e.attente().unwrap() > CALME / 2);
     }
 
     /// Chaque chose qui peut manquer, seule : la fin arrive quand même.
@@ -791,7 +813,7 @@ mod tests {
         assert!(!e.doit_finir(false), "elle dort : rien ne court");
         assert!(e.il_parle(&m, true).unwrap());
 
-        // Prénom jamais donné, silence total : le point vient à quinze minutes pile.
+        // Prénom jamais donné, silence total : le point vient à l'heure pile.
         e.prochain = Instant::now() + Duration::from_secs(3600);
         e.bilan_a = Instant::now();
         e.etat.eveillee_s = ASSEZ_LONG.as_secs() - 60;
@@ -804,12 +826,22 @@ mod tests {
         e.etat.eveillee_s = ASSEZ_LONG.as_secs();
         assert!(e.connait_assez() && e.attente().unwrap().is_zero());
 
-        // Conversation sans aucun silence : chaque message repousse le point, pas la limite.
+        // Son bilan a suffi, puis il reparle : au prochain calme, elle finit sans le refaire.
+        e.prete = true;
+        e.il_parle(&m, true).unwrap();
+        assert!(e.prete && !e.attente().unwrap().is_zero());
+
+        // Conversation sans aucun silence : la limite attend une pause, mais pas sans fin.
         naissance::compter_eveil(&m, LIMITE.as_secs()).unwrap();
         e.relire(&m).unwrap();
         e.il_parle(&m, true).unwrap();
+        assert!(!e.doit_finir(false) && !e.attente().unwrap().is_zero());
+        e.elle_a_parle(&"mot ".repeat(100));
+        assert!(e.attente().unwrap() > CALME, "le temps de la lire");
+        e.calme_a = Instant::now();
         assert!(e.doit_finir(false) && e.attente().unwrap().is_zero());
         assert!(!e.doit_finir(true), "son message d'abord");
+        e.il_parle(&m, true).unwrap();
         naissance::compter_eveil(&m, SURSIS.as_secs()).unwrap();
         e.relire(&m).unwrap();
         assert!(e.doit_finir(true), "mais pas sans fin");

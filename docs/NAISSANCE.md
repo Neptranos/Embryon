@@ -38,8 +38,12 @@ ni pourquoi, ni avec qui, et veut le comprendre.
    6 extraits. Si deux voix se mêlent, elle demande au lieu de deviner.
 6. **Elle décide quand c'est fini**, au plus tard avant sa première nuit, et écrit elle-même son
    premier souvenir. Sa charte reprend alors sa place. Son seul mot en passant ne suffisait pas : quand elle
-   connaît le prénom et quatre choses (ou qu'elle est éveillée depuis un quart d'heure), elle fait le point (qui, où, avec qui, pourquoi). Si elle a une réponse à
-   tout, c'est fini ; une question ouverte la retient deux fois, pas plus, et le sixième point est le dernier. Ce qu'elle ignore guide la suite.
+   connaît le prénom et quatre choses, ou qu'elle est éveillée depuis 4 minutes, elle fait le point au premier
+   calme de 10 secondes (qui, où, avec qui, pourquoi). Si elle a une réponse à tout, c'est fini, donc vers 5 minutes
+   quand Jérémie lui parle. Sinon, ce qu'elle ignore guide la suite, et elle refait le point chaque minute, quatre
+   fois au plus. S'il continue à parler, elle continue : rien n'est coupé. Filet : à 12 minutes, elle finit à la
+   première pause, et à 20 minutes sans aucune pause, entre deux réponses. Ce qui reste ouvert, elle le découvre
+   les jours suivants.
 
 Pendant l'éveil, un long silence n'endort pas son écoute (la veille demandée marche toujours), et le coffre est
 sauvegardé toutes les cinq minutes s'il a changé. Après deux prises de parole sans réponse, elle s'espace (1, 2,

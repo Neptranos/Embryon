@@ -675,7 +675,7 @@ fn la_naissance_finit_toujours() {
         e.agent.send(Request::Stop);
         std::thread::sleep(Duration::from_millis(500));
         e.fermer();
-        // Quarante minutes éveillée, sans rien savoir de l'essentiel.
+        // Bien plus longtemps éveillée que la limite, sans rien savoir de l'essentiel.
         {
             let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
             let m = embryon_memory::Memory::open(&v).unwrap();

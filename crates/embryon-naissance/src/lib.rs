@@ -41,10 +41,10 @@ pub const BILAN_JETONS: usize = 300;
 /// Choses explorées avant de lui demander si elle sait l'essentiel.
 pub const ASSEZ_VU: usize = 4;
 /// Bilans complets après lesquels une question restante ne retient plus la naissance.
-const BILANS_MAX: u32 = 3;
+const BILANS_MAX: u32 = 2;
 /// Bilans en tout, même incomplets : elle n'ose pas toujours dire qu'elle sait, et elle
 /// continuera d'apprendre une fois née.
-const BILANS_EN_TOUT: u32 = 6;
+const BILANS_EN_TOUT: u32 = 4;
 /// Bilans déjà faits : (complets, en tout).
 pub type Bilans = (u32, u32);
 /// Jetons au plus pour retrouver un prénom.
@@ -326,13 +326,15 @@ pub fn prochain_pas(
 
 /// Sait-elle l'essentiel ? Une question à part, plus sûre que son seul mot en passant.
 /// `bilans` : ceux qui n'ont pas suffi ; `elle_le_dit` : elle
-/// vient d'estimer que c'est fini. Rend vrai si la naissance peut se terminer, et ce qu'elle dit
+/// vient d'estimer que c'est fini ; `assez_long` : éveillée depuis assez longtemps pour qu'une
+/// question ouverte attende la suite de sa vie. Rend vrai si la naissance peut se terminer, et ce qu'elle dit
 /// ignorer encore (`None` : pas de réponse, interrompue ou illisible).
 pub fn faire_le_point(
     m: &Memory,
     paroles: &[Parole],
     bilans: &mut Bilans,
     elle_le_dit: bool,
+    assez_long: bool,
     penser: &mut Penser<'_>,
 ) -> Result<(bool, Option<Vec<&'static str>>)> {
     let Some(mut n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
@@ -354,7 +356,8 @@ pub fn faire_le_point(
     n.bilans = *bilans;
     ecrire(m, &n)?;
     let fini = bilans.1 >= BILANS_EN_TOUT
-        || complet && (elle_le_dit || b.manque.trim().is_empty() || bilans.0 >= BILANS_MAX);
+        || complet
+            && (elle_le_dit || assez_long || b.manque.trim().is_empty() || bilans.0 >= BILANS_MAX);
     // Jamais ses mots : le journal de l'application n'est pas chiffré.
     tracing::info!(
         "naissance, le point : lisible {lisible}, ignore {ignore:?}, question ouverte {}, elle le dit {elle_le_dit}, \
@@ -648,7 +651,7 @@ mod tests {
         eveiller(&m, t(10, 0)).unwrap();
         let mut bilans = (0, 0);
         let mut point = |r: &str, dit: bool| {
-            faire_le_point(&m, &[], &mut bilans, dit, &mut |_, _| Ok(r.into()))
+            faire_le_point(&m, &[], &mut bilans, dit, false, &mut |_, _| Ok(r.into()))
                 .unwrap()
                 .0
         };
@@ -665,9 +668,17 @@ mod tests {
         );
         assert!(point(&sait.replace('X', ""), false));
         assert_eq!(bilans, (4, 5));
+        let mut n = (0, 0);
+        let mut tard = |r: &str| {
+            faire_le_point(&m, &[], &mut n, false, true, &mut |_, _| Ok(r.into()))
+                .unwrap()
+                .0
+        };
+        assert!(!tard(ignore), "l'heure ne remplace pas l'essentiel");
+        assert!(tard(sait), "une question ouverte attendra");
         let mut jamais_sure = |_: &str, _: usize| -> Result<String> { Ok(ignore.into()) };
         let mut n = (0, 0);
-        let mut faire = || faire_le_point(&m, &[], &mut n, false, &mut jamais_sure).unwrap();
+        let mut faire = || faire_le_point(&m, &[], &mut n, false, true, &mut jamais_sure).unwrap();
         for _ in 1..BILANS_EN_TOUT {
             assert_eq!(
                 faire(),
@@ -682,13 +693,9 @@ mod tests {
         );
         let mut n = (0, 0);
         let mut illisible = || {
-            faire_le_point(
-                &m,
-                &[],
-                &mut n,
-                false,
-                &mut |_, _| Ok("Je suis moi.".into()),
-            )
+            faire_le_point(&m, &[], &mut n, false, true, &mut |_, _| {
+                Ok("Je suis moi.".into())
+            })
             .unwrap()
             .0
         };

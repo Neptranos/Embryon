@@ -927,4 +927,7 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Filet : à quarante minutes d'éveil (fenêtre fermée non comprise), la naissance finit sans bilan, sans silence et sans
   prénom. Son premier souvenir n'est alors pas interrompu ; si le modèle ne répond pas, il est fait des faits du coffre.
 - Prénom toujours inconnu à la fin : elle le demande une fois.
+- Raccourcie ensuite à la demande de Jérémie (« moins de 5 minutes ») : point dès 4 minutes au lieu de 15, chaque minute au
+  lieu de 3, quatre au plus au lieu de six, et une question ouverte ne la retient plus après 4 minutes. Filet à 12 minutes au
+  lieu de 40, à la première pause, ou à 20 sans aucune pause. Pas encore essayé avec le vrai modèle.
 - Tests : prénom jamais donné, réponse coupée, conversation sans pause, silence total, bilan illisible, réouverture.
