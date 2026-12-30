@@ -1065,7 +1065,7 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - `apps/embryon-ui/src/boite_noire.rs` écrit `journaux/boite-noire.jsonl` : un relevé par minute quand elle
   travaille, un toutes les dix minutes au repos (point chaud, watts, fréquence, ventilateurs, mémoire de la carte
   et mémoire vive : plus bas et plus haut), puis une ligne par réponse, outil, alerte, ralentissement ou panne.
-  Deux fichiers de 10 Mo au plus. Aucun texte venu d'ailleurs : une alerte n'y laisse que son lieu dans le code.
+  Deux fichiers de 20 Mo au plus : un seul couvre un mois de travail sans repos. Aucun texte venu d'ailleurs : une alerte n'y laisse que son lieu dans le code.
   Un arrêt brutal se voit au démarrage suivant (`derniere_fois_bien_fermee`). Le bouton pour en faire un seul
   fichier reste à écrire.
 - Une coupure de parole signalée moins de 0,3 s après une demande est celle que la demande a causée : elle
@@ -1084,3 +1084,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   chacune des 40 parts du cache garde 16 blocs de 32, soit 19 200 tokens, et passe alors à 8 lignes par bloc.
   Le groupement est désactivé pour les têtes de 512 sur RDNA2 (`build.rs`). Cause lue dans le code, à confirmer sur
   la carte avec `GGML_VK_FA_QTOK_FOLD_DISABLE=1`.
+  Confirmé sur la carte (un essai de chaque côté) : sans ce groupement, 57 à 60 tokens/s au lieu de 44 à 48 au-delà
+  de 19 500 tokens, et 2,7 à 2,9 J par token au lieu de 3,9 à 4,4.
+- Assistant d'écriture (`rentable.rs`) : il s'arrêtait pour tout le reste d'une réponse après 20 devinettes justes sur
+  51, ce qui ne prouve rien. Le seuil est maintenant mesuré pendant l'écriture (durée d'un pas avec devinette sur durée
+  sans, moins un ; environ 0,39 sur la carte, calculé), avec la marge du hasard, et l'arrêt n'est qu'une pause de 128
+  à 512 pas.
+- Conversation mise de côté : le tampon de copie avait la taille de toute la conversation et restait pris (407 Mo).
+  Plafond de 32 Mo, ou la plus grosse part si elle dépasse (`copie_par_morceaux`, `build.rs`). Vérifié sur carte
+  simulée : 196 Mo copiés aller et retour à l'identique avec un tampon de 42 Mo.

@@ -6,6 +6,7 @@
 //! message d'erreur (il peut en citer). Tout ce qui est écrit ici est un nombre, un mot choisi
 //! dans ce fichier, ou un lieu du code. Rien ne part tout seul.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,12 @@ use embryon_core::adl::PointChaud;
 use embryon_runtime::agent::Event;
 use serde_json::{json, Value};
 
-/// Au-delà, le fichier précédent est remplacé. Deux fichiers : au moins un mois.
-const TAILLE_MAX: u64 = 10 << 20;
+/// Au-delà, le fichier précédent est remplacé. Un mois sans aucun repos (43 200 relevés de 250
+/// octets, 500 réponses par jour) fait 15 Mo : le fichier plein, toujours gardé, le couvre seul.
+const TAILLE_MAX: u64 = 20 << 20;
+/// La même alerte, au même endroit, ne revient pas avant ce temps : une panne en boucle
+/// chasserait tout le reste.
+const REDITE: Duration = Duration::from_secs(60);
 /// Entre deux relevés des capteurs.
 const PAS: Duration = Duration::from_secs(10);
 /// Relevés par ligne quand elle travaille (une minute), et au repos (dix minutes).
@@ -45,6 +50,18 @@ struct Suivi {
     premier: Option<f64>,
     /// Elle a travaillé depuis la dernière ligne.
     active: bool,
+    /// Dernière fois de chaque alerte, par son lieu.
+    alertes: HashMap<String, Instant>,
+}
+
+impl Suivi {
+    fn neuve(&mut self, lieu: &str) -> bool {
+        if (self.alertes.get(lieu)).is_some_and(|t| t.elapsed() < REDITE) {
+            return false;
+        }
+        self.alertes.insert(lieu.to_owned(), Instant::now());
+        true
+    }
 }
 
 pub fn fichier(home: &Path) -> PathBuf {
@@ -287,11 +304,18 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Alertes {
     fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         let m = e.metadata();
         if *m.level() <= tracing::Level::WARN {
+            let lieu = lieu(m.file().unwrap_or("?"), m.line().unwrap_or(0));
+            let Some(b) = BOITE.get() else { return };
+            // Une alerte émise pendant que l'état est tenu ne doit pas bloquer le programme.
+            let neuve = b.etat.try_lock().map_or(true, |mut s| s.neuve(&lieu));
+            if !neuve {
+                return;
+            }
             noter(
                 "alerte",
                 json!({
                     "niveau": m.level().as_str(),
-                    "lieu": lieu(m.file().unwrap_or("?"), m.line().unwrap_or(0)),
+                    "lieu": lieu,
                 }),
             );
         }
@@ -356,6 +380,7 @@ mod tests {
         assert_eq!(v[1].1["nom"], "chercher_web");
         assert_eq!(v[2].1["ecriture_tps"], 60.0);
         assert!(v[2].1["premier_mot_s"].is_number());
+        assert!(s.neuve("a:1") && !s.neuve("a:1") && s.neuve("a:2"));
         assert_eq!(lieu(r"C:\Users\moi\x\src\a.rs", 3), "src/a.rs:3");
     }
 

@@ -446,6 +446,24 @@ fn regler_attention_rdna2(llama_src: &Path) {
     }
 }
 
+/// Embryon : la conversation mise de côté passe par un tampon aussi grand qu'elle, gardé ensuite
+/// (407 Mo à 10 000 tokens). La copie sait déjà se faire en plusieurs fois : 32 Mo suffisent.
+fn copie_par_morceaux(llama_src: &Path) {
+    const AVANT: &str = "std::min(total, (size_t) device->suballocation_block_size)";
+    const APRES: &str = "std::min(total, std::min((size_t) device->suballocation_block_size, (size_t) 32 * 1024 * 1024))";
+    let fichier = llama_src.join("ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp");
+    let source = std::fs::read_to_string(&fichier).expect("ggml-vulkan-buffers.cpp illisible");
+    if source.contains(APRES) {
+        return;
+    }
+    assert_eq!(
+        source.matches(AVANT).count(),
+        1,
+        "llama.cpp a changé : revoir copie_par_morceaux (vendor/llama-cpp-sys-2/build.rs)"
+    );
+    std::fs::write(&fichier, source.replace(AVANT, APRES)).expect("copie par morceaux non écrite");
+}
+
 /// Embryon : un contexte avec un rappel d'évaluation attend la carte après chaque morceau de
 /// calcul, même quand le rappel ne demande rien, et cela ralentit tout. Cet interrupteur le laisse
 /// installé sans rien coûter : il ne sert que pour une lecture dosée (docs/HISTORIQUE.md).
@@ -602,6 +620,7 @@ fn main() {
     let llama_src = Path::new(&manifest_dir).join("llama.cpp");
     // Embryon : sources absentes (dépôt cloné sans sous-modules) → on les récupère.
     recuperer_llama_cpp(Path::new(&manifest_dir), &llama_src);
+    copie_par_morceaux(&llama_src);
     regler_attention_rdna2(&llama_src);
     calcul_par_etapes(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");

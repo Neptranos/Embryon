@@ -16,11 +16,10 @@ use llama_cpp_2::speculative::{MtpAssistant, MtpSpeculativeParams};
 use llama_cpp_2::token::LlamaToken;
 
 use crate::engine::{Model, SessionOptions};
+use crate::rentable::Rentabilite;
 
 /// Architecture GGUF des assistants de Gemma 4.
 const ARCH: &str = "gemma4-assistant";
-/// Devinettes jugées avant de décider si elles valent leur coût.
-const ESSAI: u32 = 48;
 
 /// Le devineur branché sur une conversation.
 pub(crate) struct Predicteur<'m> {
@@ -35,6 +34,7 @@ pub(crate) struct Predicteur<'m> {
     justes: u32,
     /// Lectures faites sans devinette.
     sans: u32,
+    rentable: Rentabilite,
     /// Temps passé à deviner, à écrire, puis à montrer la suite à l'assistant.
     temps: [Duration; 3],
     /// Le compte au dernier relevé, pour ne journaliser que le morceau écrit depuis.
@@ -85,6 +85,7 @@ impl<'m> Predicteur<'m> {
             proposes: 0,
             justes: 0,
             sans: 0,
+            rentable: Rentabilite::default(),
             temps: Default::default(),
             releve: Default::default(),
         })
@@ -100,6 +101,7 @@ impl<'m> Predicteur<'m> {
         self.proposes = 0;
         self.justes = 0;
         self.sans = 0;
+        self.rentable.commencer();
         self.temps = Default::default();
         self.releve = Default::default();
     }
@@ -132,13 +134,17 @@ impl<'m> Predicteur<'m> {
         if self.devine == Some(tok) {
             self.devine = None;
             self.justes += 1;
+            self.rentable.juger(true);
             self.mtp.accept(1)?;
             return Ok(1);
         }
+        if self.devine.is_some() {
+            self.rentable.juger(false);
+        }
         self.retirer(ctx, pos)?;
-        let rentable = self.rentable();
+        let possible = self.pret && place;
         let debut = Instant::now();
-        let devine = if self.pret && place && rentable {
+        let devine = if possible && self.rentable.deviner() {
             match self.mtp.draft(pos, tok) {
                 Ok(d) => d.first().copied(),
                 Err(e) => {
@@ -165,6 +171,12 @@ impl<'m> Predicteur<'m> {
         self.temps[0] += devinee - debut;
         self.temps[1] += ecrit - devinee;
         self.temps[2] += ecrit.elapsed();
+        let duree = debut.elapsed().as_secs_f64();
+        if devine.is_some() {
+            self.rentable.avec_devinette(duree);
+        } else if possible {
+            self.rentable.sans_devinette(duree);
+        }
         if let Err(e) = &suivi {
             if self.pret {
                 tracing::warn!("l'assistant ne suit plus la conversation à {pos} : {e}");
@@ -172,11 +184,6 @@ impl<'m> Predicteur<'m> {
         }
         self.pret = suivi.is_ok();
         Ok(0)
-    }
-
-    /// Deviner coûte presque une demi-lecture : au-dessous de deux sur cinq, on y perd.
-    fn rentable(&self) -> bool {
-        self.proposes < ESSAI || self.justes * 5 >= self.proposes * 2
     }
 
     /// Le morceau écrit depuis le dernier relevé, pour le journal : une chute de vitesse au
@@ -189,10 +196,11 @@ impl<'m> Predicteur<'m> {
             |i: usize| (self.temps[i] - t[i]).as_secs_f64() * 1000.0 / f64::from((p + s).max(1));
         format!(
             "{j} devinettes justes sur {p}, {s} pas sans devinette ; par pas, deviner {:.1} ms, \
-             écrire {:.1} ms, suivre {:.1} ms",
+             écrire {:.1} ms, suivre {:.1} ms ; rentable à partir de {:.0} % de justes",
             ms(0),
             ms(1),
-            ms(2)
+            ms(2),
+            self.rentable.seuil() * 100.0
         )
     }
 
@@ -203,7 +211,11 @@ impl<'m> Predicteur<'m> {
             self.justes,
             self.proposes,
             self.sans,
-            if self.rentable() { "" } else { ", arrêtées" }
+            if self.rentable.deviner() {
+                ""
+            } else {
+                ", en pause"
+            }
         )
     }
 

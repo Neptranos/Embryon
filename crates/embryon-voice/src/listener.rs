@@ -278,6 +278,9 @@ impl Listener {
             Geste::Suspendre => out.push(Heard::Suspendre),
             // Un mot si bref que le détecteur ne l'a pas gardé : c'était peut-être « stop ».
             Geste::Reprendre if joue && self.ordre_bref() => {
+                tracing::info!(
+                    "voix : ordre bref entendu sur ce qu'elle joue (« attends », « stop »)"
+                );
                 self.coupee = true;
                 self.coupure.repartir();
                 out.push(Heard::BargeIn { score: None });
@@ -444,6 +447,7 @@ impl Listener {
             return;
         }
         if joue && is_stop_request(&text) {
+            tracing::info!("voix : ordre d'arrêt entendu (« attends », « stop »)");
             self.coupure.repartir();
             self.coupee = true;
             out.push(Heard::BargeIn { score });

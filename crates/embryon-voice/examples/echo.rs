@@ -82,7 +82,16 @@ fn main() -> anyhow::Result<()> {
         ]
     } {
         let s = voix.speak(t)?;
-        dites.push(Resampler::new(s.sample_rate, SAMPLE_RATE as u32).process(&s.samples, true));
+        let mut son = Resampler::new(s.sample_rate, SAMPLE_RATE as u32).process(&s.samples, true);
+        // `PAUSE=1` : « Attends », un silence, puis la suite.
+        if std::env::var_os("PAUSE").is_some() {
+            let a = voix.speak("Attends.")?;
+            let mut v = Resampler::new(a.sample_rate, sr as u32).process(&a.samples, true);
+            v.extend(vec![0.0; sr * 7 / 10]);
+            v.append(&mut son);
+            son = v;
+        }
+        dites.push(son);
     }
     for (force, gain, retard_ms) in [
         (0.0, 0.15, 60),
@@ -98,7 +107,7 @@ fn main() -> anyhow::Result<()> {
         (0.2, 0.5, 60),
     ] {
         let parle = force > 0.0;
-        if debuts && !parle {
+        if debuts && (!parle || (std::env::var_os("PAUSE").is_some() && gain != 0.15)) {
             continue;
         }
         let mut g = 7u32;

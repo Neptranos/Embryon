@@ -13,6 +13,7 @@ mod format;
 mod outils_qwen;
 mod placement;
 mod predire;
+mod rentable;
 pub mod tools;
 mod utf8;
 
