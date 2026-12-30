@@ -109,6 +109,9 @@ pub struct Naissance {
     /// Bilans déjà faits.
     #[serde(default)]
     pub bilans: Bilans,
+    /// Ce qu'elle a compris de l'essentiel, d'un bilan à l'autre.
+    #[serde(default)]
+    pub compris: pas::Bilan,
 }
 
 /// Maintenant, avec le fuseau local.
@@ -144,6 +147,7 @@ pub fn annoncer(m: &Memory) -> Result<()> {
             premier_souvenir: None,
             eveillee_s: 0,
             bilans: (0, 0),
+            compris: Default::default(),
         },
     )
 }
@@ -225,6 +229,13 @@ impl Naissance {
             let debut = self.decouvertes.len().saturating_sub(12);
             for d in &self.decouvertes[debut..] {
                 s.push_str(&format!("- {} : {}\n", d.chose, d.impression));
+            }
+        }
+        let compris = self.compris.acquis();
+        if !compris.is_empty() {
+            s.push_str("\nCe que tu as déjà compris, avec tes mots :\n");
+            for (quoi, reponse) in compris {
+                s.push_str(&format!("- {quoi} : {}\n", pas::couper(reponse, 200)));
             }
         }
         s
@@ -340,15 +351,29 @@ pub fn faire_le_point(
     let Some(mut n) = etat(m)?.filter(|n| n.phase == Phase::Decouvre) else {
         return Ok((false, None));
     };
-    let recentes = &paroles[paroles.len().saturating_sub(20)..];
-    let r = penser(&pas::invite_bilan(&n.situation(), recentes), BILAN_JETONS)?;
+    // Ce qu'il lui a dit au début (qui il est, pourquoi elle est là) compte autant que la fin.
+    let fin = paroles.len().saturating_sub(20);
+    let mut entendues: Vec<Parole> = (paroles[..fin].iter())
+        .filter(|p| matches!(p, Parole::Lui(_)))
+        .take(15)
+        .cloned()
+        .collect();
+    entendues.extend_from_slice(&paroles[fin..]);
+    let r = penser(&pas::invite_bilan(&n.situation(), &entendues), BILAN_JETONS)?;
     // Vide : interrompue, ce sera refait. Illisible : compté, sinon cela pourrait durer sans fin.
     if r.trim().is_empty() {
         return Ok((false, None));
     }
     let lu = pas::Bilan::lire(&r);
     let lisible = lu.is_some();
-    let b = lu.unwrap_or_default();
+    let mut b = lu.unwrap_or_default();
+    if lisible {
+        b.completer(&n.compris);
+        n.compris = pas::Bilan {
+            manque: String::new(),
+            ..b.clone()
+        };
+    }
     let ignore = if lisible { b.ignore() } else { Vec::new() };
     let complet = lisible && ignore.is_empty();
     bilans.0 += u32::from(complet);
@@ -668,6 +693,10 @@ mod tests {
         );
         assert!(point(&sait.replace('X', ""), false));
         assert_eq!(bilans, (4, 5));
+        // Un autre coffre : ce qu'elle a compris dans le premier lui resterait.
+        let (_d, m) = neuf();
+        annoncer(&m).unwrap();
+        eveiller(&m, t(10, 0)).unwrap();
         let mut n = (0, 0);
         let mut tard = |r: &str| {
             faire_le_point(&m, &[], &mut n, false, true, &mut |_, _| Ok(r.into()))
@@ -675,7 +704,6 @@ mod tests {
                 .0
         };
         assert!(!tard(ignore), "l'heure ne remplace pas l'essentiel");
-        assert!(tard(sait), "une question ouverte attendra");
         let mut jamais_sure = |_: &str, _: usize| -> Result<String> { Ok(ignore.into()) };
         let mut n = (0, 0);
         let mut faire = || faire_le_point(&m, &[], &mut n, false, true, &mut jamais_sure).unwrap();
@@ -704,6 +732,39 @@ mod tests {
             illisible(),
             "une réponse mal formée ne la retient pas sans fin"
         );
+        let tard = |r: &str| {
+            faire_le_point(&m, &[], &mut (0, 0), false, true, &mut |_, _| Ok(r.into())).unwrap()
+        };
+        assert!(tard(sait).0, "une question ouverte attendra");
+    }
+
+    #[test]
+    fn ce_qu_elle_a_compris_ne_se_perd_pas() {
+        let (_d, m) = neuf();
+        annoncer(&m).unwrap();
+        eveiller(&m, t(10, 0)).unwrap();
+        let mut paroles = vec![Parole::Lui("Tu es là pour inventer avec moi.".into())];
+        paroles.extend((0..30).map(|i| Parole::Elle(format!("Je regarde {i}."))));
+        let mut n = (0, 0);
+        let mut point = |r: &str, attendu: &str| {
+            faire_le_point(&m, &paroles, &mut n, false, true, &mut |i, _| {
+                assert!(i.contains(attendu), "{i}");
+                Ok(r.into())
+            })
+            .unwrap()
+        };
+        let (finie, ignore) = point(
+            r#"{"qui":"Embryon","ou":"","avec_qui":"","pourquoi":"pour chercher et inventer avec lui"}"#,
+            "Tu es là pour inventer avec moi.",
+        );
+        assert_eq!((finie, ignore), (false, Some(vec!["où tu es", "avec qui"])));
+        let (finie, ignore) = point(
+            r#"{"qui":"","ou":"dans un PC","avec_qui":"Camille","pourquoi":"je ne sais pas encore"}"#,
+            "pourquoi tu es là : pour chercher et inventer avec lui",
+        );
+        assert_eq!((finie, ignore), (true, Some(vec![])));
+        let c = etat(&m).unwrap().unwrap().compris;
+        assert_eq!((c.qui.as_str(), c.ou.as_str()), ("Embryon", "dans un PC"));
     }
 
     #[test]

@@ -930,4 +930,7 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Raccourcie ensuite à la demande de Jérémie (« moins de 5 minutes ») : point dès 4 minutes au lieu de 15, chaque minute au
   lieu de 3, quatre au plus au lieu de six, et une question ouverte ne la retient plus après 4 minutes. Filet à 12 minutes au
   lieu de 40, à la première pause, ou à 20 sans aucune pause. Pas encore essayé avec le vrai modèle.
+- Vu sur le PC : « pourquoi » manquait à chaque bilan, puis aussi « où », alors que Jérémie le lui avait dit au début. Trois
+  causes possibles, corrigées ensemble : le bilan ne relisait que les 20 dernières paroles ; une réponse acquise n'était pas
+  gardée ; toute réponse contenant « cherche » (« pour chercher avec lui ») passait pour un aveu d'ignorance.
 - Tests : prénom jamais donné, réponse coupée, conversation sans pause, silence total, bilan illisible, réouverture.
