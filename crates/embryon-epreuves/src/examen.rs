@@ -61,6 +61,10 @@ pub trait Modele {
     /// Nom écrit dans le rapport (fichier du modèle, experts actifs).
     fn nom(&self) -> String;
     fn conditions(&self) -> Conditions;
+    /// Longueur permise à cette réponse, réflexion comprise ; 0 si elle n'est pas connue.
+    fn limite(&self, _: &Epreuve) -> usize {
+        0
+    }
     /// Une réponse à des outils s'écrit avec [`juge::ecrire_appels`].
     fn repondre(&mut self, e: &Epreuve) -> Result<Reponse>;
 }
@@ -104,6 +108,9 @@ pub struct Resultat {
     /// Réponse coupée par la limite de longueur.
     #[serde(default)]
     pub coupee: bool,
+    /// Longueur qui était permise ; 0 dans les journaux d'avant le 30/12.
+    #[serde(default)]
+    pub limite: usize,
     pub jetons: usize,
     pub duree: f64,
     #[serde(default)]
@@ -296,8 +303,17 @@ pub fn passer(
                 e.entete.modele
             );
         }
-        deja.extend(e.resultats.iter().map(|r| r.id.clone()));
+        // Une réponse coupée plus tôt que la limite d'aujourd'hui est reposée. Les autres
+        // auraient été les mêmes : elles restent.
         a_revoir = e.resultats;
+        a_revoir.retain(|r| {
+            !r.coupee
+                || epreuves
+                    .iter()
+                    .find(|e| e.id == r.id)
+                    .is_none_or(|e| r.limite >= modele.limite(e))
+        });
+        deja.extend(a_revoir.iter().map(|r| r.id.clone()));
         // Ligne coupée par une panne : on repart sur une ligne neuve.
         if !std::fs::read(fichier)?.ends_with(b"\n") {
             std::fs::OpenOptions::new()
@@ -348,6 +364,7 @@ pub fn passer(
             triche: false,
             debut: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
             coupee: false,
+            limite: modele.limite(e),
             jetons: 0,
             duree: 0.0,
             lecture: 0.0,

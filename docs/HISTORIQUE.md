@@ -84,6 +84,10 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   raison et fin de chaque réponse ratée ; « à vérifier » = pas de réponse dans la forme demandée. Les énigmes neuves se
   notent en lot : à la fin d'un passage, ou au début du suivant s'il a été coupé. À la reprise, les réponses refusées qui
   se relisent sans exécuter de code sont rejugées.
+- **Deux défauts de l'examen**, vus sur ses 30 premières réponses (30/12). Il coupait à 3 584 ou 4 608 jetons alors
+  qu'Embryon en permet 8 192 : même limite maintenant, et seules les réponses coupées avant sont reposées. ClassEval
+  contredit parfois ses propres tests (`set_volume` « renvoie True », le test attend None) : les tests sont montrés, comme
+  pour Exercism, et ces questions sont reposées sous un nouveau nom (`classe-N`).
 - **Duel** (`duel`) : deux modèles à conditions égales par `llama-server` officiel (b13714), chacun dans son format. Le
   rapport dit le plus rapide, le plus rapide et précis, le plus polyvalent, avec incertitude à 95 % et réponses coupées.
 - Un corrigé doit réussir et une copie fausse échouer : vérifié en CI pour chaque épreuve. L'énoncé donne au modèle les

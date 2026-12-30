@@ -688,7 +688,7 @@ fn prechauffer(session: &mut ChatSession<'_>) {
 }
 
 /// Limite d'une réponse, en tokens (la place restante limite aussi).
-const REPONSE_MAX: usize = 8192;
+pub const REPONSE_MAX: usize = 8192;
 /// Nombre de fois où elle continue seule une réponse coupée.
 const SUITES_MAX: usize = 2;
 

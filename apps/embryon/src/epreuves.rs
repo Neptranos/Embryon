@@ -559,6 +559,11 @@ impl Modele for Local<'_> {
         }
     }
 
+    /// Autant qu'à Jérémie : une limite plus basse mesurerait la limite.
+    fn limite(&self, _: &banque::Epreuve) -> usize {
+        embryon_runtime::agent::REPONSE_MAX
+    }
+
     fn repondre(&mut self, e: &banque::Epreuve) -> Result<Reponse> {
         let (famille, consigne) = (e.famille, e.consigne.as_str());
         let voulu = Aiguilleur::default()
@@ -576,7 +581,7 @@ impl Modele for Local<'_> {
         self.session
             .preparer(famille.systeme(), &[], Vec::new(), self.reflexion);
         let (debut, avant) = (Instant::now(), crate::pauses::total());
-        let max = famille.max_tokens() + self.reflexion;
+        let max = self.limite(e);
         let (texte, s) = if e.images.is_empty() {
             self.session.ask(consigne, max, |_| {})?
         } else {

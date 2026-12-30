@@ -381,9 +381,49 @@ struct LigneCode {
 }
 
 /// Question retirée ou reformulée depuis : une réponse déjà enregistrée ne compte plus.
-/// Les exercices d'Exercism étaient d'abord posés sans leurs tests.
+/// Les exercices d'Exercism et de ClassEval étaient d'abord posés sans leurs tests.
 pub fn perimee(id: &str) -> bool {
-    id.starts_with("exercism-")
+    id.starts_with("exercism-") || id.starts_with("classeval-")
+}
+
+/// Longueur des tests de ClassEval montrés au modèle, en caractères.
+const TESTS_MONTRES: usize = 12_000;
+
+/// Tests de ClassEval à montrer. Ses descriptions en contredisent parfois les tests (« renvoie
+/// True » pour une fonction qui doit renvoyer None) : sans eux, une bonne réponse serait
+/// comptée fausse. Trop longs, on garde les premiers de chaque groupe ; `true` s'il en manque.
+fn tests_montres(tests: &str) -> (String, bool) {
+    let mut parties: Vec<(usize, String)> = vec![(0, String::new())];
+    let mut rang = 0;
+    for l in tests.lines() {
+        if l.starts_with("class ") {
+            rang = 0;
+            parties.push((0, String::new()));
+        } else if l.starts_with("    def test") {
+            rang += 1;
+            parties.push((rang, String::new()));
+        } else if l.starts_with("    def ") || l.starts_with("    @") {
+            // Préparation du groupe : toujours montrée.
+            parties.push((0, String::new()));
+        }
+        if let Some((_, p)) = parties.last_mut() {
+            p.push_str(l);
+            p.push('\n');
+        }
+    }
+    let garder = |n: usize| -> String {
+        parties
+            .iter()
+            .filter(|(r, _)| *r <= n)
+            .map(|(_, p)| p.as_str())
+            .collect()
+    };
+    let max = parties.iter().map(|(r, _)| *r).max().unwrap_or(0);
+    let n = (1..=max)
+        .rev()
+        .find(|n| garder(*n).len() <= TESTS_MONTRES)
+        .unwrap_or(1);
+    (garder(n), n < max)
 }
 
 #[derive(Deserialize)]
@@ -503,7 +543,11 @@ fn concours(d: &Path) -> Result<Vec<Epreuve>> {
 fn code(d: &Path, fichier: &str, famille: Famille) -> Result<Vec<Epreuve>> {
     Ok(lignes::<LigneCode>(&d.join(fichier))?
         .into_iter()
-        .map(|l| {
+        .map(|mut l| {
+            if famille == Famille::ClassEval {
+                (l.montres, l.partiel) = tests_montres(&l.tests);
+                l.id = l.id.replace("classeval-", "classe-");
+            }
             let (langage, nom) = if famille == Famille::ExercismRust {
                 ("rust", "src/lib.rs".to_owned())
             } else {
@@ -788,6 +832,23 @@ mod tests {
             panic!()
         };
         assert!(v[0].consigne.contains(&format!("({l}) quatre")));
+    }
+
+    #[test]
+    fn tests_de_classes_montres() {
+        let groupe = |c: &str, n: usize| {
+            let t: String = (0..n)
+                .map(|i| format!("    def test_{i}(self):\n        {}\n\n", "x".repeat(400)))
+                .collect();
+            format!("class {c}(unittest.TestCase):\n    def setUp(self):\n        pass\n\n{t}")
+        };
+        let court = format!("import unittest\n\n{}", groupe("A", 3));
+        assert_eq!(tests_montres(&court), (court.clone(), false));
+        let long = format!("import unittest\n\n{}{}", groupe("A", 40), groupe("B", 2));
+        let (t, partiel) = tests_montres(&long);
+        assert!(partiel && t.len() <= TESTS_MONTRES, "{}", t.len());
+        assert!(t.contains("class B") && t.matches("def setUp").count() == 2);
+        assert!(t.matches("def test_").count() > 20);
     }
 
     #[test]
