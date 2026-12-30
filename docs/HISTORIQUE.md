@@ -778,3 +778,11 @@ la porte, cloches, pas, clavier, souris, respiration, horloge) plus silence, sou
   L'éternuement n'est pas reconnu par le modèle sur ces extraits : il reste « inconnu », à nommer par Jérémie.
 - Essai rejouable : `EMBRYON_SONS=<modèle> EMBRYON_SONS_ESSAIS=<WAV 16 kHz> cargo test -p embryon-ui enregistrements_libres`.
 
+### Défauts vus dans la fenêtre (30/12)
+
+- 106 écoutes de suite dans le silence : la limite de 12 étapes refusait l'outil sans finir le tour. Elle donne maintenant
+  l'ordre de répondre, et un nouvel appel clôt le tour. Le même appel rendant trois fois de suite le même résultat est refusé.
+  Test avec `tetu.gguf`, un modèle qui appelle un outil sans fin.
+- `ecouter_sons` inventait de la musique : seuils de l'écoute continue (0,4 ; musique 0,6), silence sous −60 dB.
+- Sons d'Embryon : les réglages mal nommés (« durée », « duration ») étaient ignorés, d'où 0,2 s par note ; ils sont compris,
+  les inconnus signalés, et la durée réelle est rendue. Un son se rejoue par son #, « dernier » ou son intention.

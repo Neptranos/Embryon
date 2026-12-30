@@ -47,6 +47,9 @@ const ENTRE_SIGNAUX: Duration = Duration::from_secs(120);
 /// Après la fin de ses sons, l'écho dans la pièce est encore d'elle.
 const ECHO: Duration = Duration::from_millis(1500);
 
+/// Une écoute dont aucun instant ne dépasse ce niveau (dB) n'a rien entendu.
+const ECOUTE_MUETTE_DB: f32 = -60.0;
+
 /// Catégories qui ne disent rien d'un son précis.
 const VAGUES: &[&str] = &[
     "Silence",
@@ -82,6 +85,32 @@ fn categorie_sure<'a>(categories: &'a [(String, f32)], seg: &Segment) -> Option<
         return None;
     }
     Some(top)
+}
+
+/// Ce qu'une écoute de quelques secondes a reconnu : les sons sûrs, puis les possibles. La
+/// musique n'est jamais donnée comme possible : le modèle en voit partout dans le silence.
+pub fn tri(categories: &[(String, f32)], echantillons: &[f32]) -> (Vec<String>, Vec<String>) {
+    let fort = echantillons
+        .chunks(FREQUENCE / 10)
+        .map(niveau_db)
+        .fold(f32::MIN, f32::max);
+    if fort < ECOUTE_MUETTE_DB {
+        return (Vec::new(), Vec::new());
+    }
+    let ligne = |(n, p): &(String, f32)| format!("{n} ({:.0} %)", p * 100.0);
+    let nets = || {
+        categories
+            .iter()
+            .filter(|(n, _)| !VAGUES.contains(&n.as_str()))
+    };
+    let seuil = |n: &str| if est_musique(n) { 0.6 } else { 0.4 };
+    (
+        nets().filter(|(n, p)| *p >= seuil(n)).map(ligne).collect(),
+        nets()
+            .filter(|(n, p)| !est_musique(n) && (0.2..0.4).contains(p))
+            .map(ligne)
+            .collect(),
+    )
 }
 
 fn est_musique(c: &str) -> bool {
@@ -598,6 +627,20 @@ impl Ambiance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vu sur le PC : « un peu de musique au loin » dans le silence.
+    #[test]
+    fn une_ecoute_n_invente_pas_de_musique() {
+        let c = |l: &[(&str, f32)]| -> Vec<(String, f32)> {
+            l.iter().map(|(n, p)| (n.to_string(), *p)).collect()
+        };
+        let fort: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.2).sin() * 0.1).collect();
+        let (surs, peut) = tri(&c(&[("Music", 0.5), ("Hum", 0.7), ("Dog", 0.3)]), &fort);
+        assert!(surs.is_empty());
+        assert_eq!(peut, ["Dog (30 %)"]);
+        assert_eq!(tri(&c(&[("Music", 0.8)]), &fort).0, ["Music (80 %)"]);
+        assert!(tri(&c(&[("Music", 0.9)]), &vec![0.0; 16_000]).0.is_empty());
+    }
 
     #[test]
     fn ses_propres_sons_ne_sont_pas_des_bruits() {

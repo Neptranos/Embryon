@@ -653,12 +653,19 @@ impl Outils {
                 };
                 let intention = call.str("intention").unwrap_or_default();
                 if let Some(cle) = call.str("rejouer").filter(|c| !c.trim().is_empty()) {
-                    let statut = voix.rejouer(cle, intention, call.str("moment"))?;
+                    let statut = match voix.rejouer(cle, intention, call.str("moment")) {
+                        Ok(s) => s,
+                        Err(e) => return Ok(ToolOutput::erreur(format!("{e:#}"))),
+                    };
                     return Ok(ToolOutput::ok("un son", json!({"statut": statut})));
                 }
-                let geste = crate::langage::geste(call.args.get("geste"))?;
+                let (geste, ignores) = crate::langage::geste_de(&call.args)?;
                 let statut = voix.exprimer(intention, geste, call.str("moment"))?;
-                ToolOutput::ok("un son", json!({"statut": statut}))
+                let mut r = json!({"statut": statut});
+                if !ignores.is_empty() {
+                    r["ignore"] = json!(format!("réglages inconnus : {}", ignores.join(", ")));
+                }
+                ToolOutput::ok("un son", r)
             }
             "nommer_son" | "oublier_son" | "sons_connus" => {
                 let Some(a) = crate::ambiance::ecoute() else {
@@ -885,17 +892,20 @@ impl Outils {
                 let secondes = call.int("secondes").unwrap_or(5).clamp(1, 10) as u64;
                 let _u = self.capteur(Capteur::Micro, "écouter les sons autour de toi")?;
                 let ech = crate::sons::enregistrer(Duration::from_secs(secondes))?;
-                let sons = crate::sons::etiqueter(&crate::sons::dossier(&self.home), &ech)?;
-                let lignes: Vec<String> = sons
-                    .iter()
-                    .map(|(n, p)| format!("{n} ({:.0} %)", p * 100.0))
-                    .collect();
+                let profil = crate::sons::profil(&crate::sons::dossier(&self.home), &ech)?;
+                let (surs, incertains) = crate::ambiance::tri(&profil, &ech);
+                let mut r = json!({
+                    "sons": if surs.is_empty() { "rien de net (silence ou bruit de fond)".to_string() } else { surs.join("\n") },
+                    "note": "Noms en anglais : traduis-les pour Jérémie. N'en ajoute aucun qui \
+                             n'est pas là. Cette écoute suffit : réponds avec elle, même si \
+                             c'est le silence.",
+                });
+                if !incertains.is_empty() {
+                    r["peut_etre"] = json!(incertains.join("\n"));
+                }
                 ToolOutput::ok(
-                    format!("{} son(s) reconnu(s) en {secondes} s", sons.len()),
-                    json!({
-                        "sons": if lignes.is_empty() { "rien de net (silence ou bruit de fond)".to_string() } else { lignes.join("\n") },
-                        "note": "Catégories AudioSet en anglais : traduis-les pour Jérémie.",
-                    }),
+                    format!("{} son(s) reconnu(s) en {secondes} s", surs.len()),
+                    r,
                 )
             }
             "decouvrir_appareils" => {

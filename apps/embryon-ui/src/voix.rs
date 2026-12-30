@@ -247,32 +247,38 @@ impl Voix {
         intention: &str,
         geste: embryon_voice::sons::Geste,
         moment: Option<&str>,
-    ) -> anyhow::Result<&'static str> {
+    ) -> anyhow::Result<String> {
+        let cle = embryon_voice::sons::empreinte(&geste);
+        let duree = embryon_voice::sons::duree_rendue(&geste);
         let mut e = self.etat.lock().unwrap();
         e.carnet.ajouter(intention, geste.clone(), moment)?;
         self.ranger(&e.carnet);
         let Some(s) = e.session.clone() else {
-            return Ok("gardé dans ton carnet, mais pas joué : ta voix s'arrête avec le micro");
+            return Ok(format!(
+                "gardé dans ton carnet ({cle}), mais pas joué : ta voix s'arrête avec le micro"
+            ));
         };
         s.definir_reflexes(e.carnet.reflexes.clone());
         s.jouer(geste);
-        Ok("joué")
+        Ok(format!(
+            "joué : {duree:.1} s en tout, gardé dans ton carnet ({cle})"
+        ))
     }
 
-    /// Rejoue à l'identique un son du carnet, par son empreinte (« #a1b2c3 »).
+    /// Rejoue à l'identique un son du carnet : son empreinte (« #a1b2c3 »), « dernier », ou des
+    /// mots de son intention.
     pub fn rejouer(
         &self,
         cle: &str,
         intention: &str,
         moment: Option<&str>,
-    ) -> anyhow::Result<&'static str> {
-        let geste = {
+    ) -> anyhow::Result<String> {
+        let (geste, carnet) = {
             let e = self.etat.lock().unwrap();
-            e.carnet.retrouver(cle).cloned()
+            (e.carnet.retrouver(cle).cloned(), e.carnet.liste())
         };
-        let geste = geste.ok_or_else(|| {
-            anyhow::anyhow!("aucun son « {cle} » dans ton carnet : reprends son # tel quel")
-        })?;
+        let geste = geste
+            .ok_or_else(|| anyhow::anyhow!("aucun son « {cle} » dans ton carnet. {carnet}"))?;
         self.exprimer(intention, geste, moment)
     }
 

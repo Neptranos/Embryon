@@ -871,6 +871,10 @@ impl Discussion {
         let mut acquis: Vec<String> = Vec::new();
         // Appels ratés depuis la dernière réussite : les refaire à l'identique ne sert à rien.
         let mut rates: Vec<(String, serde_json::Map<String, serde_json::Value>)> = Vec::new();
+        // Dernier appel réussi, son résultat, et combien de fois de suite il n'a rien changé.
+        let mut pareil: Option<(embryon_llm::ToolCall, serde_json::Value, usize)> = None;
+        // Trop d'étapes : elle a reçu l'ordre de répondre, plus aucun outil ne part.
+        let mut conclure = false;
         let mut images: Vec<Vec<u8>> = image.map(<[u8]>::to_vec).into_iter().collect();
         let mut message = prompt.to_owned();
         // `message` est une note de suivi : seule, elle ne dit pas ce que Jérémie demande.
@@ -994,6 +998,51 @@ impl Discussion {
                     return Ok((answer, stats));
                 };
                 etapes += 1;
+                if conclure {
+                    // Elle rappelle un outil au lieu de répondre : le tour finit ici.
+                    tracing::warn!("encore {} après la limite d'étapes : arrêt", call.name);
+                    if texte.trim().is_empty() {
+                        let secours = reponse_de_secours(&acquis);
+                        on_token(&secours);
+                        ajouter(&mut answer, &secours);
+                    }
+                    return Ok((answer, stats));
+                }
+                if etapes > MAX_ETAPES {
+                    tracing::warn!("{MAX_ETAPES} étapes : elle doit répondre maintenant");
+                    conclure = true;
+                    session.set_direct(true);
+                    session.attendre_reponse(self.silence_permis, false);
+                    let ordre = self.consigne(
+                        "[Note du système, pas écrite par Jérémie : tu as utilisé beaucoup \
+                         d'outils pour cette demande, il n'y en aura plus. Réponds-lui maintenant \
+                         avec ce que tu as trouvé, et dis franchement ce qui manque.]",
+                    );
+                    let r = session.ask_apres_outil(
+                        &call.name,
+                        &serde_json::json!({ "erreur": "trop d'étapes pour une seule réponse" }),
+                        &ordre,
+                        REPONSE_MAX,
+                        on_token,
+                    );
+                    match r {
+                        Ok((suite, s2)) => {
+                            ajouter(&mut answer, &suite);
+                            texte = suite;
+                            stats = s2;
+                            continue;
+                        }
+                        Err(e) if e.is::<ContextePlein>() && reprises < 3 => {
+                            reprises += 1;
+                            self.reconstruire(session, tools.as_deref(), emit);
+                            images.clear();
+                            message = format!("{}\n\n{ordre}", reprise(prompt, &acquis));
+                            note = false;
+                            continue 'demande;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
                 if call.name == contexte::OUTIL_ACTIVER {
                     let voulu = call.str("groupe").and_then(contexte::groupe);
                     if let Some(g) = voulu.filter(|g| !self.groupes.contains(g.nom)) {
@@ -1036,9 +1085,6 @@ impl Discussion {
                 });
                 let debut_outil = Instant::now();
                 let out = match tools.as_mut() {
-                    _ if etapes > MAX_ETAPES => ToolOutput::erreur(
-                        "trop d'étapes pour une seule réponse : résume ce que tu as trouvé",
-                    ),
                     _ if call.name == contexte::OUTIL_ACTIVER => ToolOutput::erreur(
                         "groupe inconnu, ou déjà chargé : ses outils sont prêts, sers-t'en",
                     ),
@@ -1049,6 +1095,15 @@ impl Discussion {
                         ToolOutput::erreur(
                             "tu viens de le faire exactement ainsi, sans succès : change \
                              d'approche, ou dis ce qui bloque",
+                        )
+                    }
+                    _ if pareil
+                        .as_ref()
+                        .is_some_and(|(c, _, n)| *n >= 3 && *c == call) =>
+                    {
+                        ToolOutput::erreur(
+                            "trois fois de suite, le même appel a donné le même résultat : le \
+                             refaire n'apprendra rien, réponds avec ce que tu as",
                         )
                     }
                     Some(t) => {
@@ -1101,6 +1156,11 @@ impl Discussion {
                 );
                 if out.ok {
                     rates.clear();
+                    let fois = match &pareil {
+                        Some((c, r, n)) if *c == call && *r == out.response => n + 1,
+                        _ => 1,
+                    };
+                    pareil = Some((call.clone(), out.response.clone(), fois));
                 } else {
                     rates.push((call.name.clone(), call.args.clone()));
                 }

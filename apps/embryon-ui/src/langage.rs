@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use embryon_llm::{ParamType, ToolParam, ToolSpec};
 use embryon_voice::sons::{self, Creation, Geste};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 /// Clé du coffre.
 pub const CLE: &str = "sons_carnet";
@@ -85,14 +86,58 @@ impl Carnet {
         Ok(())
     }
 
-    /// Un son gardé, par son empreinte : dans le carnet, ou parmi ceux des moments.
+    /// Un son gardé : par son empreinte (carnet ou moments), « dernier », le nom d'un moment, ou
+    /// des mots de son intention.
     pub fn retrouver(&self, cle: &str) -> Option<&Geste> {
         let nu = cle.trim().trim_start_matches('#').to_lowercase();
-        sons::retrouver(&self.creations, cle).or_else(|| {
+        if nu.is_empty() {
+            return None;
+        }
+        if nu.starts_with("dernier") {
+            return self.creations.last().map(|c| &c.geste);
+        }
+        let par_empreinte = sons::retrouver(&self.creations, cle).or_else(|| {
             self.reflexes
                 .values()
                 .find(|g| sons::empreinte(g).trim_start_matches('#') == nu)
-        })
+        });
+        par_empreinte
+            .or_else(|| self.reflexes.get(&nu))
+            .or_else(|| {
+                let c = self.creations.iter().rev();
+                c.clone()
+                    .find(|c| c.intention.to_lowercase() == nu)
+                    .or_else(|| {
+                        c.clone()
+                            .find(|c| nu.len() > 2 && c.intention.to_lowercase().contains(&nu))
+                    })
+                    .map(|c| &c.geste)
+            })
+    }
+
+    /// Ses derniers sons, pour en retrouver un : empreinte, date et intention.
+    pub fn liste(&self) -> String {
+        if self.creations.is_empty() {
+            return "Il est encore vide.".into();
+        }
+        let l: Vec<String> = self
+            .creations
+            .iter()
+            .rev()
+            .take(20)
+            .map(|c| {
+                format!(
+                    "{} {} « {} »",
+                    sons::empreinte(&c.geste),
+                    c.quand,
+                    c.intention
+                )
+            })
+            .collect();
+        format!(
+            "Tes sons, du plus récent au plus ancien : {}",
+            l.join(" ; ")
+        )
     }
 
     /// Ce que Jérémie dit juste après un son est sa réaction. `true` : à ranger.
@@ -145,16 +190,124 @@ impl Carnet {
     }
 }
 
-/// Le geste donné par le modèle : un objet, ou son texte.
-pub fn geste(v: Option<&serde_json::Value>) -> anyhow::Result<Geste> {
-    let g = match v {
-        Some(serde_json::Value::String(s)) => Geste::depuis_json(s)?,
-        Some(v) => serde_json::from_value(v.clone())?,
-        None => anyhow::bail!("geste manquant"),
-    };
-    anyhow::ensure!(!g.notes.is_empty(), "un geste a au moins une note");
-    Ok(g)
+/// Réglages d'une note, d'un timbre et d'un geste, avec les autres noms qu'elle leur donne.
+const NOMS: [(&str, &[&str]); 9] = [
+    (
+        "duree",
+        &["duration", "duree_s", "dur", "seconds", "secondes", "temps"],
+    ),
+    (
+        "hz",
+        &["frequence", "frequency", "freq", "hauteur", "pitch", "f0"],
+    ),
+    ("vers_hz", &["to_hz", "hz_fin", "glisse", "vers"]),
+    ("silence_apres", &["silence", "pause", "silence_apres_s"]),
+    ("force", &["volume", "intensite", "amplitude"]),
+    ("attaque", &["attack"]),
+    ("relache", &["release", "relachement"]),
+    ("harmoniques", &["harmonics"]),
+    ("notes", &["sons", "sequence"]),
+];
+const CONNUS: [&str; 20] = [
+    "notes",
+    "echo",
+    "hz",
+    "vers_hz",
+    "duree",
+    "courbe",
+    "vibrato",
+    "vibrato_hz",
+    "timbre",
+    "attaque",
+    "relache",
+    "force",
+    "silence_apres",
+    "harmoniques",
+    "fm",
+    "fm_rapport",
+    "souffle",
+    "formants",
+    "extinction",
+    "geste",
+];
+
+/// Remet les noms de l'instrument (sans accent, « duration » → « duree »), et note dans `ignores`
+/// ce qu'il ne connaît pas : un réglage perdu en silence donnait un son sans rapport avec ce
+/// qu'elle annonçait.
+fn ranger_noms(v: Value, ignores: &mut Vec<String>) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut o = Map::new();
+            for (k, v) in m {
+                let nu: String = k
+                    .trim()
+                    .to_lowercase()
+                    .replace(['é', 'è', 'ê'], "e")
+                    .replace('â', "a")
+                    .replace([' ', '-'], "_");
+                let nom = NOMS
+                    .iter()
+                    .find(|(_, autres)| autres.contains(&nu.as_str()))
+                    .map_or(nu.as_str(), |(n, _)| n);
+                if CONNUS.contains(&nom) {
+                    // Le vrai nom l'emporte s'il est là aussi.
+                    if nom == nu || !o.contains_key(nom) {
+                        o.insert(nom.into(), ranger_noms(v, ignores));
+                    }
+                } else if !ignores.contains(&k) {
+                    ignores.push(k);
+                }
+            }
+            Value::Object(o)
+        }
+        Value::Array(a) => a.into_iter().map(|v| ranger_noms(v, ignores)).collect(),
+        // « 3 », « 3 s », « 440 Hz » : le nombre.
+        Value::String(s) => s
+            .trim()
+            .trim_end_matches(|c: char| c.is_alphabetic() || c == ' ')
+            .replace(',', ".")
+            .parse::<f64>()
+            .map_or(Value::String(s), |n| json!(n)),
+        v => v,
+    }
 }
+
+/// Le geste d'un appel : dans « geste », ou ses notes posées directement dans l'appel. Rend
+/// aussi les réglages inconnus, laissés de côté.
+pub fn geste_de(args: &Map<String, Value>) -> anyhow::Result<(Geste, Vec<String>)> {
+    let mut ignores = Vec::new();
+    let v = match args.get("geste") {
+        Some(Value::String(s)) => serde_json::from_str(s)
+            .map_err(|e| anyhow::anyhow!("« geste » n'est pas un JSON lisible ({e}) : {FORME}"))?,
+        Some(v) => v.clone(),
+        None => {
+            let mut m = args.clone();
+            for k in ["intention", "moment", "rejouer"] {
+                m.remove(k);
+            }
+            anyhow::ensure!(!m.is_empty(), "il manque « geste » : {FORME}");
+            Value::Object(m)
+        }
+    };
+    let v = match ranger_noms(v, &mut ignores) {
+        // Une liste de notes, ou une seule note.
+        Value::Array(a) => json!({ "notes": a }),
+        Value::Object(m) if !m.contains_key("notes") && m.contains_key("hz") => {
+            json!({ "notes": [m] })
+        }
+        v => v,
+    };
+    let g: Geste = serde_json::from_value(v)
+        .map_err(|e| anyhow::anyhow!("geste mal formé ({e}) : {FORME}"))?;
+    anyhow::ensure!(
+        !g.notes.is_empty(),
+        "un geste a au moins une note : {FORME}"
+    );
+    Ok((g, ignores))
+}
+
+/// Rappel de la forme d'un geste, sans proposer de son.
+const FORME: &str = "écris {\"notes\": [{\"hz\": …, \"duree\": …}, …]}, avec tes valeurs";
 
 pub fn outil() -> ToolSpec {
     ToolSpec::new(
@@ -170,11 +323,17 @@ pub fn outil() -> ToolSpec {
                 ParamType::String,
                 "Ce que tu veux exprimer, en quelques mots",
             ),
-            ToolParam::optional("geste", ParamType::String, "Un geste nouveau, en JSON"),
+            ToolParam::optional(
+                "geste",
+                ParamType::String,
+                "Un geste nouveau, en JSON : obligatoire, sauf si tu rejoues un son",
+            ),
             ToolParam::optional(
                 "rejouer",
                 ParamType::String,
-                "À la place du geste : le # d'un son de ton carnet, rejoué à l'identique",
+                "À la place du geste : un son de ton carnet, rejoué à l'identique. Son #, \
+                 « dernier », ou des mots de son intention. Ton carnet est gardé d'une \
+                 conversation à l'autre et après un redémarrage",
             ),
             ToolParam {
                 choices: MOMENTS.iter().map(|(m, _)| m.to_string()).collect(),
@@ -192,13 +351,13 @@ pub fn outil() -> ToolSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn geste(v: Value) -> anyhow::Result<Geste> {
+        geste_de(json!({"intention": "x", "geste": v}).as_object().unwrap()).map(|g| g.0)
+    }
 
     fn un_geste() -> Geste {
-        geste(Some(
-            &json!({"notes": [{"hz": 300, "vers_hz": 500, "duree": 0.2}]}),
-        ))
-        .unwrap()
+        geste(json!({"notes": [{"hz": 300, "vers_hz": 500, "duree": 0.2}]})).unwrap()
     }
 
     #[test]
@@ -240,9 +399,38 @@ mod tests {
 
     #[test]
     fn un_geste_se_lit_en_objet_ou_en_texte() {
-        assert!(geste(Some(&json!("{\"notes\": [{\"hz\": 400}]}"))).is_ok());
-        assert!(geste(Some(&json!("la la la"))).is_err());
-        assert!(geste(Some(&json!({"notes": []}))).is_err());
-        assert!(geste(None).is_err());
+        assert!(geste(json!("{\"notes\": [{\"hz\": 400}]}")).is_ok());
+        assert!(geste(json!("la la la")).is_err());
+        assert!(geste(json!({"notes": []})).is_err());
+        assert!(geste_de(json!({"intention": "x"}).as_object().unwrap()).is_err());
+    }
+
+    /// Vu sur le PC : « deux notes de trois secondes » jouées en 0,49 s.
+    #[test]
+    fn les_autres_noms_de_reglages_sont_compris() {
+        let g = geste(json!({"notes": [
+            {"fréquence": "440 Hz", "durée": 3}, {"freq": 300, "duration": "3 s"}]}))
+        .unwrap();
+        assert_eq!((g.notes[0].hz, g.notes[0].duree), (440.0, 3.0));
+        assert_eq!((g.notes[1].hz, g.notes[1].duree), (300.0, 3.0));
+        assert!((sons::duree_rendue(&g) - 6.0).abs() < 0.1);
+
+        // Notes posées dans l'appel, sans « geste » ; réglage inconnu signalé.
+        let a = json!({"intention": "x", "notes": [{"hz": 200, "couleur": "bleu"}]});
+        let (g, ignores) = geste_de(a.as_object().unwrap()).unwrap();
+        assert_eq!((g.notes.len(), ignores), (1, vec!["couleur".to_owned()]));
+    }
+
+    #[test]
+    fn un_son_se_retrouve_apres_un_redemarrage() {
+        let mut c = Carnet::default();
+        c.ajouter("la joie de le revoir", un_geste(), Some("reveil"))
+            .unwrap();
+        let c = Carnet::lire(Some(&serde_json::to_string(&c).unwrap()));
+        for cle in ["dernier", "La joie", "reveil"] {
+            assert_eq!(c.retrouver(cle), Some(&un_geste()), "{cle}");
+        }
+        assert!(c.retrouver("#").is_none() && c.retrouver("tristesse").is_none());
+        assert!(c.liste().contains(&sons::empreinte(&un_geste())));
     }
 }

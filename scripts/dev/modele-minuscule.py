@@ -9,6 +9,7 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
   la réflexion fermée, il répond en minuscules ;
 - `distrait.gguf` écrit en majuscules sans ouvrir de réflexion, la ferme quand même, puis
   finit presque toujours son tour aussitôt ;
+- `tetu.gguf` appelle toujours l'outil `ecouter`, sans jamais répondre ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -29,6 +30,7 @@ SPECIAUX = [
     "<|tool>", "<tool|>", "<|tool_call>", "<tool_call|>",
     "<|tool_response>", "<tool_response|>", '<|"|>',
 ]
+APPEL = "call:ecouter{}"
 LETTRES = "▁abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'()[]{}-_/éèàùç"
 
 
@@ -58,8 +60,11 @@ def fermer(w: gguf.GGUFWriter) -> None:
     w.close()
 
 
-def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False) -> None:
+def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False,
+              tetu: bool = False) -> None:
     jetons = vocabulaire()
+    if tetu:
+        jetons.append((APPEL, gguf.TokenType.NORMAL))
     n = len(jetons)
 
     w = gguf.GGUFWriter(str(chemin), "llama")
@@ -84,6 +89,8 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool 
     entree = np.ones((n, DIM), dtype=np.float32)
     if pensif or distrait:
         entree, sortie = poids_pensif([t for t, _ in jetons], longueur, distrait)
+    if tetu:
+        entree, sortie = poids_tetu([t for t, _ in jetons])
     zero = np.zeros((DIM, DIM), dtype=np.float32)
     un = np.ones(DIM, dtype=np.float32)
     w.add_tensor("token_embd.weight", entree)
@@ -124,6 +131,21 @@ def poids_pensif(noms: list, longueur: int, distrait: bool = False) -> tuple:
         sortie[ferme, pensee] = math.log(len(minuscules) / longueur)
         sortie[majuscules, autre] = 0.0
     # La normalisation multiplie par racine(DIM) un état qui n'a qu'une case à 1.
+    return entree, sortie / math.sqrt(DIM)
+
+
+def poids_tetu(noms: list) -> tuple:
+    """Ouvre un appel, l'écrit, le ferme, et recommence quoi qu'il lise."""
+    ouvre, ferme = noms.index("<|tool_call>"), noms.index("<tool_call|>")
+    appel = noms.index(APPEL)
+    entree = np.zeros((len(noms), DIM), dtype=np.float32)
+    entree[:, 0] = 1.0
+    sortie = np.full((len(noms), DIM), -30.0, dtype=np.float32)
+    sortie[ouvre, 0] = 0.0
+    for etat, (lu, ecrit) in enumerate(((ouvre, appel), (appel, ferme)), 1):
+        entree[lu] = 0.0
+        entree[lu, etat] = 1.0
+        sortie[ecrit, etat] = 0.0
     return entree, sortie / math.sqrt(DIM)
 
 
@@ -176,4 +198,5 @@ if __name__ == "__main__":
     fabriquer(dossier / "muet.gguf", 1e-6)
     fabriquer(dossier / "pensif.gguf", 10, pensif=True)
     fabriquer(dossier / "distrait.gguf", 10, distrait=True)
+    fabriquer(dossier / "tetu.gguf", 10, tetu=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

@@ -702,3 +702,57 @@ fn naissance_lue() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Le micro n'entend rien : même appel, même résultat, sans fin.
+struct Silence {
+    ecoutes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Résultat différent à chaque fois : seule la limite d'étapes peut arrêter.
+    change: bool,
+}
+
+impl ToolBox for Silence {
+    fn specs(&self) -> Vec<embryon_llm::ToolSpec> {
+        vec![embryon_llm::ToolSpec::new(
+            "ecouter",
+            "écoute la pièce",
+            Vec::new(),
+        )]
+    }
+    fn consignes(&self) -> String {
+        String::new()
+    }
+    fn call(&mut self, _: &embryon_llm::ToolCall) -> ToolOutput {
+        let n = self
+            .ecoutes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sons = if self.change { n } else { 0 };
+        ToolOutput::ok("rien de net", serde_json::json!({ "sons": sons }))
+    }
+}
+
+/// Vu sur le PC : 106 écoutes de suite dans le silence, sans jamais répondre.
+#[test]
+fn un_outil_rappele_sans_fin_finit_par_une_reponse() {
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    for (change, voulu) in [(false, 3), (true, embryon_runtime::outils::MAX_ETAPES)] {
+        let d = dossier(if change { "tetu-change" } else { "tetu" });
+        let ecoutes = std::sync::Arc::default();
+        let e = Essai::ouvrir_avec(
+            config(&d, "tetu.gguf"),
+            true,
+            Some(Box::new(Silence {
+                ecoutes: std::sync::Arc::clone(&ecoutes),
+                change,
+            })),
+        );
+        e.envoyer(1, "Quels sons entends-tu ?");
+        let (texte, _, interrompue) = e.reponse(1);
+        assert!(!texte.trim().is_empty() && !interrompue, "{texte:?}");
+        assert_eq!(ecoutes.load(std::sync::atomic::Ordering::SeqCst), voulu);
+        // La conversation reste utilisable.
+        e.envoyer(2, "Merci.");
+        e.reponse(2);
+        e.fermer();
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

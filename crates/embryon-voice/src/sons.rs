@@ -171,6 +171,11 @@ pub fn rendre(geste: &Geste) -> Vec<f32> {
     rendre_avec(geste, Reglages::default())
 }
 
+/// Durée réelle du son rendu (s).
+pub fn duree_rendue(geste: &Geste) -> f32 {
+    rendre(geste).len() as f32 / SAMPLE_RATE as f32
+}
+
 /// Rend un geste en son, selon les réglages de Jérémie.
 pub fn rendre_avec(geste: &Geste, reglages: Reglages) -> Vec<f32> {
     let sr = SAMPLE_RATE as f32;
