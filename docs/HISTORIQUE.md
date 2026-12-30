@@ -117,6 +117,17 @@ Crate `embryon-epreuves`, commande `embryon epreuves`, lanceur `EPREUVES.cmd`. R
   Un rendez-vous porte son dernier jour utile (`jusqua`, base version 3) : passé, il vient après les autres et le dit,
   sans être effacé. Gemma datait « dimanche » du lundi suivant : le numéro est accordé au nom du jour. Le rangement se
   fait aussi à la fermeture : l'ancienne valeur d'un fait corrigé part aux archives, et reste citée après la nouvelle.
+- **Cinq journées du 30/12** (288708c, carte) : 30 faits sur 30, 20 petites choses sur 20, mais la date corrigée juste 1
+  fois sur 5. Le souvenir était bon : « donne seulement la date actuelle » lui faisait donner la date du jour dès que
+  l'ancienne valeur n'était plus à côté (4 fois sur 4 ici, avec le même fichier ; question ordinaire : 4 justes sur 4).
+  Question de l'épreuve corrigée, et le rapport montre les souvenirs fournis quand une réponse est fausse.
+  Des numéros de série de documents se remplaçaient en chaîne : deux références différentes ne se remplacent plus, un
+  souvenir tiré d'un long message ne remplace rien, et l'historique garde une seule étape (le reste est aux archives).
+  Sur 10 cas de rangement, le 26B ne se trompe que sur ces références.
+  Vérifié ici avec le 26B, douze longs documents : 12 réponses justes sur 12, aucun numéro de série retenu.
+- **Ancienne date le soir même** (ce2e1d2) : la conversation avait été résumée avant la correction, et le résumé gardait
+  sans doute le 14 mars. Il dit maintenant que la suite est plus récente. Défaut pas reproduit ici dans une conversation
+  de 3 000 jetons (20 justes sur 20 sans ce changement) : à surveiller sur la carte, vers 23 000.
 - **Endurance du 29/12** (9c20f82) : 60 min, 416 messages, aucun plantage, mémoire vive stable. La carte était en pause la
   moitié du temps pour refroidir : la journée, l'endurance et l'examen retirent maintenant ces pauses (vérifié en
   suspendant le programme 5 fois 2 s : 10 s retirées), et le rapport nomme les réponses les plus longues.

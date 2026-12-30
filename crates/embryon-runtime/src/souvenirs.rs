@@ -85,8 +85,8 @@ Réponds UNIQUEMENT par des lignes JSON, une par souvenir, sans texte autour :
 « prives » (facultatif) : les noms propres personnels que contient ce souvenir et qui ne doivent \
 jamais partir dans une recherche web : son nom, ceux de ses proches, sa ville ou sa rue, son \
 employeur. Jamais un nom de produit, de langage, de lieu célèbre ou de domaine.
-« jusqua » (facultatif) : le dernier jour où ce souvenir sert, pour un rendez-vous, un trajet ou \
-une échéance.
+« jusqua » (facultatif) : le dernier jour où ce souvenir sert, seulement pour un rendez-vous, un trajet \
+ou une échéance ; jamais pour une habitude ou une situation qui commence.
 Si rien ne mérite d'être retenu, réponds exactement : AUCUN";
 
 const RAPPEL_FORMAT: &str =
@@ -102,8 +102,9 @@ const DOCUMENT_RELU: usize = 2048;
 /// Tokens gardés d'une réponse d'Embryon : elle sert à comprendre l'échange.
 const REPONSE_RELUE: usize = 120;
 /// Ajouté à la relecture d'un message long.
-const NOTE_LONG: &str = "\n\n(Ce long message est peut-être un document collé : retiens ce qu'il \
-dit de durable sur l'utilisateur, pas le détail du document. Sinon, réponds : AUCUN)";
+const NOTE_LONG: &str = "\n\n(Message long. Si l'utilisateur y parle de lui et de sa vie, retiens-le. \
+Si c'est un document qu'il te fait lire, rien de son contenu n'est à retenir, pas même la réponse à \
+sa question : ni numéros, ni relevés, ni noms. Dans ce cas, réponds : AUCUN)";
 
 /// Ni souvenir lisible, ni « AUCUN » : le modèle n'a pas suivi la consigne.
 fn extraction_ratee(answer: &str) -> bool {
@@ -165,8 +166,8 @@ pub fn extract(
         let mut reste = &messages[..];
         while !reste.is_empty() {
             let compter = |t: &str| s.compter(t);
-            let (mut texte, n) = morceau(reste, max, &compter);
-            if n == 1 && reste[0].2 && compter(&reste[0].1) > MESSAGE_LONG {
+            let (mut texte, n, long) = morceau(reste, max, &compter);
+            if long {
                 texte.push_str(NOTE_LONG);
             }
             s.reset();
@@ -194,6 +195,7 @@ pub fn extract(
                 embedder.as_deref_mut(),
                 conversation,
                 &answer,
+                long,
             )?);
             memory.mark_reviewed(conversation, reste[n - 1].0)?;
             reste = &reste[n..];
@@ -203,12 +205,13 @@ pub fn extract(
 }
 
 /// Début de `reste` à relire en une fois, et combien de messages il prend (au moins un).
-/// Un long message de l'utilisateur est toujours seul : les faits dits autour s'y noieraient.
+/// Un long message de l'utilisateur (`true` à la fin) est toujours seul : les faits dits autour
+/// s'y noieraient. La réponse qui le suit est passée : sans lui, elle ne veut plus rien dire.
 fn morceau(
     reste: &[(i64, String, bool)],
     max: usize,
     compter: &dyn Fn(&str) -> usize,
-) -> (String, usize) {
+) -> (String, usize, bool) {
     let mut texte = String::new();
     let mut place = max.min(MORCEAU_RELU);
     let mut n = 0;
@@ -217,9 +220,11 @@ fn morceau(
             if n > 0 {
                 break;
             }
+            let reponse = reste.get(1).is_some_and(|(_, _, lui)| !lui);
             return (
                 crate::contexte::couper(m, max.min(DOCUMENT_RELU), compter),
-                1,
+                1 + usize::from(reponse),
+                true,
             );
         }
         let m = if *lui {
@@ -235,7 +240,7 @@ fn morceau(
         texte.push_str(&m);
         n += 1;
     }
-    (texte, n)
+    (texte, n, false)
 }
 
 /// Enregistre les souvenirs écrits par le modèle, sauf ceux déjà connus.
@@ -244,6 +249,7 @@ fn ranger(
     mut embedder: Option<&mut Embedder<'_>>,
     conversation: i64,
     answer: &str,
+    long: bool,
 ) -> Result<Vec<String>> {
     // Détails privés : jamais dans une recherche web (embryon_esprit::recherche_sure).
     for p in prives_extraits(answer) {
@@ -277,6 +283,10 @@ fn ranger(
         // Une date déjà passée vient d'une erreur de calcul : mieux vaut ne pas s'y fier.
         if let Some(j) = jusqua.filter(|j| *j >= chrono::Local::now().date_naive()) {
             memory.valable_jusqua(id, Some(j))?;
+        }
+        // Tiré d'un document ou d'un long récit : il ne prend la place d'aucun autre souvenir.
+        if long {
+            memory.consolide(id)?;
         }
         added.push(content);
     }
@@ -413,8 +423,15 @@ pub fn consolider(
             }
             let (ids, raison) = match lire_rangement(&r, &permis) {
                 Rangement::Garder => (Vec::new(), ""),
-                Rangement::Remplacer(ids) => {
-                    let anciens = lire_tous(memory, &ids)?;
+                Rangement::Remplacer(mut ids) => {
+                    let mut anciens = lire_tous(memory, &ids)?;
+                    anciens.retain(|a| !autre_reference(&m.content, &a.content));
+                    ids.retain(|i| anciens.iter().any(|a| a.id == *i));
+                    if ids.is_empty() {
+                        tracing::info!("remplacement écarté : deux références différentes");
+                        memory.consolide(m.id)?;
+                        continue;
+                    }
                     let c = avec_avant(&m.content, &anciens);
                     let v = embedder.embed(&c)?;
                     memory.reecrire(m.id, &c, Some(&v))?;
@@ -457,28 +474,38 @@ fn lire_tous(memory: &Memory, ids: &[i64]) -> Result<Vec<MemoryItem>> {
     Ok(v)
 }
 
-/// Le souvenir à jour, puis ce qu'il remplace et depuis quand. Écrit sans le modèle, qui
-/// pourrait se tromper de valeur.
-fn avec_avant(recent: &str, anciens: &[MemoryItem]) -> String {
-    let ecrire = |court: bool| {
-        let v: Vec<String> = anciens
-            .iter()
-            .map(|a| {
-                let t = match a.content.split_once(" (avant, ") {
-                    Some((debut, _)) if court => debut,
-                    _ => &a.content,
-                };
-                format!("noté le {} : {t}", jour(a))
+/// Chacun nomme sa référence (« KX-1074 », « KX-1111 ») et elles diffèrent : ce sont deux objets,
+/// pas un changement. Le 26B s'y trompe quand le reste de la phrase est le même.
+fn autre_reference(a: &str, b: &str) -> bool {
+    let references = |t: &str| -> std::collections::BTreeSet<String> {
+        // Le souvenir lui-même, sans son historique.
+        actuel(t)
+            .split(|c: char| !c.is_alphanumeric() && c != '-')
+            .filter(|m| {
+                m.chars().any(char::is_uppercase)
+                    && m.chars().filter(char::is_ascii_digit).count() >= 2
             })
-            .collect();
-        format!("{} (avant, {})", recent.trim(), v.join(" ; "))
+            .map(str::to_owned)
+            .collect()
     };
-    let tout = ecrire(false);
-    // Après plusieurs changements, seul le dernier reste ici ; les autres sont aux archives.
-    if tout.chars().count() <= 400 {
-        tout
-    } else {
-        ecrire(true)
+    let (a, b) = (references(a), references(b));
+    !a.is_empty() && !b.is_empty() && a.is_disjoint(&b)
+}
+
+const AVANT: &str = " (avant, noté le ";
+
+/// Un souvenir sans ce qui valait avant lui.
+fn actuel(t: &str) -> &str {
+    t.split_once(AVANT).map_or(t, |(debut, _)| debut)
+}
+
+/// Le souvenir à jour, puis ce qu'il remplace et depuis quand. Écrit sans le modèle, qui
+/// pourrait se tromper de valeur. Une seule étape en arrière : le reste est aux archives.
+fn avec_avant(recent: &str, anciens: &[MemoryItem]) -> String {
+    let recent = actuel(recent.trim());
+    match anciens.iter().max_by_key(|a| a.id) {
+        Some(a) => format!("{recent}{AVANT}{} : {})", jour(a), actuel(&a.content)),
+        None => recent.to_owned(),
     }
 }
 
@@ -574,15 +601,17 @@ mod tests {
             long(4, false),
             court(5, true),
         ];
-        let (t, n) = morceau(&m, 8000, &compter);
-        assert_eq!((t.matches("4408").count(), n), (2, 2));
-        let (t, n) = morceau(&m[2..], 8000, &compter);
-        assert!(n == 1 && compter(&t) <= DOCUMENT_RELU);
+        let (t, n, seul) = morceau(&m, 8000, &compter);
+        assert_eq!((t.matches("4408").count(), n, seul), (2, 2, false));
+        // Avec la réponse au document, qui n'est pas relue.
+        let (t, n, seul) = morceau(&m[2..], 8000, &compter);
+        assert!(seul && n == 2 && compter(&t) <= DOCUMENT_RELU);
+        assert_eq!(morceau(&m[2..3], 8000, &compter).1, 1);
         // La longue réponse d'Embryon est réduite : le fait qui la suit reste lisible.
-        let (t, n) = morceau(&m[3..], 8000, &compter);
+        let (t, n, _) = morceau(&m[3..], 8000, &compter);
         assert!(n == 2 && t.contains("4408") && compter(&t) <= REPONSE_RELUE + 10);
         let suite: Vec<_> = (0..500).map(|i| court(i, true)).collect();
-        let (_, n) = morceau(&suite, 8000, &compter);
+        let (_, n, _) = morceau(&suite, 8000, &compter);
         assert_eq!(n, MORCEAU_RELU / 4);
     }
 
@@ -688,8 +717,28 @@ mod tests {
         for i in 0..30 {
             s = avec_avant(&format!("Réunion le {i} avril."), &[souvenir(1, &s)]);
         }
-        assert!(s.chars().count() <= 400, "{s}");
-        assert!(s.starts_with("Réunion le 29 avril.") && s.contains("Réunion le 28 avril."));
+        assert_eq!(
+            s,
+            "Réunion le 29 avril. (avant, noté le 2026-12-20 : Réunion le 28 avril.)"
+        );
+    }
+
+    #[test]
+    fn deux_objets_ne_se_remplacent_pas() {
+        let serie = |n: &str| format!("Le compresseur porte le numéro de série {n}.");
+        assert!(autre_reference(&serie("KX-1111"), &serie("KX-1074")));
+        assert!(!autre_reference(&serie("KX-1111"), &serie("KX-1111")));
+        for (a, b) in [
+            ("Réunion le 27 mars 2027.", "Réunion le 14 mars 2027."),
+            ("Train à 7h12.", "Train à 9h40."),
+            ("Budget de 7350 euros.", "Budget de 5821 euros."),
+            (
+                "Le portail s'ouvre avec 9152.",
+                "Le portail s'ouvre avec AB44.",
+            ),
+        ] {
+            assert!(!autre_reference(a, b), "{a} / {b}");
+        }
     }
 
     #[test]
