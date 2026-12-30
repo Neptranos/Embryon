@@ -470,9 +470,6 @@ impl Salle {
 }
 
 fn lancer_examen(cfg: &Config, a: &ArgsExamen, verbose: bool) -> Result<Examen> {
-    if a.choix.regle == Regle::Jugement {
-        bail!(SANS_JUGEMENT);
-    }
     if a.serveur && a.choix.regle != Regle::Toujours {
         bail!(
             "--regle {} demande le moteur d'Embryon",
@@ -626,14 +623,31 @@ impl Modele for Local<'_> {
         }
         // Le jugement coûte du temps : il compte dans la durée de la réponse.
         let (debut, avant) = (Instant::now(), crate::pauses::total());
-        let permise = match self.regle {
-            Regle::Toujours => self.reflexion,
-            Regle::MotsCles => {
-                embryon_runtime::contexte::reflexion_pour(consigne, false).min(self.reflexion)
-            }
-            Regle::Jugement => bail!(SANS_JUGEMENT),
+        // Comme avec Jérémie : la même invite, puis la réflexion choisie pour ce message.
+        self.session
+            .preparer(&systeme, &[], Vec::new(), self.reflexion);
+        let permise = if self.regle == Regle::Toujours {
+            self.reflexion
+        } else {
+            let spec = embryon_core::config::ModelSpec {
+                reflexion: self.reflexion as u32,
+                reflexion_jugee: self.regle == Regle::Jugement,
+                reflexion_secondes: 0,
+                ..Default::default()
+            };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            embryon_runtime::reflexion::choisir(
+                &mut self.session,
+                &spec,
+                consigne,
+                consigne,
+                false,
+                0.0,
+                &stop,
+            )?
         };
-        self.session.preparer(&systeme, &[], Vec::new(), permise);
+        self.session.set_direct(permise == 0);
+        self.session.plafonner_reflexion(permise);
         let max = self.limite(e);
         let (texte, s) = if e.images.is_empty() {
             self.session.ask(consigne, max, |_| {})?
@@ -665,9 +679,6 @@ impl Modele for Local<'_> {
 
 /// Mémoire vive toujours laissée à Windows.
 pub(crate) const RAM_MIN: u64 = 1536 << 20;
-
-/// Le moteur ne sait pas encore faire juger la difficulté par le modèle.
-const SANS_JUGEMENT: &str = "--regle jugement : le moteur ne sait pas encore le faire";
 
 /// Pourquoi les questions en images manquent.
 const SANS_IMAGES: &str = "lecteur d'images non donné (--images)";
