@@ -71,9 +71,18 @@ pub fn spawn_with_tools(
     let (tx, rx) = channel();
     let signaux = Arc::new(Signaux::default());
     let s = Arc::clone(&signaux);
+    // Partagé avec la garde de la chaleur, qui parle pendant un calcul.
+    let partage = Arc::new(std::sync::Mutex::new(emit));
+    let faible = Arc::downgrade(&partage);
+    let emit = move |e: Event| (partage.lock().unwrap_or_else(|p| p.into_inner()))(e);
     std::thread::Builder::new()
         .name("embryon-agent".into())
         .spawn(move || {
+            embryon_llm::chaleur::surveiller(move |ralenti| {
+                if let Some(f) = faible.upgrade() {
+                    f.lock().unwrap_or_else(|p| p.into_inner())(Event::Chaleur { ralenti });
+                }
+            });
             if let Err(e) = run(&cfg, use_reflex, tools, &rx, &s, &emit) {
                 emit(Event::Error {
                     message: format!("{e:#}"),
@@ -404,6 +413,14 @@ fn run(
                     .is_some_and(|m| cfg.model_path(m).is_file()),
                 embeddings: embedder.is_some(),
             });
+            let sur_carte = engine.gpu_free_memory().is_some();
+            if cfg!(windows) && sur_carte && !embryon_llm::chaleur::lisible() {
+                emit(Event::Info {
+                    message: "Je n'arrive pas à lire la température de ta carte graphique : si \
+                              elle chauffe trop, je ne pourrai ni ralentir ni te prévenir."
+                        .into(),
+                });
+            }
             if let Some(e) = &disc.eveil {
                 emit(Event::Naissance { phase: e.phase() });
             }

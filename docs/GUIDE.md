@@ -102,6 +102,12 @@ les mettre devant ni toucher à ta souris.
 
 Le coffre est chiffré. Sans ton mot de passe ni ton code de secours, personne ne peut le lire, Claude compris.
 
+## Si la carte graphique chauffe trop
+
+À 100 °C au point le plus chaud, elle ralentit par petites pauses et un bandeau orange le dit. Il s'enlève quand la
+vitesse redevient normale. Ses réponses restent les mêmes. Une création d'image, elle, n'est pas ralentie.
+Si la température ne se lit pas, elle te le dit au démarrage : dans ce cas, elle ne ralentira pas.
+
 ## Fermer
 
 Ferme par la croix : elle relit la conversation, la range, puis quitte (2 minutes au plus). Fermer une seconde fois

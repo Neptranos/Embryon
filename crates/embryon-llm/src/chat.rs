@@ -414,6 +414,7 @@ impl<'m> ChatSession<'m> {
     /// Ajoute à la conversation un token qu'elle vient d'écrire. Rend l'index des
     /// probabilités du suivant.
     fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
+        crate::chaleur::souffler(self.stop.as_deref());
         let idx = match self.predicteur.as_mut() {
             Some(p) => {
                 let place = self.occupe + 2 < self.n_ctx;
@@ -956,6 +957,7 @@ impl<'m> ChatSession<'m> {
                 batch.add(tok, pos, &[0], i == last)?;
                 pos += 1;
             }
+            crate::chaleur::souffler(self.stop.as_deref());
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
@@ -1192,6 +1194,7 @@ impl<'m> ChatSession<'m> {
             batch.clear();
             batch.add(tok, pos, &[0], true)?;
             pos += 1;
+            crate::chaleur::souffler(self.stop.as_deref());
             self.ctx.decode(&mut batch).context("avis")?;
             idx = 0;
         }

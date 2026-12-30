@@ -92,8 +92,8 @@ impl Materiel {
     }
 }
 
-/// Mesure la mémoire vive, la place sur le disque de `dossier` et la température (si le système
-/// la donne ; souvent absente sous Windows sans droits d'administrateur). La mémoire de la carte
+/// Mesure la mémoire vive, la place sur le disque de `dossier` et la plus haute température : point
+/// chaud de la carte AMD, et capteurs du système quand il les donne. La mémoire de la carte
 /// vient du moteur (`Engine::gpu_free_memory`), à poser par l'appelant.
 pub fn mesurer(dossier: &std::path::Path) -> Materiel {
     use sysinfo::{Components, Disks, System};
@@ -110,6 +110,7 @@ pub fn mesurer(dossier: &std::path::Path) -> Materiel {
         .list()
         .iter()
         .filter_map(|c| c.temperature())
+        .chain(embryon_core::adl::point_chaud().map(|t| t as f32))
         .filter(|t| t.is_finite() && *t > 0.0)
         .reduce(f32::max);
     Materiel {

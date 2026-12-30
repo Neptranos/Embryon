@@ -4,6 +4,7 @@
 //! modèle GGUF sur la carte graphique, discussion au format du modèle (Gemma 4 ou Qwen4), mesure de
 //! vitesse et application d'un adaptateur LoRA (« expert »).
 
+pub mod chaleur;
 mod chat;
 mod doutes;
 mod embed;

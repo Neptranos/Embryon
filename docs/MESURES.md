@@ -200,4 +200,5 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
 - Les réglages gardés montent 4 °C plus haut, mais lisent environ 3 fois plus vite avec deux fois moins d'énergie.
 - Le script fait une pause dès 90 °C : le pic sans pause est inconnu pour les deux, et les vitesses, pauses retirées,
   sont un peu flattées. Les trois variantes de la tête 512 presque aussi rapides ne chauffent pas moins.
-- Pendant une conversation, rien dans Embryon ne regarde la température.
+- À 100 °C, Embryon souffle entre deux lots (`chaleur.rs`) : pas encore mesuré sur la carte. À relever, avec
+  `EMBRYON_CHALEUR=88` pour rester loin de 100 : le dépassement pendant un lot, le temps perdu, le retard de la lecture.

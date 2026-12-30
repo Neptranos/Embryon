@@ -889,3 +889,17 @@ moins six. Le journal donne les numéros des souvenirs fournis à chaque message
 n'y voit plus qu'elle répondait par des sons. Quand on lui parle, la consigne jointe au message suffit ; quand elle parle
 d'elle-même pendant l'éveil, elle n'en avait pas. Un rappel est joint (petit modèle : 6 sons sur 16 sans, 16 sur 16
 avec), et son carnet de sons lui est relu dès que la conversation a été raccourcie. Pas encore essayé sur la carte.
+
+### Ralentir à 100 °C (demande de Jérémie, 30/12)
+
+- Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 97 °C. En dessous,
+  rien ne change. Mêmes calculs, donc mêmes réponses.
+- Le point chaud vient du pilote AMD (ADL, `atiadlxx.dll`, déjà installé), lu toutes les 50 ms pendant un calcul seulement.
+  Illisible : elle le dit au démarrage au lieu de supposer que tout va bien.
+- Un seul thermomètre (`embryon-core/src/adl.rs`) : le travail de fond et la nuit s'en servent aussi pour leur limite de
+  85 °C, qui ne lisait jusque-là que les capteurs généraux de Windows.
+- Une pause de 3 s sans effet laisse 1 s de travail : si la chaleur vient d'un jeu, la réponse finit quand même.
+- Bandeau affiché dès la première pause, retiré après 3 s sans pause ou à la fin du calcul.
+- Limite : un lot commencé ne s'arrête pas (environ 0,2 s), donc la carte peut dépasser un peu 100 °C. La création
+  d'images et la recherche dans la mémoire ne passent pas par cette garde.
+- `EMBRYON_CHALEUR=88` baisse le seuil pour un essai ; il ne peut pas le monter.

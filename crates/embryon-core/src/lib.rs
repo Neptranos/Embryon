@@ -2,6 +2,7 @@
 //!
 //! Configuration, emplacements des données et charte par défaut.
 
+pub mod adl;
 pub mod approbation;
 pub mod carte;
 pub mod config;

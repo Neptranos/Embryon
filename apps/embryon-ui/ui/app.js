@@ -628,6 +628,9 @@ listen("embryon", ({ payload: ev }) => {
     case "journal":
       afficherJournal(ev.items);
       break;
+    case "chaleur": // affiché seulement tant que la carte trop chaude la ralentit
+      $("bandeau-chaleur").hidden = !ev.ralenti;
+      break;
     case "info":
       bulle("info", ev.message);
       break;

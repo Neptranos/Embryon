@@ -206,6 +206,7 @@ body.depot #fil { outline: 3px dashed var(--accent, #7aa2f7); outline-offset: -8
 
 #bandeau-voix { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center; padding: 10px 16px; background: #1b2033; border-bottom: 1px solid var(--bord); font-size: 16px; text-align: center; }
 #bandeau-voix[hidden] { display: none; }
+#bandeau-chaleur { padding: 8px 16px; background: #33240f; color: #ffd9a0; border-bottom: 1px solid #7a5420; text-align: center; }
 #bandeau-voix.lecture { font-size: 20px; padding: 22px 16px; border-bottom: 2px solid var(--accent2); }
 #bandeau-voix.appel { animation: appel 0.5s ease-out 2; }
 @keyframes appel { 50% { background: #4a3d16; } }
