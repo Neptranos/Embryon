@@ -31,6 +31,8 @@ pub mod aec;
 #[cfg(feature = "moteurs")]
 pub mod config;
 #[cfg(feature = "moteurs")]
+pub mod echo;
+#[cfg(feature = "moteurs")]
 pub mod enrolement;
 #[cfg(feature = "moteurs")]
 pub mod filtered;

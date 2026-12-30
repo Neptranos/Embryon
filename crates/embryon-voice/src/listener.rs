@@ -13,6 +13,7 @@ use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use crate::config::VoiceConfig;
 use crate::coupure::{Coupure, Geste, Voix};
 use crate::dialogue::Speaker;
+use crate::echo::{est_un_souffle, Echo, Origine};
 use crate::stt::{path, Transcriber};
 use crate::text::{est_acquiescement, is_stop_request};
 use crate::tour;
@@ -98,6 +99,8 @@ pub struct Listener {
     in_speech: bool,
     barge_checked: bool,
     since_check: usize,
+    /// Ce qu'elle joue et ce que le micro en capte.
+    echo: Echo,
 }
 
 const WINDOW: i32 = 512;
@@ -178,6 +181,7 @@ impl Listener {
             in_speech: false,
             barge_checked: false,
             since_check: 0,
+            echo: Echo::default(),
         })
     }
 
@@ -219,6 +223,14 @@ impl Listener {
             // Trop court pour juger : on ne fait pas confiance.
             None => (Speaker::Stranger, None),
         }
+    }
+
+    /// Le même instant, avant [`feed`](Self::feed) : ce qui sort des haut-parleurs et ce que le
+    /// micro capte, écho compris (16 kHz). Sans cela, ses propres sons peuvent passer pour des
+    /// paroles.
+    pub fn entendre_brut(&mut self, joue: &[f32], micro: &[f32]) {
+        self.echo.jouer(joue);
+        self.echo.capter(micro);
     }
 
     /// Traite un morceau d'audio mono 16 kHz.
@@ -285,8 +297,18 @@ impl Listener {
 
         while let Some(seg) = self.vad.front() {
             let samples = self.avec_debut(seg.start(), seg.samples());
+            let fin = usize::try_from(seg.start()).unwrap_or(0) + seg.samples().len();
             self.vad.pop();
-            self.segment(&samples, joue, &mut out);
+            let debut = fin.saturating_sub(samples.len());
+            let origine = self.echo.origine(debut, fin);
+            if origine == Origine::Elle {
+                tracing::info!("ses propres sons reviennent dans le micro : pas une parole");
+                self.phrase.clear();
+                continue;
+            }
+            // Ce n'est pas son écho : ce qu'il a dit pendant qu'elle jouait est pour elle.
+            self.coupee |= origine == Origine::Autre;
+            self.segment(&samples, joue, origine == Origine::Douteuse, &mut out);
         }
         // Plus rien n'est venu après une phrase en l'air : elle était finie.
         if !self.in_speech
@@ -403,7 +425,8 @@ impl Listener {
     }
 
     /// Un extrait de parole est complet : le transcrire, et décider si la phrase est finie.
-    fn segment(&mut self, samples: &[f32], joue: bool, out: &mut Vec<Heard>) {
+    /// `douteux` : c'est peut-être son propre son.
+    fn segment(&mut self, samples: &[f32], joue: bool, douteux: bool, out: &mut Vec<Heard>) {
         self.phrase.clear();
         let (speaker, score) = self.identify(samples);
         let secondes = samples.len() as f32 / SAMPLE_RATE as f32;
@@ -417,6 +440,9 @@ impl Listener {
         } else {
             String::new()
         };
+        if douteux && transcrire && est_un_souffle(&text) {
+            return;
+        }
         if joue && is_stop_request(&text) {
             self.coupure.repartir();
             self.coupee = true;
@@ -509,7 +535,10 @@ impl Listener {
         if !self.barge_in {
             return Geste::Rien;
         }
-        let parole = self.rapide.detected() && self.parle_apres_politesse();
+        let recent = self.pos.saturating_sub(SAMPLE_RATE as usize / 5);
+        let parole = self.rapide.detected()
+            && self.parle_apres_politesse()
+            && !(joue && self.echo.origine(recent, self.pos) == Origine::Elle);
         let mut c = std::mem::take(&mut self.coupure);
         let g = c.avancer(ajout as f32 / SAMPLE_RATE as f32, joue, parole, || {
             let Some(p) = &self.print else {
@@ -596,7 +625,7 @@ impl Listener {
         while let Some(seg) = self.vad.front() {
             let samples = self.avec_debut(seg.start(), seg.samples());
             self.vad.pop();
-            self.segment(&samples, false, &mut out);
+            self.segment(&samples, false, false, &mut out);
         }
         out.extend(self.rendre_suspens());
         self.in_speech = false;

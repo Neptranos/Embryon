@@ -120,6 +120,7 @@ impl Conversation {
                 })
                 .collect();
             aec.push_render(&rendu);
+            l.entendre_brut(&rendu, &micro);
             let net = aec.process_capture(&micro);
             t += pas;
             let depuis = (t > debut_voix).then(|| (t - debut_voix) as f32 / sr as f32);

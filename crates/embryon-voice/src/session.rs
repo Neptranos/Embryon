@@ -344,10 +344,14 @@ impl VoiceSession {
                             emit(VoiceEvent::Silent(false));
                         }
                         // Référence d'abord (ce qui a été joué), puis le micro sans l'écho.
+                        let mut rendu = Vec::new();
                         while let Ok(r) = tap_rx.try_recv() {
-                            aec.push_render(&render_rs.process(&r, false));
+                            rendu.extend(render_rs.process(&r, false));
                         }
-                        let samples = aec.process_capture(&resampler.process(&chunk, false));
+                        aec.push_render(&rendu);
+                        let brut = resampler.process(&chunk, false);
+                        listener.entendre_brut(&rendu, &brut);
+                        let samples = aec.process_capture(&brut);
                         for h in listener.feed(&samples, joue) {
                             match h {
                                 Heard::SpeechStart => {}
