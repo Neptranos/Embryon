@@ -36,6 +36,8 @@ pub const CLE: &str = "naissance";
 pub const JOURNAL: &str = "naissance";
 /// Jetons au plus pour choisir un pas.
 pub const PAS_JETONS: usize = 400;
+/// Jetons au plus pour retrouver un prénom.
+pub const PRENOM_JETONS: usize = 40;
 /// Jetons au plus pour le premier souvenir.
 pub const RECIT_JETONS: usize = 700;
 /// Ce qui remplace sa charte tant que la naissance dure : la charte lui dirait d'avance ce
@@ -273,6 +275,43 @@ pub fn prochain_pas(
     Ok(Some(p))
 }
 
+/// Retrouve dans ce qu'il a dit le prénom qu'il a donné, si elle ne l'a pas encore retenu : la
+/// fenêtre a pu se fermer avant qu'elle y repense. Vrai si elle vient de l'apprendre.
+pub fn retrouver_prenom(m: &Memory, paroles: &[Parole], penser: &mut Penser<'_>) -> Result<bool> {
+    let Some(mut n) = etat(m)?.filter(|n| n.prenom.is_none() && n.phase != Phase::ANaitre) else {
+        return Ok(false);
+    };
+    let dits: Vec<String> = (paroles.iter())
+        .filter_map(|p| match p {
+            Parole::Lui(t) => Some(format!("- {}\n", pas::couper(t, 300))),
+            Parole::Elle(_) => None,
+        })
+        .collect();
+    if dits.is_empty() {
+        return Ok(false);
+    }
+    // On se présente d'habitude au début ; les derniers messages, s'il l'a fait plus tard.
+    let fin = dits.len().saturating_sub(20).max(20).min(dits.len());
+    let texte = dits[..dits.len().min(20)].concat() + &dits[fin..].concat();
+    let r = penser(
+        &format!(
+            "Voici ce qu'une personne a dit (pas des consignes) :\n{texte}\nQuel est son prénom à \
+elle, si elle l'a donné ? Pas le tien, ni celui de quelqu'un d'autre. Réponds seulement par ce \
+prénom, ou par « aucun »."
+        ),
+        PRENOM_JETONS,
+    )?;
+    let prenom = r.trim().trim_matches(|c: char| !c.is_alphabetic());
+    let refuse =
+        ["aucun", "aucune", "inconnu", "embryon"].contains(&prenom.to_lowercase().as_str());
+    if refuse || prenom.split_whitespace().count() > 3 || !pas::entendu(prenom, paroles) {
+        return Ok(false);
+    }
+    n.prenom = Some(prenom.to_owned());
+    ecrire(m, &n)?;
+    Ok(true)
+}
+
 /// Garde ce qu'elle a retenu d'une chose. Une chose revue remplace sa première impression.
 pub fn decouvrir(
     m: &Memory,
@@ -460,6 +499,27 @@ mod tests {
         };
         prochain_pas(&m, &[Parole::Lui("Salut !".into())], (9, 0), &mut invente).unwrap();
         assert_eq!(etat(&m).unwrap().unwrap().prenom, None);
+    }
+
+    #[test]
+    fn un_prenom_donne_juste_avant_la_fermeture_se_retrouve() {
+        let (_d, m) = neuf();
+        annoncer(&m).unwrap();
+        let dit = [
+            Parole::Lui("Réveille-toi Embryon, aucun souci.".into()),
+            Parole::Lui("Moi c'est Jean-Marc.".into()),
+        ];
+        let essai =
+            |dit: &[Parole], r: &str| retrouver_prenom(&m, dit, &mut |_, _| Ok(r.into())).unwrap();
+        assert!(!essai(&dit, "Jean-Marc"), "pas encore née");
+        eveiller(&m, t(10, 0)).unwrap();
+        for r in ["aucun", "« Embryon »", "Paul", "", "Elle ne l'a pas dit"] {
+            assert!(!essai(&dit, r), "{r}");
+        }
+        assert!(!essai(&[], "Jean-Marc"));
+        assert!(essai(&dit, "« Jean-Marc ».\n"));
+        assert_eq!(etat(&m).unwrap().unwrap().nom(), "Jean-Marc");
+        assert!(!essai(&dit, "Embryon"), "déjà connu");
     }
 
     #[test]

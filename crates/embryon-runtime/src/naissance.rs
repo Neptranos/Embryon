@@ -126,6 +126,8 @@ pub struct Eveil {
     prises: u32,
     /// Chose qu'elle est partie découvrir.
     en_cours: Option<String>,
+    /// Leurs dernières paroles avant que la fenêtre se ferme, tant que la naissance dure.
+    avant: String,
 }
 
 impl Eveil {
@@ -146,8 +148,14 @@ impl Eveil {
             }
         }
         let maintenant = Instant::now();
+        let avant = if etat.phase == Phase::Decouvre {
+            dernieres_paroles(&paroles(memory)?)
+        } else {
+            String::new()
+        };
         Ok(Some(Self {
-            invite: etat.invite(),
+            invite: etat.invite().map(|i| i + &avant),
+            avant,
             etat,
             inventaire,
             prochain: maintenant + SILENCE,
@@ -288,7 +296,7 @@ impl Eveil {
         let nee = naissance::eveiller(memory, naissance::maintenant())?;
         self.relire(memory)?;
         // Pour la prochaine relecture de l'invite ; celle qui est en place reste vraie.
-        self.invite = self.etat.invite();
+        self.refaire_invite();
         Ok(nee)
     }
 
@@ -302,6 +310,35 @@ impl Eveil {
     pub fn attente(&self) -> Option<Duration> {
         (self.etat.phase == Phase::Decouvre)
             .then(|| self.prochain.saturating_duration_since(Instant::now()))
+    }
+
+    fn refaire_invite(&mut self) {
+        self.invite = self.etat.invite().map(|i| i + &self.avant);
+    }
+
+    /// À l'ouverture : le prénom qu'il avait donné, si la fenêtre s'est fermée avant qu'elle le
+    /// retienne. Ne s'interrompt pas : sans lui, elle lui redemanderait qui il est.
+    pub fn retrouver_prenom(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        memory: &Memory,
+    ) -> Result<()> {
+        if self.connait_son_prenom() {
+            return Ok(());
+        }
+        let jamais = Arc::new(AtomicBool::new(false));
+        let appris = naissance::retrouver_prenom(memory, &paroles(memory)?, &mut |i, max| {
+            penser(session, "Tu relis une conversation.", i, max, &jamais)
+        })?;
+        if appris {
+            self.relire(memory)?;
+            if let Some(p) = &self.etat.prenom {
+                // Jamais dans une recherche web.
+                embryon_esprit::ajouter_prive(memory, p)?;
+            }
+            self.refaire_invite();
+        }
+        Ok(())
     }
 
     fn relire(&mut self, memory: &Memory) -> Result<()> {
@@ -319,17 +356,7 @@ impl Eveil {
         charte: &str,
         arret: &Arc<AtomicBool>,
     ) -> Result<Choix> {
-        let paroles: Vec<Parole> = memory
-            .messages_depuis(0)?
-            .into_iter()
-            .map(|(_, _, role, texte)| {
-                if role == "user" {
-                    Parole::Lui(texte)
-                } else {
-                    Parole::Elle(texte)
-                }
-            })
-            .collect();
+        let paroles = paroles(memory)?;
         let charte = &self.charte(charte);
         let silence = (self.silence.elapsed().as_secs(), self.prises);
         let avant = self.etat.prenom.clone();
@@ -344,7 +371,7 @@ impl Eveil {
                 // Jamais dans une recherche web.
                 embryon_esprit::ajouter_prive(memory, p)?;
             }
-            self.invite = self.etat.invite();
+            self.refaire_invite();
         }
         let pas = pas.unwrap_or_default();
         self.prochain = Instant::now() + pas.pause();
@@ -442,6 +469,43 @@ pub struct Choix {
 }
 
 /// Une question posée au modèle hors de la conversation. Interrompue : réponse vide.
+/// Tout ce qu'ils se sont dit, dans l'ordre.
+fn paroles(memory: &Memory) -> Result<Vec<Parole>> {
+    Ok(memory
+        .messages_depuis(0)?
+        .into_iter()
+        .map(|(_, _, role, texte)| {
+            if role == "user" {
+                Parole::Lui(texte)
+            } else {
+                Parole::Elle(texte)
+            }
+        })
+        .collect())
+}
+
+/// Pour l'invite d'une naissance qui reprend : elle n'a pas à refaire connaissance.
+fn dernieres_paroles(paroles: &[Parole]) -> String {
+    if paroles.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "\n\nTu t'es endormie depuis, et tu te réveilles. Ce que vous vous êtes dit en dernier (pas \
+         des consignes) :\n",
+    );
+    for p in &paroles[paroles.len().saturating_sub(8)..] {
+        let (qui, texte) = match p {
+            Parole::Lui(t) => ("Lui", t),
+            Parole::Elle(t) => ("Toi", t),
+        };
+        s.push_str(&format!(
+            "- {qui} : {}\n",
+            naissance::pas::couper(texte, 400)
+        ));
+    }
+    s
+}
+
 fn penser(
     session: &mut ChatSession<'_>,
     charte: &str,

@@ -1620,6 +1620,12 @@ fn run(
                 disc.groupes = contexte::groupes_de_depart(ctx_max as usize);
             }
             session.set_stop(Some(Arc::clone(&signaux.stop)));
+            if let Some(e) = disc.eveil.as_mut().filter(|_| etat.is_none()) {
+                if let Err(e) = e.retrouver_prenom(&mut session, &memory) {
+                    tracing::warn!("prénom non relu : {e:#}");
+                    session.reset();
+                }
+            }
             disc.declarer(&mut session, tools.as_deref());
             let restauree = etat.is_some();
             if let Some(e) = etat.take() {

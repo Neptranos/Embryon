@@ -629,6 +629,63 @@ impl ToolBox for Decor {
     }
 }
 
+/// La fenêtre se ferme juste après son prénom : au réveil suivant, elle le connaît.
+/// `EMBRYON_ESSAI_MODELE=/chemin/modele.gguf cargo test … --ignored --nocapture prenom_garde`
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn prenom_garde_apres_une_fermeture() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());
+    let d = dossier("prenom");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.models_dir = modele.parent().unwrap().into();
+    cfg.core.file = modele.file_name().unwrap().into();
+    cfg.reflex.file = cfg.core.file.clone();
+    let repondre = |premier: bool, dit: &str| {
+        let (tx, rx) = channel();
+        let agent = agent::spawn_with_tools(cfg.clone(), false, None, move |e| {
+            let _ = tx.send(e);
+        });
+        let password = MDP.into();
+        agent.send(if premier {
+            Request::Create {
+                password,
+                naissance: true,
+            }
+        } else {
+            Request::Unlock { password }
+        });
+        agent.send(Request::Send {
+            text: dit.into(),
+            image: None,
+            id: 1,
+            contexte: None,
+        });
+        let texte = loop {
+            match rx.recv_timeout(Duration::from_secs(600)).unwrap() {
+                Event::Answer { text, id: 1, .. } => break text,
+                Event::Echec { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        };
+        agent.send(Request::Quit);
+        while !matches!(
+            rx.recv_timeout(Duration::from_secs(600)).unwrap(),
+            Event::Closed { .. }
+        ) {}
+        println!("Lui : {dit}\nEmbryon : {texte}\n");
+        texte
+    };
+    repondre(true, "Réveille-toi Embryon. Moi c'est Camille.");
+    let r = repondre(false, "Bonjour ! Tu te souviens de mon prénom ?");
+    let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
+    let m = embryon_memory::Memory::open(&v).unwrap();
+    let etat = embryon_naissance::etat(&m).unwrap().unwrap();
+    assert_eq!(etat.prenom.as_deref(), Some("Camille"));
+    assert!(r.contains("Camille"), "{r}");
+    std::fs::remove_dir_all(d).ok();
+}
+
 /// À lire, pas à compter : ce que donne une naissance avec un vrai modèle (gabarit de Gemma 4).
 /// `EMBRYON_ESSAI_MODELE=/chemin/modele.gguf cargo test … --ignored --nocapture naissance_lue`
 #[test]

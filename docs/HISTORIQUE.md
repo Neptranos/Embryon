@@ -820,3 +820,9 @@ revient. Vitesse avec ces couches en mémoire vive : à mesurer.
 **Un message n'attend plus la fin d'une pensée de fond.** La lecture d'une consigne « à part » ne
 regardait pas l'arrêt : seule l'écriture s'interrompait. Elle s'arrête maintenant entre deux lots.
 Cause probable des 10 s d'attente après un redémarrage, à confirmer sur le PC.
+
+**Le prénom donné juste avant une fermeture.** Elle ne le retenait que dans ses moments calmes : fenêtre
+fermée ou message envoyé trop tôt, elle redemandait « qui es-tu ? ». Elle le cherche maintenant à
+l'ouverture dans ce qu'il a dit, avec la même vérification (un prénom jamais prononcé est refusé). Tant
+que la naissance dure, elle retrouve aussi au réveil leurs dernières paroles. Vérifié avec E2B sur
+processeur (`prenom_garde_apres_une_fermeture`), pas encore avec le 26B.
