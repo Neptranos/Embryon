@@ -850,6 +850,23 @@ impl<'m> ChatSession<'m> {
         Ok(())
     }
 
+    /// Comme [`Self::prechauffer`], pendant un silence : étalé pour ne pas chauffer la carte, et
+    /// arrêté par `stop`. Faux si interrompu : le contexte est alors vide.
+    pub fn prechauffer_au_calme(&mut self, stop: &Arc<AtomicBool>) -> Result<bool> {
+        let dedans = std::mem::replace(&mut self.a_part, true);
+        let ancien = self.stop.replace(Arc::clone(stop));
+        let r = self.prechauffer();
+        self.stop = ancien;
+        self.a_part = dedans;
+        if r.is_err() {
+            self.reset();
+        }
+        match r {
+            Err(e) if e.is::<LectureArretee>() => Ok(false),
+            r => r.map(|()| true),
+        }
+    }
+
     /// L'invite et les outils tels que le modèle vient de les lire, en octets, pour les
     /// remettre au prochain lancement ([`Self::rendre_tete`]). `None` : rien de neuf.
     pub fn tete_a_garder(&mut self) -> Option<Vec<u8>> {

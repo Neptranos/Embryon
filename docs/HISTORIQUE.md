@@ -958,6 +958,9 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Ce qui est lu sans que personne n'attende (message en cours d'écriture ou de parole, pensées de fond) est toujours étalé de la
   même façon, même carte froide, sans bandeau. Dès qu'un message part, le lot en cours finit sans repos et le reste se lit à
   pleine vitesse. Pas encore mesuré sur la carte.
+- `memory.reprise_au_calme_s` (essai, 0 : éteint) : une conversation presque pleine est résumée et relue pendant un silence, étalée,
+  au lieu de faire attendre au message suivant. Interrompue par un message, elle revient comme elle était. Le résumé vient au plus
+  2 000 tokens environ plus tôt (contexte de 32K). Petit modèle : 10 reprises, aucune attente. À comparer avec l'essai de mémoire avant de l'allumer.
 - `EMBRYON_LOT=512` (essai) agrandit les lots de lecture : les experts restés en RAM sont recopiés moins souvent.
 - `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
   (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence

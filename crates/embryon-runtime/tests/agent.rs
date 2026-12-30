@@ -298,6 +298,44 @@ fn une_note_par_echange() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Presque pleine, la conversation est résumée pendant un silence : le message suivant n'attend pas.
+/// Un message qui arrive pendant ce travail passe devant, sans rien perdre.
+#[test]
+fn la_conversation_se_refait_pendant_un_silence() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("calme");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.memory.reprise_au_calme_s = 2;
+    cfg.core.n_ctx = 16_384;
+    let e = Essai::ouvrir(cfg, true);
+    let texte = |i| format!("Question numero {i}. {}", "encore un peu ".repeat(120));
+    let (mut avant, mut baisses, mut attentes) = (0, 0, 0);
+    let mut silences = 0;
+    for i in 1..=22 {
+        if avant > 16_384 * 11 / 16 {
+            // Une fois sur deux, il parle juste quand elle commence.
+            let silence = if silences % 2 == 0 { 15_000 } else { 2_050 };
+            silences += 1;
+            std::thread::sleep(Duration::from_millis(silence));
+        }
+        e.envoyer(i, &texte(i));
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        let Some(Event::Answer { ctx_used, .. }) = v.last() else {
+            panic!("{:?}", v.last())
+        };
+        attentes += (v.iter())
+            .filter(|e| matches!(e, Event::Progress { message } if message.contains("Je résume")))
+            .count();
+        baisses += usize::from(*ctx_used < avant);
+        println!("{i} : {avant} -> {ctx_used}");
+        avant = *ctx_used;
+    }
+    println!("{silences} silences, {baisses} reprises, {attentes} avec attente");
+    assert!(silences >= 2 && baisses >= 2 && attentes < baisses);
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn stop_arrete_la_reponse_et_la_suivante_repart() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());

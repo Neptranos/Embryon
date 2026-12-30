@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
-use embryon_llm::{ChatSession, Engine, LoadOptions, SessionOptions};
+use embryon_llm::{ChatSession, Engine, LoadOptions, Role, SessionOptions, Turn};
 
 /// Un calcul à la fois : deux jeux de fils se gêneraient sans fin.
 static UN_SEUL: Mutex<()> = Mutex::new(());
@@ -215,4 +215,55 @@ fn invite_gardee_meme_reponse() {
             );
         }
     }
+}
+
+/// Refaire le contexte pendant un silence : fini, c'est le même que d'habitude ; interrompu, la
+/// conversation d'avant reprend comme si de rien n'était.
+#[test]
+fn contexte_refait_au_calme() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/glissant.gguf");
+    let engine = Engine::new(false).unwrap();
+    let options = LoadOptions {
+        n_gpu_layers: 0,
+        ..Default::default()
+    };
+    let model = engine.load(&modele, &options).unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let passe = "je raconte une longue histoire de bateau et de vent, ".repeat(30);
+    let tour = |role, content: &str| Turn {
+        role,
+        content: content.into(),
+    };
+    let amorce = || vec![tour(Role::User, &passe), tour(Role::Assistant, "Je vois.")];
+    let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+    let stop = |oui| std::sync::Arc::new(AtomicBool::new(oui));
+
+    s.ask(&passe, 20, |_| {}).unwrap();
+    let attendu = s.ask("et la suite ?", 40, |_| {}).unwrap().0;
+    s.reset();
+    s.ask(&passe, 20, |_| {}).unwrap();
+    let (occupe, etat) = (s.ctx_used(), s.sauver());
+    s.preparer("Tu es Embryon.", &[], amorce(), 0);
+    assert!(!s.prechauffer_au_calme(&stop(true)).unwrap());
+    assert_eq!(s.ctx_used(), 0);
+    s.preparer("Tu es Embryon.", &[], Vec::new(), 0);
+    s.restaurer(&etat).unwrap();
+    assert_eq!(s.ctx_used(), occupe);
+    assert_eq!(s.ask("et la suite ?", 40, |_| {}).unwrap().0, attendu);
+
+    let mut suite = |calme: bool| {
+        s.preparer("Tu es Embryon.", &[], amorce(), 0);
+        if calme {
+            assert!(s.prechauffer_au_calme(&stop(false)).unwrap());
+        } else {
+            s.prechauffer().unwrap();
+        }
+        s.ask("et la suite ?", 40, |_| {}).unwrap().0
+    };
+    assert_eq!(suite(true), suite(false));
 }

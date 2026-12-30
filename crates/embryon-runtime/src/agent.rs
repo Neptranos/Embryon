@@ -258,6 +258,11 @@ fn prechauffer(session: &mut ChatSession<'_>) {
     }
 }
 
+/// Tokens à garder libres pour répondre à un message ; s'il en reste moins, on résume d'abord.
+fn garder_pour_repondre(n_ctx: usize) -> usize {
+    n_ctx / 4
+}
+
 /// Limite d'une réponse, en tokens (la place restante limite aussi).
 pub const REPONSE_MAX: usize = 8192;
 fn run(
@@ -326,6 +331,8 @@ fn run(
     let mut vitesse = 0.0;
     // Dernier échange dont elle a tenté la note : une seule fois.
     let mut note_essayee: Option<u64> = None;
+    // Dernier silence où la conversation a été reprise d'avance : une fois par silence.
+    let mut repris_au: Option<Instant> = None;
     let mut reactions_de_suite = 0;
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
@@ -714,6 +721,17 @@ fn run(
                     .then(|| disc.note_due(&session))
                     .flatten()
                     .filter(|n| note_essayee != Some(*n));
+                // Presque pleine : le prochain message pourrait devoir attendre un résumé.
+                let reprise = Duration::from_secs(cfg.memory.reprise_au_calme_s);
+                let a_reprendre = !reprise.is_zero()
+                    && session.ctx_used()
+                        + garder_pour_repondre(session.n_ctx())
+                        + session.n_ctx() / 16
+                        > session.n_ctx()
+                    && deleguees.is_empty()
+                    && expert_actif.is_none()
+                    && disc.eveil.as_ref().and_then(Eveil::attente).is_none()
+                    && repris_au != Some(derniere_activite);
                 let req = match rx.recv_timeout(if urgence {
                     Duration::from_secs(1)
                 } else if scans.is_empty() {
@@ -722,6 +740,11 @@ fn run(
                     envie
                         .unwrap_or(minute)
                         .min(note.unwrap_or(minute))
+                        .min(if a_reprendre {
+                            reprise.saturating_sub(derniere_activite.elapsed())
+                        } else {
+                            minute
+                        })
                         .min(minute)
                 } else {
                     Duration::from_millis(200)
@@ -779,6 +802,21 @@ fn run(
                                 note_essayee = a_noter;
                             }
                             if dernier_fond.elapsed() < minute {
+                                continue;
+                            }
+                        }
+                        if a_reprendre && !urgence && derniere_activite.elapsed() >= reprise {
+                            repris_au = Some(derniere_activite);
+                            if let Err(e) = disc.refaire_au_calme(
+                                &mut session,
+                                tools.as_deref(),
+                                &signaux.arret,
+                            ) {
+                                tracing::warn!("conversation à reprendre : {e:#}");
+                                session.reset();
+                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            }
+                            if signaux.en_attente() || dernier_fond.elapsed() < minute {
                                 continue;
                             }
                         }
@@ -1414,7 +1452,7 @@ fn run(
                                     }
                                 }
                                 // Garder de quoi répondre, sinon résumer d'abord.
-                                let place = session.n_ctx() / 4;
+                                let place = garder_pour_repondre(session.n_ctx());
                                 let plein = session.ctx_used() + session.compter(&prompt) + place
                                     > session.n_ctx();
                                 if plein || session.ctx_used() == 0 {

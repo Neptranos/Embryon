@@ -238,6 +238,55 @@ impl Discussion {
         );
     }
 
+    /// Contexte presque plein et personne ne parle : le résume et le refait maintenant, plutôt que
+    /// de faire attendre au prochain message. Interrompu, tout revient comme avant. Vrai si refait.
+    pub(super) fn refaire_au_calme(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        tools: Option<&dyn ToolBox>,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<bool> {
+        let debut = Instant::now();
+        let avant = session.ctx_used();
+        let budget = (session.n_ctx() / 4).min(6144);
+        let n = self.fil.a_resumer(budget, &|t| session.compter(t));
+        if n == 0 || self.notes.is_some() {
+            return Ok(false);
+        }
+        let place = (session.n_ctx() / 2).min(8192);
+        let texte = self.fil.a_lire(n, place, &|t| session.compter(t));
+        let (resume, stats) = session.a_part(
+            contexte::SYSTEME_RESUME,
+            &[],
+            0.3,
+            Some(Arc::clone(stop)),
+            |s| s.ask(&texte, 500, |_| {}),
+        )?;
+        if stats.interrompue || resume.trim().is_empty() || stop.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let mut fil = self.fil.clone();
+        let max = (session.n_ctx() / 12).clamp(64, 1024);
+        fil.resumer(n, &resume, max, &|t| session.compter(t));
+        let amorce = |f: &Fil, s: &ChatSession<'_>| f.amorce(budget, &|t| s.compter(t));
+        let (neuve, vieille) = (amorce(&fil, session), amorce(&self.fil, session));
+        let (systeme, outils) = (self.systeme(tools), self.outils(tools));
+        let etat = session.sauver();
+        session.preparer(&systeme, &outils, neuve, self.reflexion);
+        if !session.prechauffer_au_calme(stop)? {
+            session.preparer(&systeme, &outils, vieille, self.reflexion);
+            session.restaurer(&etat)?;
+            return Ok(false);
+        }
+        self.fil = fil;
+        tracing::info!(
+            "conversation reprise pendant un silence en {:.1} s ({n} tours résumés, {avant} → {} tokens)",
+            debut.elapsed().as_secs_f32(),
+            session.ctx_used()
+        );
+        Ok(true)
+    }
+
     /// Suite d'une réponse coupée en plein texte : dans le même contexte s'il reste de la
     /// place, sinon dans un contexte résumé où ce début est repris au mot près.
     #[allow(clippy::too_many_arguments)]

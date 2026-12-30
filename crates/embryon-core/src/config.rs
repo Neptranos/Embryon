@@ -249,6 +249,9 @@ pub struct MemoryConfig {
     /// Une note courte après chaque échange, au lieu d'un gros résumé quand la conversation est
     /// longue. À l'essai : éteint tant qu'elle n'a pas fait au moins aussi bien.
     pub notes_par_echange: bool,
+    /// Après tant de secondes de silence, une conversation presque pleine est résumée d'avance, au
+    /// lieu de faire attendre au message suivant. 0 = éteint, à l'essai.
+    pub reprise_au_calme_s: u64,
 }
 
 impl Default for MemoryConfig {
@@ -260,6 +263,7 @@ impl Default for MemoryConfig {
             n_gpu_layers: 0,
             copie_sauvegardes: None,
             notes_par_echange: false,
+            reprise_au_calme_s: 0,
         }
     }
 }
