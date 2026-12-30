@@ -20,6 +20,8 @@ pub(super) struct Discussion {
     pub(super) eveil: Option<Eveil>,
     /// Elle parle d'elle-même (création finie) : n'avoir rien à ajouter est permis.
     pub(super) silence_permis: bool,
+    /// Son dernier message était dit à voix haute, et elle y répond par des sons.
+    pub(super) sons: bool,
     /// Levé quand Jérémie écrit pendant ce qu'elle fait d'elle-même : elle s'arrête là.
     pub(super) ceder: Option<Arc<AtomicBool>>,
 }

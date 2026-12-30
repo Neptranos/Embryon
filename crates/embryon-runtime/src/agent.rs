@@ -326,6 +326,7 @@ fn run(
         poses: Vec::new(),
         eveil: Eveil::lire(&memory, tools.as_deref())?,
         silence_permis: false,
+        sons: false,
         ceder: None,
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
@@ -560,8 +561,18 @@ fn run(
                         disc.reconstruire(&mut session, tools.as_deref(), emit);
                         deleguees.clear();
                     }
-                    let note =
-                        disc.consigne(&format!("(Pour toi, pas écrit par Jérémie : {})", s.note));
+                    // Pendant sa naissance, ce qu'elle dit d'elle-même se dit aussi à voix haute.
+                    let decouvre = (disc.eveil.as_ref())
+                        .is_some_and(|e| e.phase() == embryon_naissance::Phase::Decouvre);
+                    let sons = if decouvre && disc.sons {
+                        format!(" {}", contexte::RAPPEL_SONS)
+                    } else {
+                        String::new()
+                    };
+                    let note = disc.consigne(&format!(
+                        "(Pour toi, pas écrit par Jérémie : {}{sons})",
+                        s.note
+                    ));
                     disc.silence_permis = true;
                     // Un message de Jérémie passe avant ce qu'elle fait d'elle-même.
                     disc.ceder = Some(Arc::clone(&signaux.arret));
@@ -1342,6 +1353,8 @@ fn run(
                                     }
                                     prompt = format!("{avant}\n{prompt}");
                                 }
+                                disc.sons = (notes.as_ref())
+                                    .is_some_and(|n| n.contains(contexte::NOTE_SONS));
                                 let oral = notes.as_ref().is_some_and(|n| {
                                     n.contains(contexte::NOTE_ORALE)
                                         || n.contains(contexte::NOTE_SONS)

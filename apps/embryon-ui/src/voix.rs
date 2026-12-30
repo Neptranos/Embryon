@@ -194,6 +194,8 @@ struct Etat {
     patience_dite: bool,
     /// Ses sons inventés.
     carnet: Carnet,
+    /// Taille de la conversation à sa dernière réponse, en tokens.
+    contexte: usize,
 }
 
 pub struct Voix {
@@ -545,6 +547,13 @@ impl Voix {
             }
             Event::Answer { .. } | Event::Echec { .. } => {
                 let mut e = self.etat.lock().unwrap();
+                if let Event::Answer { ctx_used, .. } = ev {
+                    // Conversation résumée ou refaite : son carnet n'y est plus.
+                    if *ctx_used < e.contexte {
+                        e.carnet.oublier_lecture();
+                    }
+                    e.contexte = *ctx_used;
+                }
                 if std::mem::take(&mut e.dire) {
                     if let Some(s) = e.session.clone() {
                         if !e.commencee {

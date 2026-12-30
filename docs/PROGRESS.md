@@ -19,7 +19,7 @@ points sur 26. Le reste est souvent **à essayer sur le PC** avec le vrai modèl
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` (PR 29) | page piégée résumée, sauvegarde à la fermeture, attention plus rapide sur la carte ; éteints : réflexion qu'elle décide seule, une note par échange | justesse et vitesse de l'attention mesurées sur la carte avec le patch d'essai ; restent les contrôles, la vitesse dans Embryon et une journée complète sur le PC |
+| `lytwp4` (PR 29) | page piégée résumée, sauvegardes à la fermeture et pendant l'éveil, attention plus rapide sur la carte, éveil qui finit seul, sons gardés après un résumé ; éteints : réflexion qu'elle décide seule, une note par échange | attention, éveil et mémoire du lendemain essayés sur la carte ; restent les contrôles, les sons après un résumé et une journée complète sur le PC. Ensuite : ralentir et prévenir à 100 °C, puis garder l'assistant branché |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 

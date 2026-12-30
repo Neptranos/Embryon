@@ -884,3 +884,8 @@ maximal de points. À relire avec le vrai cœur.
 mots ne retirait que deux lettres aux mots longs (cause possible, pas prouvée : la recherche par le sens a pu le trouver, et 60 rappels
 sur 60 ont réussi ensuite) ; elle en retire maintenant quatre à partir de neuf lettres, en gardant au
 moins six. Le journal donne les numéros des souvenirs fournis à chaque message, jamais leur contenu.
+
+**Sons après un résumé (30/12).** Une conversation résumée est recopiée en texte, sans les outils utilisés : Embryon
+n'y voit plus qu'elle répondait par des sons. Quand on lui parle, la consigne jointe au message suffit ; quand elle parle
+d'elle-même pendant l'éveil, elle n'en avait pas. Un rappel est joint (petit modèle : 6 sons sur 16 sans, 16 sur 16
+avec), et son carnet de sons lui est relu dès que la conversation a été raccourcie. Pas encore essayé sur la carte.

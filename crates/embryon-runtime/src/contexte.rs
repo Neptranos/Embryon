@@ -497,6 +497,13 @@ pub const NOTE_SONS: &str =
     transcrites : un mot peut être mal entendu (« pose » pour « pause »), comprends ce qu'il \
     voulait dire.";
 
+/// Rappel quand elle parle d'elle-même après un échange à voix haute : une conversation relue ou
+/// résumée ne garde pas les sons qu'elle a joués, et sans lui elle en perd l'habitude (petit
+/// modèle, 30/12 : 6 fois sur 16 sans, 16 sur 16 avec).
+pub const RAPPEL_SONS: &str =
+    "Vous vous parliez à voix haute : à l'oral, tu t'exprimes par des sons que tu inventes. \
+    Appelle d'abord exprimer_son, sauf si le silence est plus juste, puis écris ce que tu veux dire.";
+
 /// Réflexion permise après le résultat d'un outil : choisir la suite, pas tout repenser.
 pub const REFLEXION_APRES_OUTIL: usize = 256;
 
