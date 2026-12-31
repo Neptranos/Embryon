@@ -1,9 +1,11 @@
 //! Ce que le contexte contient déjà et qu'il est inutile de relire à chaque message : souvenirs
-//! donnés plus haut, longue consigne de la voix. Éteint sauf avec `EMBRYON_MOINS_LIRE=1`, le temps
-//! de mesurer sur la carte que ses réponses et ses sons n'y perdent rien.
+//! donnés plus haut, longue consigne de la voix, date du jour, état d'esprit inchangé. Mesuré sur la
+//! carte le 31/12 : 454 → 269 tokens lus par message, sons et souvenirs intacts.
+//! `EMBRYON_MOINS_LIRE=0` redonne tout, pour comparer.
 
 use std::collections::HashSet;
 
+use chrono::NaiveDate;
 use embryon_memory::MemoryItem;
 
 use crate::contexte;
@@ -12,16 +14,19 @@ use crate::contexte;
 const RAPPEL_VOIX: [(&str, &str); 2] = [
     (
         contexte::NOTE_SONS,
-        "Jérémie te parle encore à voix haute : appelle d'abord exprimer_son avec un geste inventé \
-         pour ce moment, sauf si le silence est plus juste, puis écris ta réponse, courte s'il n'a \
-         pas demandé quelque chose de long.",
+        "Toujours à voix haute : appelle d'abord exprimer_son avec un geste inventé pour ce moment, \
+         sauf si le silence est plus juste, puis écris ta réponse, courte sauf s'il demande du long.",
     ),
     (
         contexte::NOTE_ORALE,
-        "Jérémie te parle encore à voix haute et ta voix lira ta réponse : comme à l'oral, en une à \
-         quatre phrases courtes, sauf s'il demande quelque chose de long.",
+        "Toujours à voix haute, ta voix lira ta réponse : une à quatre phrases courtes, sauf s'il \
+         demande du long.",
     ),
 ];
+
+fn aujourd_hui() -> NaiveDate {
+    chrono::Local::now().date_naive()
+}
 
 #[derive(Default)]
 pub(super) struct DejaDonne {
@@ -29,13 +34,17 @@ pub(super) struct DejaDonne {
     souvenirs: HashSet<i64>,
     /// Place des consignes de [`RAPPEL_VOIX`] déjà lues en entier.
     consignes: HashSet<usize>,
+    /// Jour dont la date entière est dans le contexte.
+    jour: Option<NaiveDate>,
+    /// Dernier état d'esprit donné.
+    humeur: Option<String>,
     /// Contexte occupé au dernier message : plus petit ensuite, il a été refait.
     occupe: usize,
 }
 
 impl DejaDonne {
     pub(super) fn new() -> Self {
-        Self::selon(std::env::var("EMBRYON_MOINS_LIRE").is_ok_and(|v| v.trim() == "1"))
+        Self::selon(std::env::var("EMBRYON_MOINS_LIRE").map_or(true, |v| v.trim() != "0"))
     }
 
     fn selon(actif: bool) -> Self {
@@ -49,6 +58,8 @@ impl DejaDonne {
     pub(super) fn oublier(&mut self) {
         self.souvenirs.clear();
         self.consignes.clear();
+        self.jour = None;
+        self.humeur = None;
         self.occupe = 0;
     }
 
@@ -58,6 +69,38 @@ impl DejaDonne {
             self.oublier();
         }
         self.occupe = occupe;
+    }
+
+    /// En tête du message : la date entière une fois par jour et par contexte, puis l'heure seule.
+    pub(super) fn date(&self) -> String {
+        if self.actif && self.jour == Some(aujourd_hui()) {
+            format!(
+                "(Pour toi : il est {}.)",
+                chrono::Local::now().format("%H:%M")
+            )
+        } else {
+            super::note_date()
+        }
+    }
+
+    /// L'en-tête `lu` pendant qu'il écrivait, s'il vaut encore : une heure seule ne suffit plus dans
+    /// un contexte refait. À appeler au moment de l'envoi.
+    pub(super) fn dater(&mut self, lu: Option<String>) -> String {
+        let entier = self.jour != Some(aujourd_hui());
+        let e = lu
+            .filter(|e| !entier || e.contains("nous sommes le"))
+            .unwrap_or_else(|| self.date());
+        self.jour = Some(aujourd_hui());
+        e
+    }
+
+    /// Son état d'esprit, seulement s'il a changé depuis la dernière fois.
+    pub(super) fn humeur(&mut self, ligne: Option<String>) -> Option<String> {
+        if self.actif && ligne.is_some() && ligne == self.humeur {
+            return None;
+        }
+        self.humeur.clone_from(&ligne);
+        ligne
     }
 
     /// Sépare les souvenirs à donner de ceux que le contexte contient déjà.
@@ -127,8 +170,18 @@ mod tests {
         let courte = d.consigne(&format!("{}\nAutre note.", contexte::NOTE_SONS));
         assert!(courte.len() < contexte::NOTE_SONS.len() * 2 / 3);
         assert!(courte.contains("exprimer_son") && courte.ends_with("Autre note."));
+        assert!(d.date().contains("nous sommes le"));
+        let lu = d.dater(None);
+        assert!(lu.contains("nous sommes le"));
+        assert!(!d.dater(None).contains("nous sommes le"));
+        let calme = || Some("calme".to_owned());
+        assert_eq!((d.humeur(calme()), d.humeur(calme())), (calme(), None));
+        assert!(d.humeur(Some("curieuse".into())).is_some() && d.humeur(calme()).is_some());
+        let courte = d.date();
         // Contexte refait, donc plus court : tout est redonné.
         d.voir(900);
+        assert!(d.humeur(calme()).is_some());
+        assert!(d.dater(Some(courte)).contains("nous sommes le"));
         assert!(d.trier(vec![souvenir(1)]).1.is_empty());
         assert_eq!(d.consigne(contexte::NOTE_SONS), contexte::NOTE_SONS);
     }
@@ -230,8 +283,8 @@ mod tests {
                         tours += 1;
                         if let Some(a) = s.take_tool_call() {
                             sons += 1;
-                            let fait = serde_json::json!({ "resultat": "joué",
-                                "note": contexte::apres_le_son(dit) });
+                            let fait = serde_json::json!({ "statut": "joué (#a1b2c3)",
+                                "consigne": contexte::apres_le_son(dit) });
                             r = s.tool_response(&a.name, &fait, None, 80, |_| {})?.0;
                         }
                         if dit == question {

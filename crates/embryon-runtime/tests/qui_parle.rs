@@ -123,3 +123,52 @@ fn elle_sait_de_qui_on_parle() -> anyhow::Result<()> {
     assert!(justes * 10 >= total * 9, "{justes} sur {total}");
     Ok(())
 }
+
+/// Une question large reçoit une vue d'ensemble : combien de ses souvenirs sur lui cite-t-elle ?
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn elle_dit_ce_qu_elle_sait_de_lui() -> anyhow::Result<()> {
+    let engine = Engine::new(false)?;
+    let modele = engine.load(
+        std::env::var("EMBRYON_ESSAI_MODELE")?.as_ref(),
+        &LoadOptions {
+            n_gpu_layers: 0,
+            ..LoadOptions::default()
+        },
+    )?;
+    let sus = [
+        souvenir(
+            2,
+            "Ce que j'ai compris en m'éveillant : la personne qui m'a éveillée s'appelle Camille",
+        ),
+        souvenir(3, "L'utilisateur habite près du port."),
+        souvenir(4, "L'utilisateur n'aime pas le café, il préfère le thé."),
+        souvenir(5, "L'utilisateur est jardinier dans un parc."),
+        souvenir(
+            6,
+            "L'utilisateur a une chatte grise qui s'appelle Noisette.",
+        ),
+    ];
+    for question in [
+        "Que sais-tu de moi ?",
+        "Dis-moi ce que tu as retenu de moi.",
+    ] {
+        let mut s = modele.chat(
+            &SessionOptions { n_ctx: 4096, ..SessionOptions::default() },
+            "Tu es Embryon, une intelligence artificielle. Tu parles français, au féminin, en tutoyant.\n\n\
+             La personne qui te parle s'appelle Camille.",
+            1.0,
+        )?;
+        let p = souvenirs::with_context(question, &sus, &[], "Camille")
+            + &contexte::NOTE_ORALE.replace("Jérémie", "Camille");
+        let (r, _) = s.ask(&p, 160, |_: &str| {})?;
+        let bas = r.to_lowercase();
+        let cites = ["port", "thé", "jardin", "noisette"]
+            .iter()
+            .filter(|m| bas.contains(*m))
+            .count();
+        println!("{cites} sur 4 : {question} → {}", r.replace('\n', " "));
+        assert!(cites >= 3, "{r}");
+    }
+    Ok(())
+}

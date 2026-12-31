@@ -1169,12 +1169,22 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Première réponse après un redémarrage à 12 tokens/s au lieu de 60 (31/12) : le contexte est repris du disque, donc la carte n'a
   encore rien calculé. Cause supposée : elle prépare ses programmes au premier passage. Une réponse de 12 tokens, jetée, le fait
   à l'ouverture (`echauffer`). À confirmer sur la carte.
-- Pics pendant les lectures qu'il attend (94 °C, 31/12), deux réglages écrits, éteints jusqu'à la mesure sur la carte :
-  - `EMBRYON_MOINS_LIRE=1` : un souvenir ou la longue consigne de la voix déjà dans le contexte n'est plus répété, un court
-    renvoi suffit (`agent/deja_donne.rs`). Petit modèle, conversations de 4 messages : 329 → 175 tokens par message, 48 sons
-    sur 48 et 12 réponses justes sur 12 dans les deux cas. Contexte refait : tout est redonné.
-  - `EMBRYON_CHALEUR_DEPART=2,20` : repos courts pendant le premier lot d'une lecture attendue de plus de 100 tokens.
+- Pics pendant les lectures qu'il attend (94 °C, 31/12), deux réglages allumés après mesure sur la carte (dix messages dits,
+  une passe) : 454 → 267 tokens lus par message, premier mot 3,75 → 3,07 s, pics au-dessus de 80 °C 13 → 9, sons 10/10 et
+  souvenirs tardifs 3/3.
+  - Moins à lire (`agent/deja_donne.rs`, `EMBRYON_MOINS_LIRE=0` l'éteint) : un souvenir ou la longue consigne de la voix déjà
+    dans le contexte n'est plus répété, un court renvoi suffit. Contexte refait : tout est redonné. Ajoutés ensuite, pas encore
+    mesurés sur la carte : date entière une fois par jour puis l'heure seule, état d'esprit seulement s'il change.
+  - Départ en douceur (`EMBRYON_CHALEUR_DEPART`, « 2,20 », `0` l'éteint) : repos courts pendant le premier lot d'une lecture
+    attendue de plus de 100 tokens. À l'essai, `EMBRYON_CHALEUR_COURTES=55` l'étend aux lectures de 32 à 100 tokens dès 55 °C.
   Le journal dit de quoi chaque message est fait (« à lire : … tokens »), sans aucun mot.
+- Après chaque son, une seconde lecture (~96 tokens, jusqu'à 89 °C) : le modèle doit lire le résultat de l'outil avant
+  d'écrire. Elle se fait déjà pendant que le son joue. Le résultat est réduit au # du son et à la demande, coupée à 120
+  caractères.
+- Relecture à la fermeture : personne n'attend, elle est étalée.
+- « Que sais-tu de moi ? » : aucun souvenir ne ressemble à la question, la recherche en donnait un sur cinq. Une question
+  large sur lui reçoit jusqu'à 12 souvenirs, les plus importants puis les plus récents (`apercu.rs`), sans humeurs ni
+  souvenirs d'elle ; une question précise sur lui dont la recherche ne trouve presque rien est complétée jusqu'à 6.
 - Retour après la fermeture de ses programmes (31/12) : à 8 couches en RAM avec l'assistant et 2 650 Mo libres, elle y restait.
   Le retour demandait de quoi reprendre les cinq couches d'un coup, en comptant deux fois la place de l'assistant déjà
   branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après dix minutes de place et

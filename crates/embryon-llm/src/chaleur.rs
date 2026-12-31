@@ -69,6 +69,9 @@ const MINUSCULE: usize = 32;
 
 /// Mesuré le 30/12 sur une lecture entière : pics de 78 à 82 °C, contre 97 à 98 d'une traite.
 const DOSE: &str = "2,45";
+/// Premier lot d'une lecture attendue : 0,3 s de plus avec 30 couches. Mesuré le 31/12 avec les
+/// messages allégés : 9 pics au-dessus de 80 °C sur dix messages, contre 13.
+const DEPART: &str = "2,20";
 
 /// Une lecture dosée : un repos toutes les quelques couches du modèle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,8 +227,10 @@ struct Garde {
     debut: Instant,
     /// Comment finir une lecture qui a trop chauffé ; rien : seulement des pauses entre les lots.
     dose: Option<Dose>,
-    /// Départ en douceur, à l'essai : repos du premier lot d'une lecture attendue.
+    /// Départ en douceur : repos du premier lot d'une lecture attendue.
     depart: Option<Dose>,
+    /// À l'essai : départ en douceur aussi pour une lecture très courte, dès cette température.
+    courtes: Option<i32>,
     en_depart: AtomicBool,
     /// La lecture en cours est dosée.
     dosee: AtomicBool,
@@ -305,10 +310,14 @@ pub fn surveiller_avec(
             chaude: AtomicU64::new(0),
             debut: Instant::now(),
             dose,
-            // Éteint sans elle (« 2,20 » : 0,3 s de plus par message avec 30 couches).
-            depart: std::env::var("EMBRYON_CHALEUR_DEPART")
+            // Éteint avec « 0 ». Autre dose à l'essai : « 2,30 ».
+            depart: match std::env::var("EMBRYON_CHALEUR_DEPART") {
+                Ok(v) => lire_dose(&v),
+                Err(_) => lire_dose(DEPART),
+            },
+            courtes: std::env::var("EMBRYON_CHALEUR_COURTES")
                 .ok()
-                .and_then(|v| lire_dose(&v)),
+                .and_then(|v| v.trim().parse().ok()),
             en_depart: AtomicBool::new(false),
             dosee: AtomicBool::new(false),
             muette: AtomicBool::new(false),
@@ -545,8 +554,10 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
             dose.couches
         );
     }
-    let en_depart =
-        g.depart.is_some() && !dosee && matches!(travail, Travail::Lecture(n) if n > TRES_COURTE);
+    let en_depart = g.depart.is_some()
+        && !dosee
+        && matches!(travail, Travail::Lecture(n) if n > TRES_COURTE
+            || (n >= MINUSCULE && g.courtes.is_some_and(|c| degres >= c)));
     g.en_depart.store(en_depart, Ordering::SeqCst);
     g.dosee.store(dosee, Ordering::SeqCst);
     par_etapes(dosee || en_depart);

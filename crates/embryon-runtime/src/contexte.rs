@@ -519,10 +519,15 @@ pub const OUTIL_SON: &str = "exprimer_son";
 /// Joint au résultat d'un son : la suite répond à ce qu'il a dit, pas au son.
 pub fn apres_le_son(dit: &str) -> String {
     format!(
-        "Maintenant, écris ta réponse à ce qu'il vient de dire. S'il demande quelque chose, \
-         fais-le tout de suite, sans redire sa demande : « {} »",
-        embryon_naissance::pas::couper(dit, 300)
+        "Écris maintenant ta réponse, sans redire sa demande : « {} »",
+        embryon_naissance::pas::couper(dit, 120)
     )
+}
+
+/// Le résultat d'un son joué, réduit à ce qui lui sert : son #, pour le rejouer.
+pub fn joue(statut: &str) -> Option<String> {
+    let cle = statut.strip_prefix("joué : ")?.split_once('(')?.1;
+    Some(format!("joué ({}", cle))
 }
 
 /// Rappel quand elle parle d'elle-même après un échange à voix haute : une conversation relue ou

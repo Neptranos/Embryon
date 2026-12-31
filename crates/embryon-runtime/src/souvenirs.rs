@@ -17,7 +17,9 @@ pub fn recall(
     sens: Option<&[f32]>,
     message: &str,
 ) -> Result<Vec<MemoryItem>> {
-    memory.rappeler(message, sens, cfg.memory.recall, cfg.memory.max_distance)
+    let k = cfg.memory.recall;
+    let trouves = memory.rappeler(message, sens, k, cfg.memory.max_distance)?;
+    crate::apercu::completer(memory, message, trouves, k)
 }
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.

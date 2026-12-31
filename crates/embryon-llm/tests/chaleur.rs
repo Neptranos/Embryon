@@ -15,7 +15,7 @@ static ENSUITE: AtomicI32 = AtomicI32::new(70);
 
 #[test]
 fn une_carte_chaude_donne_la_meme_reponse() {
-    // Départ en douceur, à l'essai : lui non plus ne change rien aux réponses.
+    // Départ en douceur : lui non plus ne change rien aux réponses.
     std::env::set_var("EMBRYON_CHALEUR_DEPART", "1,30");
     let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../embryon-runtime/tests/donnees/glissant.gguf");
@@ -36,6 +36,8 @@ fn une_carte_chaude_donne_la_meme_reponse() {
         let r = [message.as_str(), "et la suite ?"].map(|m| s.ask(m, 40, |_| {}).unwrap().0);
         (r, debut.elapsed())
     };
+    // Le tout premier passage est plus lent : il ne sert pas de repère.
+    repondre();
     let (attendu, sans) = repondre();
 
     let (tx, rx) = channel();

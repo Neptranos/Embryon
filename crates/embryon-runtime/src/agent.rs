@@ -1504,10 +1504,12 @@ fn run(
                             let intervention = intervenue.take();
                             let mut prompt = format!(
                                 "{}\n\n{}",
-                                entete
-                                    .take()
-                                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
-                                    .map_or_else(note_date, |(e, _)| e),
+                                disc.donne.dater(
+                                    entete
+                                        .take()
+                                        .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
+                                        .map(|(e, _)| e),
+                                ),
                                 souvenirs::with_context(
                                     &text,
                                     &neufs,
@@ -1568,7 +1570,7 @@ fn run(
                                 prompt.push_str("\n\n");
                                 prompt.push_str(&disc.consigne(n.trim()));
                             }
-                            if let Some(h) = humeur {
+                            if let Some(h) = disc.donne.humeur(humeur) {
                                 prompt.push_str(&format!("\n\n(Pour toi : {h})"));
                             }
                             // Initiative : compter les langages demandés ; proposer d'en
@@ -2023,7 +2025,7 @@ fn run(
                                 .as_ref()
                                 .is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(120))
                             {
-                                entete = Some((note_date(), Instant::now()));
+                                entete = Some((disc.donne.date(), Instant::now()));
                             }
                             let debut = &entete.as_ref().expect("posé juste avant").0;
                             let t0 = Instant::now();
@@ -2138,6 +2140,9 @@ fn run(
                         emit(Event::Progress {
                             message: "Je relis notre conversation pour m'en souvenir…".into(),
                         });
+                        // Personne n'attend de réponse : lecture étalée, sans pic.
+                        embryon_llm::chaleur::detendre();
+                        session.sans_attente(true);
                         match souvenirs::extract(
                             &mut session,
                             &memory,

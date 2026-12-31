@@ -934,6 +934,10 @@ impl Discussion {
                 }
                 // Le son joué, elle répondait parfois à son intention, et non à ce qu'il avait dit.
                 if out.ok && call.name == contexte::OUTIL_SON && !self.dit.trim().is_empty() {
+                    // Relu avant chaque réponse dite : rien que l'utile (~96 tokens avant, pic à 89 °C).
+                    if let Some(s) = out.response["statut"].as_str().and_then(contexte::joue) {
+                        response["statut"] = s.into();
+                    }
                     if let Some(o) = response.as_object_mut() {
                         o.insert("consigne".into(), contexte::apres_le_son(&self.dit).into());
                     }
