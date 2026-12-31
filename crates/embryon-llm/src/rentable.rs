@@ -16,6 +16,9 @@ const PAUSE_MAX: u32 = 512;
 const SEUIL: f64 = 0.40;
 /// Pas mesurés de chaque sorte avant de se fier aux durées.
 const ASSEZ: u32 = 16;
+/// Quand l'assistant réussit, il n'y a jamais de pas sans devinette : quelques-uns sont faits
+/// exprès, 16 au début puis 8 tous les 512, pour connaître leur durée (moins de 1 % du temps).
+const REMESURE: u32 = 512;
 
 /// Durée moyenne d'une sorte de pas, qui suit lentement les changements.
 #[derive(Default)]
@@ -25,7 +28,8 @@ struct Duree {
 }
 
 impl Duree {
-    fn noter(&mut self, secondes: f64) {
+    /// `memoire` : pas dont la moyenne se souvient.
+    fn noter(&mut self, secondes: f64, memoire: u32) {
         self.vus = self.vus.saturating_add(1);
         // Un pas retardé par un autre programme ne doit pas fausser la suite.
         let s = if self.vus > ASSEZ {
@@ -33,7 +37,7 @@ impl Duree {
         } else {
             secondes
         };
-        self.moyenne += (s - self.moyenne) / f64::from(self.vus.min(64));
+        self.moyenne += (s - self.moyenne) / f64::from(self.vus.min(memoire));
     }
 }
 
@@ -46,6 +50,8 @@ pub(crate) struct Rentabilite {
     /// Pas sans devinette qui restent avant de réessayer.
     pause: u32,
     prochaine: u32,
+    /// Pas avec devinette depuis le dernier sans.
+    depuis: u32,
 }
 
 impl Rentabilite {
@@ -71,12 +77,14 @@ impl Rentabilite {
 
     /// Un pas sans devinette, alors que l'assistant aurait pu en faire une.
     pub(crate) fn sans_devinette(&mut self, secondes: f64) {
-        self.sans.noter(secondes);
+        self.depuis = 0;
+        self.sans.noter(secondes, ASSEZ);
         self.pause = self.pause.saturating_sub(1);
     }
 
     pub(crate) fn avec_devinette(&mut self, secondes: f64) {
-        self.avec.noter(secondes);
+        self.depuis += 1;
+        self.avec.noter(secondes, 64);
     }
 
     /// La devinette a été jugée.
@@ -98,6 +106,11 @@ impl Rentabilite {
             self.jugees /= 2.0;
             self.justes /= 2.0;
             self.prochaine = PAUSE;
+        }
+        if self.pause == 0 && self.sans.vus < ASSEZ {
+            self.pause = ASSEZ - self.sans.vus;
+        } else if self.pause == 0 && self.depuis >= REMESURE {
+            self.pause = ASSEZ / 2;
         }
     }
 }
@@ -128,7 +141,7 @@ mod tests {
         for i in 0..51 {
             r.juger(i * 20 % 51 < 20);
         }
-        assert!(r.deviner(), "20 sur 51 : dans la marge du hasard");
+        assert!(r.pause <= ASSEZ, "20 sur 51 : dans la marge du hasard");
     }
 
     #[test]
@@ -139,8 +152,18 @@ mod tests {
         assert!((100..400).contains(&devines), "{devines}");
         // Le texte redevient facile : l'assistant revient et reste.
         ecrire(&mut r, 600, 6, 10, 0.025);
-        assert_eq!(ecrire(&mut r, 500, 6, 10, 0.025), 500);
+        assert!(ecrire(&mut r, 500, 6, 10, 0.025) >= 492);
         assert_eq!(r.prochaine, PAUSE);
+    }
+
+    /// Un assistant qui réussit toujours connaît quand même son vrai seuil, presque sans perte.
+    #[test]
+    fn le_seuil_se_mesure_meme_sans_echec() {
+        let mut r = Rentabilite::default();
+        r.commencer();
+        let devines = ecrire(&mut r, 5_000, 6, 10, 0.0243);
+        assert!((r.seuil() - 0.35).abs() < 0.01, "{}", r.seuil());
+        assert!((4_900..5_000).contains(&devines), "{devines}");
     }
 
     #[test]

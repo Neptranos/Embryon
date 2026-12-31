@@ -129,6 +129,87 @@ pub(super) fn contexte_adapte(n: u32, libre: usize, pleine: u32, aise: u32) -> O
     }
 }
 
+/// Ce que rend l'assistant (mesuré le 30/12).
+pub(super) const RENDU_ASSISTANT: usize = 400 << 20;
+/// Entre deux regards sur la place libre, quand elle attend ou qu'elle écrit.
+pub(super) const REGARD: Duration = Duration::from_secs(2);
+
+/// Surveille la place pendant qu'elle attend : quand Jérémie ouvre un programme, elle en rend en
+/// quelques secondes. Un seul regard sous le seuil peut être une pointe ; deux de suite, non.
+#[derive(Default)]
+pub(super) struct Veille {
+    basse: u32,
+    /// Dernière alerte, et la place d'alors.
+    alerte: Option<(Instant, usize)>,
+}
+
+impl Veille {
+    /// Faut-il rendre de la place maintenant ? Sans effet la dernière fois (mémoire vive pleine
+    /// aussi, par exemple), elle n'insiste pas avant une minute, sauf si cela empire.
+    pub(super) fn voir(&mut self, libre: usize, assistant: bool, maintenant: Instant) -> bool {
+        let seuil = if assistant { PLACE_JUSTE } else { PLACE_SERREE };
+        if libre >= seuil {
+            self.basse = 0;
+            return false;
+        }
+        self.basse += 1;
+        let deja = self.alerte.is_some_and(|(t, l)| {
+            maintenant - t < Duration::from_secs(60) && libre + (200 << 20) > l
+        });
+        if self.basse < 2 || deja {
+            return false;
+        }
+        self.basse = 0;
+        self.alerte = Some((maintenant, libre));
+        true
+    }
+
+    /// De la place vient d'être rendue : la prochaine alerte compte de nouveau.
+    pub(super) fn rendue(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Attend une demande, au plus `duree`, en regardant la place. Rend la main avant si elle
+    /// manque (`true`).
+    pub(super) fn attendre<T>(
+        &mut self,
+        rx: &std::sync::mpsc::Receiver<T>,
+        duree: Duration,
+        assistant: bool,
+        libre: impl Fn() -> Option<usize>,
+    ) -> (Result<T, RecvTimeoutError>, bool) {
+        let fin = Instant::now() + duree;
+        loop {
+            let reste = fin.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(reste.min(REGARD)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                r => return (r, false),
+            }
+            if libre().is_some_and(|l| self.voir(l, assistant, Instant::now())) {
+                return (Err(RecvTimeoutError::Timeout), true);
+            }
+            if Instant::now() >= fin {
+                return (Err(RecvTimeoutError::Timeout), false);
+            }
+        }
+    }
+}
+
+/// Comme [`couches_pour`], sans prendre la mémoire vive dont Windows et ses programmes ont besoin.
+/// `None` : aucune couche de plus n'y tient.
+pub(super) fn couches_possibles(
+    poids: &Poids,
+    deja: u32,
+    manque: usize,
+    ram: Option<usize>,
+) -> Option<u32> {
+    let avant = poids.experts_des_couches(deja);
+    let permis = ram.map_or(usize::MAX, |r| r.saturating_sub(2 << 30));
+    (deja + 1..=couches_pour(poids, deja, manque))
+        .rev()
+        .find(|n| poids.experts_des_couches(*n) - avant <= permis)
+}
+
 /// Couches d'experts à laisser en mémoire vive pour rendre `manque` octets de plus à la carte.
 pub(super) fn couches_pour(poids: &Poids, deja: u32, manque: usize) -> u32 {
     let avant = poids.experts_des_couches(deja);

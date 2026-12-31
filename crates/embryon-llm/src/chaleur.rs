@@ -241,6 +241,15 @@ fn seuil() -> i32 {
         .map_or(SEUIL, |s| s.clamp(50, SEUIL))
 }
 
+/// Plus haute lecture de la garde depuis la dernière demande.
+static PIC: AtomicI32 = AtomicI32::new(0);
+
+/// Plus haut point chaud lu par la garde depuis le dernier appel, pour la boîte noire : une montée
+/// dure moins d'une seconde. `None` : aucun calcul depuis.
+pub fn pic_recent() -> Option<i32> {
+    Some(PIC.swap(0, Ordering::SeqCst)).filter(|d| *d > 0)
+}
+
 /// La température de la carte se lit, et le calcul ralentira si besoin.
 pub fn lisible() -> bool {
     matches!(GARDE.get(), Some(Some(_)))
@@ -348,6 +357,7 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
                 essai = Instant::now();
             }
             pic = pic.max(d.unwrap_or(0));
+            PIC.fetch_max(d.unwrap_or(0), Ordering::SeqCst);
             if g.dosee.load(Ordering::SeqCst) && !g.muette.load(Ordering::SeqCst) {
                 r.doser(t0.elapsed());
             }

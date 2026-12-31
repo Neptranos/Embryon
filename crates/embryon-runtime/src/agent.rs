@@ -515,6 +515,7 @@ fn run(
             let mut a_verifier = true;
             let mut depuis_ouverture = 0u32;
             let mut urgence = false;
+            let mut veille = Veille::default();
             let minute = Duration::from_secs(60);
             let mut copie_eveil = Instant::now();
             let mut carte_aise = 0u32;
@@ -739,7 +740,7 @@ fn run(
                     && expert_actif.is_none()
                     && disc.eveil.as_ref().and_then(Eveil::attente).is_none()
                     && repris_au != Some(derniere_activite);
-                let req = match rx.recv_timeout(if urgence {
+                let duree = if urgence {
                     Duration::from_secs(1)
                 } else if scans.is_empty() {
                     let note =
@@ -755,7 +756,19 @@ fn run(
                         .min(minute)
                 } else {
                     Duration::from_millis(200)
-                }) {
+                };
+                let regarder = || {
+                    (spec.n_gpu_layers > 0)
+                        .then(|| engine.gpu_free_memory())
+                        .flatten()
+                };
+                let branche = session.acceleree() && assistant_force().is_none();
+                let (recu, serree) = veille.attendre(rx, duree, branche, regarder);
+                if serree {
+                    urgence = true;
+                    carte_pleine = carte_pleine.max(1);
+                }
+                let req = match recu {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
                         // Temps mort : une seule chose à la fois, et tout s'arrête dès
@@ -937,8 +950,12 @@ fn run(
                         {
                             tracing::info!("carte presque pleine : assistant débranché");
                             session.ralentir();
-                            carte_pleine = 0;
-                            continue;
+                            veille.rendue();
+                            // Il n'y suffira pas : les couches partent tout de suite aussi.
+                            if libre.is_some_and(|l| l + RENDU_ASSISTANT >= PLACE_SERREE) {
+                                carte_pleine = 0;
+                                continue;
+                            }
                         }
                         let aise = libre.is_some_and(|l| l >= PLACE_CONTEXTE);
                         carte_aise = if aise { carte_aise + 1 } else { 0 };
@@ -985,23 +1002,28 @@ fn run(
                                 )
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
+                        let possibles = libre.and_then(|l| {
+                            couches_possibles(
+                                &poids,
+                                couches_ram,
+                                PLACE_VOULUE.saturating_sub(l),
+                                embryon_llm::ram_libre(),
+                            )
+                        });
                         if (auto
                             && carte_pleine >= 2
                             && moins_de(PLACE_SERREE)
                             && libre
                                 .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
-                            && couches_ram < COUCHES_MAX)
+                            && couches_ram < COUCHES_MAX
+                            && possibles.is_some())
                             || carte_vide >= 10
                             || pour_assistant.is_some()
                         {
                             if let Some(n) = pour_assistant {
                                 couches_min = n;
-                            } else if !large {
-                                couches_min = couches_pour(
-                                    &poids,
-                                    couches_ram,
-                                    PLACE_VOULUE.saturating_sub(libre.unwrap_or(0)),
-                                );
+                            } else if let Some(n) = possibles.filter(|_| !large) {
+                                couches_min = n;
                             }
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
@@ -1025,6 +1047,7 @@ fn run(
                             drop(session);
                             ctx_max = taille;
                             a_verifier = true;
+                            veille.rendue();
                             depuis_ouverture = 0;
                             session = ouvrir_session(&model, &mut ctx_max)?;
                             n_ctx = Some(ctx_max);
@@ -1271,6 +1294,8 @@ fn run(
                             }
                             if assistant_force().is_none() {
                                 session.faire_place(PLACE_JUSTE);
+                                // Et pendant qu'elle écrit, s'il ouvre un programme.
+                                session.garder_libre(PLACE_JUSTE);
                             }
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
@@ -2165,8 +2190,47 @@ mod tests {
         const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
         // Un palier de plus ne le fait pas raccourcir ensuite.
         const { assert!(PLACE_CONTEXTE - GAIN_PALIER > PLACE_SERREE) };
+        // Le même calcul s'arrête à la mémoire vive permise, ou renonce.
+        let possible = |manque, ram| couches_possibles(&p, 3, mo(manque), Some(mo(ram)));
+        assert_eq!(possible(1_300, 7_000), Some(7));
+        assert_eq!(possible(1_300, 2_800), Some(5));
+        assert_eq!(possible(1_300, 2_300), None);
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 850 * MO, 9, 0), None);
+    }
+
+    /// Il ouvre un programme qui prend 2 Go : elle réagit en deux regards, sans s'affoler ensuite.
+    #[test]
+    fn un_programme_qui_s_ouvre_se_voit_en_quelques_secondes() {
+        const MO: usize = 1 << 20;
+        let t0 = Instant::now();
+        let mut v = Veille::default();
+        let mut alertes = Vec::new();
+        for (i, libre) in [1_400, 700, 1_400, 900, 100, 0, 0, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let t = REGARD * i as u32;
+            if v.voir(libre * MO, true, t0 + t) {
+                alertes.push(t.as_secs());
+            }
+        }
+        // La pointe isolée ne compte pas ; la montée, si, une seule fois.
+        assert_eq!(alertes, [8]);
+        // Sans effet, elle réessaie au bout d'une minute.
+        assert!(v.voir(0, true, t0 + Duration::from_secs(70)));
+        // De la place rendue : elle regarde de nouveau comme au début.
+        v.rendue();
+        assert!(!v.voir(700 * MO, false, t0 + Duration::from_secs(72)));
+        assert!(v.voir(700 * MO, false, t0 + Duration::from_secs(74)));
+        // Une demande passe tout de suite, une place qui manque rend la main avant la fin.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(1).unwrap();
+        let minute = Duration::from_secs(60);
+        assert_eq!(v.attendre(&rx, minute, true, || Some(0)), (Ok(1), false));
+        let mut v = Veille::default();
+        let (r, serree) = v.attendre(&rx, minute, true, || Some(0));
+        assert!(r.is_err() && serree && t0.elapsed() < 4 * REGARD);
     }
 
     fn message() -> Request {

@@ -182,6 +182,8 @@ fn relever() {
         for (b, v) in b.iter_mut().zip(lus) {
             b.voir(v);
         }
+        // Un pic dure moins d'une seconde : la garde de chaleur, elle, l'a vu.
+        b[0].voir(embryon_llm::chaleur::pic_recent().map(i64::from));
         n += 1;
         let active = {
             let Some(boite) = BOITE.get() else { return };

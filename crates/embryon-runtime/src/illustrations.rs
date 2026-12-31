@@ -146,6 +146,23 @@ pub fn sans_empreintes(texte: &str, connues: &std::collections::HashSet<String>)
     s
 }
 
+/// Une ligne faite d'un seul code (« #cd0 ») après un son : l'empreinte d'un son, écrite à moitié.
+/// `dit` : ce qu'il a demandé ; s'il parle de couleurs ou de code, elle est gardée.
+pub fn sans_code_seul(texte: &str, dit: &str) -> String {
+    let seul = |l: &str| {
+        let l = l.trim().trim_matches(['`', '(', ')', '.']);
+        l.strip_prefix('#')
+            .is_some_and(|c| (3..=8).contains(&c.len()) && c.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    let dit = dit.to_lowercase();
+    let voulu = ["couleur", "code", "hexa", "teinte", "css", "html", "#"];
+    if !texte.lines().any(seul) || voulu.iter().any(|m| dit.contains(m)) {
+        return texte.to_owned();
+    }
+    let v: Vec<&str> = texte.lines().filter(|l| !seul(l)).collect();
+    v.join("\n").trim().to_owned()
+}
+
 /// Adresses web écrites dans un texte, ou dans une réponse d'outil.
 pub fn adresses(texte: &str) -> impl Iterator<Item = &str> {
     texte
@@ -169,7 +186,7 @@ fn sans_fichier<'a>(t: &'a str, connue: &dyn Fn(&str) -> bool) -> Option<(&'a st
 
 #[cfg(test)]
 mod tests {
-    use super::{adresses, empreintes, sans_empreintes, sans_image_decrite};
+    use super::{adresses, empreintes, sans_code_seul, sans_empreintes, sans_image_decrite};
 
     fn f(t: &str) -> String {
         sans_image_decrite(t, &|a| a == "https://exemple.fr/a.png", false)
@@ -202,6 +219,16 @@ mod tests {
         assert_eq!(sans_empreintes("#af3d29", &sons), "");
         assert_eq!(sans_empreintes("Voilà (#af3d29).", &sons), "Voilà.");
         assert_eq!(sans_empreintes("color: #ff0000", &sons), "color: #ff0000");
+        assert_eq!(sans_code_seul("#cd0", "Attends."), "");
+        assert_eq!(
+            sans_code_seul("Oui.\n#cd0\nJe t'écoute.", "Ça va ?"),
+            "Oui.\nJe t'écoute."
+        );
+        assert_eq!(sans_code_seul("#cd0", "Quel code pour ce jaune ?"), "#cd0");
+        assert_eq!(
+            sans_code_seul("Du #cd0, un jaune.", "Ça va ?"),
+            "Du #cd0, un jaune."
+        );
     }
 
     #[test]

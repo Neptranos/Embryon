@@ -1082,9 +1082,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   suivent (`ENCORE_CHAUDE`), et la courte note entre deux morceaux est toujours dosée (`enchainer`). Une carte restée entre 70 et 79 °C part toujours à fond : choix à soumettre.
 - Chute d'écriture vers 19 300 tokens : `ggml-vulkan.cpp` groupe deux tokens dans l'attention globale quand
   chacune des 40 parts du cache garde 16 blocs de 32, soit 19 200 tokens, et passe alors à 8 lignes par bloc.
-  Le groupement est désactivé pour les têtes de 512 sur RDNA2 (`build.rs`). Cause lue dans le code, à confirmer sur
-  la carte avec `GGML_VK_FA_QTOK_FOLD_DISABLE=1`.
-  Confirmé sur la carte (un essai de chaque côté) : sans ce groupement, 57 à 60 tokens/s au lieu de 44 à 48 au-delà
+  Le groupement est désactivé pour les têtes de 512 sur RDNA2 (`build.rs`).
+  Confirmé avec `GGML_VK_FA_QTOK_FOLD_DISABLE=1` sur la carte (un essai de chaque côté) : sans ce groupement, 57 à 60 tokens/s au lieu de 44 à 48 au-delà
   de 19 500 tokens, et 2,7 à 2,9 J par token au lieu de 3,9 à 4,4.
 - Assistant d'écriture (`rentable.rs`) : il s'arrêtait pour tout le reste d'une réponse après 20 devinettes justes sur
   51, ce qui ne prouve rien. Le seuil est maintenant mesuré pendant l'écriture (durée d'un pas avec devinette sur durée
@@ -1093,3 +1092,29 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Conversation mise de côté : le tampon de copie avait la taille de toute la conversation et restait pris (407 Mo).
   Plafond de 32 Mo, ou la plus grosse part si elle dépasse (`copie_par_morceaux`, `build.rs`). Vérifié sur carte
   simulée : 196 Mo copiés aller et retour à l'identique avec un tampon de 42 Mo.
+- Longs textes (30/12) : sur la carte, 7 400 mots pour 8 000 demandés, six raccords propres, mais un refus d'abord et
+  pas de fin. Au-delà de 4 000 mots, la première demande ne porte plus que sur la première partie. La dernière
+  consigne, à partir de 1 500 mots restants, demande une vraie conclusion, et un texte assez long qui n'a pas encore
+  été invité à conclure l'est une fois. Avec Gemma E2B, le début est direct (6 fois sur 6) et la fin conclut (un
+  essai) ; ce petit modèle ne refusait pas, l'effet sur le refus se juge donc sur le PC.
+- La relance après un refus passe par `enchainer`, comme « la suite » : elle est dosée (elle montait de 63 à 84 °C).
+
+### Place rendue aux autres programmes, demandes dites sur un son (31/12)
+
+- Une séance de travail prend 4,6 Go sur la carte sans Embryon. La place libre n'était regardée qu'une fois par minute,
+  et il fallait deux minutes de suite. Elle l'est maintenant toutes les deux secondes pendant l'attente (`Veille`,
+  `place.rs`) et pendant l'écriture (`garder_libre`, `chat.rs`) ; deux regards bas de suite suffisent.
+- Ordre : l'assistant part d'abord, car c'est immédiat (400 Mo), puis un contexte plus court si cela suffit (90 Mo par
+  palier), sinon le modèle se recharge avec plus de couches en mémoire vive, calculées pour que l'assistant revienne. La
+  conversation est gardée. Il reste toujours 2 Go de mémoire vive libre ; sinon, aucune couche de plus.
+- Limite : pendant une réponse, seul l'assistant est rendu ; les couches partent juste après. Rien n'est essayé sur la
+  carte. Coût estimé d'une couche de plus, d'après les mesures du 25/12 : environ 1,25 ms par token.
+- Le compteur de Windows reste ouvert au lieu d'être rouvert à chaque lecture.
+- Demande dite sur un son, reformulée 4 fois sur 5 par le 26B : la consigne jointe au résultat du son demande maintenant
+  la chose faite, sans la redire. Cause non prouvée : Gemma E2B ne reformulait déjà pas avec l'ancienne (10 essais),
+  et des consignes plus longues le rendaient moins bon. L'effet se juge donc sur le PC.
+- Un code court seul sur sa ligne (« #cd0 ») est retiré des réponses courtes, sauf s'il parle de couleurs ou de code.
+- Boîte noire : le point chaud d'un relevé contient le plus haut lu par la garde de chaleur.
+- Seuil de l'assistant : sur la carte (cbfa49e), il restait à 40 %, la valeur par défaut, car un assistant qui réussit ne
+  laisse aucun pas sans devinette à mesurer. Seize sont faits exprès au début, puis huit tous les 512.
+- Même essai : 7 926 mots sur 8 000, 59 à 63 tokens/s jusqu'à 23 467 tokens, « la suite » entre 66 et 78 °C.

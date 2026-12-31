@@ -221,11 +221,16 @@ impl Discussion {
 
     /// La réponse à garder et à montrer, sans les images qui n'existent pas.
     pub(super) fn au_propre(&self, reponse: &str) -> String {
-        use crate::illustrations::{sans_empreintes, sans_image_decrite};
+        use crate::illustrations::{sans_code_seul, sans_empreintes, sans_image_decrite};
         // Un long texte demandé à voix haute garde ses crochets.
         let oral = self.sons && !self.dit.is_empty() && reponse.chars().count() < 600;
         let t = sans_image_decrite(reponse, &|a| self.adresses.contains(a), oral);
-        sans_empreintes(&t, &self.empreintes)
+        let t = sans_empreintes(&t, &self.empreintes);
+        if oral {
+            sans_code_seul(&t, &self.dit)
+        } else {
+            t
+        }
     }
 
     /// Remet le contexte à neuf : invite, outils, résumé du début si le fil est trop
@@ -438,6 +443,8 @@ impl Discussion {
         } else {
             0
         };
+        // La dernière consigne reçue lui dit-elle d'aller jusqu'à la fin du texte ?
+        let mut conclue = contexte::conclut_d_emblee(mots_voulus);
         // Fois où elle s'est crue incapable d'écrire ce texte.
         let mut refus = 0;
         // Mots écrits quand elle a été priée de continuer, et où est cette note dans `acquis`.
@@ -603,13 +610,16 @@ impl Discussion {
                         if !answer.is_empty() {
                             on_token(&format!("{answer}\n"));
                         }
+                        session.enchainer();
+                        conclue = false;
                         message = self.consigne(contexte::RELANCES_LONGUEUR[refus]);
                         refus += 1;
                         continue 'demande;
                     }
-                    // Arrêtée loin de la longueur demandée : elle continue, tant qu'elle avance.
+                    // Loin de la longueur demandée, ou sans avoir pu conclure : elle continue, tant
+                    // qu'elle avance.
                     let ecrits = answer.split_whitespace().count();
-                    if ecrits * 10 < mots_voulus * 9
+                    if (ecrits * 10 < mots_voulus * 9 || mots_voulus > 0 && !conclue)
                         // Écrit dans un fichier par un outil, le texte n'est pas dans la réponse.
                         && (etapes == 0 || ecrits >= 300)
                         && rallonge.is_none_or(|(avant, _)| ecrits >= avant + 100)
@@ -636,7 +646,9 @@ impl Discussion {
                         images.clear();
                         on_token("\n");
                         session.enchainer();
-                        message = self.consigne(&contexte::suite_longueur(ecrits, mots_voulus));
+                        let (suite, fin) = contexte::suite_longueur(ecrits, mots_voulus);
+                        conclue = fin;
+                        message = self.consigne(&suite);
                         continue 'demande;
                     }
                     // « Je m'en occupe, je te dirai » : sans outil appelé, rien ne se passera.

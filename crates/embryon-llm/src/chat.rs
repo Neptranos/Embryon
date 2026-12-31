@@ -19,7 +19,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
@@ -277,6 +277,10 @@ pub struct ChatSession<'m> {
     d_avance: bool,
     /// Le prochain message est une note du programme, au milieu d'un long texte.
     enchaine: bool,
+    /// Voir `garder_libre` : octets à laisser, dernier regard, et s'il était déjà sous le seuil.
+    a_garder: usize,
+    place_vue: Instant,
+    place_basse: bool,
     /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
     expert: bool,
 }
@@ -346,6 +350,9 @@ impl<'e> Model<'e> {
             a_part: false,
             d_avance: false,
             enchaine: false,
+            a_garder: 0,
+            place_vue: Instant::now(),
+            place_basse: false,
             expert: false,
         })
     }
@@ -408,6 +415,38 @@ impl<'m> ChatSession<'m> {
         }
     }
 
+    /// Pendant qu'elle écrit aussi, l'assistant est rendu si la carte passe sous `besoin` octets
+    /// libres deux regards de suite : un programme qu'il ouvre passe d'abord.
+    pub fn garder_libre(&mut self, besoin: usize) {
+        self.a_garder = besoin;
+    }
+
+    fn regarder_la_place(&mut self) -> Result<()> {
+        if self.a_garder == 0
+            || self.predicteur.is_none()
+            || self.place_vue.elapsed() < Duration::from_secs(2)
+        {
+            return Ok(());
+        }
+        self.place_vue = Instant::now();
+        let libre = crate::Engine::new(false)
+            .ok()
+            .and_then(|e| e.gpu_free_memory());
+        if libre.is_none_or(|l| l >= self.a_garder) {
+            self.place_basse = false;
+        } else if !std::mem::replace(&mut self.place_basse, true) {
+            // Une pointe peut-être : le prochain regard le dira.
+        } else {
+            tracing::info!("carte presque pleine pendant qu'elle écrit : assistant débranché");
+            if let Some(p) = self.predicteur.as_mut() {
+                p.retirer(&mut self.ctx, self.n_past)?;
+            }
+            self.ralentir();
+            self.place_basse = false;
+        }
+        Ok(())
+    }
+
     /// L'assistant est branché.
     pub fn acceleree(&self) -> bool {
         self.predicteur.is_some()
@@ -431,6 +470,7 @@ impl<'m> ChatSession<'m> {
     /// probabilités du suivant.
     fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
         crate::chaleur::souffler(self.stop.as_deref(), Travail::Ecriture);
+        self.regarder_la_place()?;
         let idx = match self.predicteur.as_mut() {
             Some(p) => {
                 let place = self.occupe + 2 < self.n_ctx;

@@ -519,7 +519,8 @@ pub const OUTIL_SON: &str = "exprimer_son";
 /// Joint au résultat d'un son : la suite répond à ce qu'il a dit, pas au son.
 pub fn apres_le_son(dit: &str) -> String {
     format!(
-        "Maintenant, écris ta réponse à ce qu'il vient de dire, et fais ce qu'il demande : « {} »",
+        "Maintenant, écris ta réponse à ce qu'il vient de dire. S'il demande quelque chose, \
+         fais-le tout de suite, sans redire sa demande : « {} »",
         embryon_naissance::pas::couper(dit, 300)
     )
 }
@@ -584,25 +585,56 @@ pub fn mots_voulus(prompt: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Dite quand un long texte s'arrête avant la longueur demandée.
-pub fn suite_longueur(ecrits: usize, voulus: usize) -> String {
+/// Au-delà, la première demande n'est que le début du texte : le plan entier la fait refuser à
+/// chaque fois (8 000 mots, 30/12), alors que 3 000 passent.
+const EN_PLUSIEURS_FOIS: usize = 4_000;
+
+/// Ce qui tient dans la dernière partie : elle en écrit 1 000 à 1 500 mots à la fois.
+const DERNIERE_PARTIE: usize = 1_500;
+
+/// La première demande lui dit-elle d'aller jusqu'à la conclusion ?
+pub fn conclut_d_emblee(voulus: usize) -> bool {
+    voulus <= EN_PLUSIEURS_FOIS
+}
+
+/// Dite quand un long texte s'arrête avant la longueur demandée, ou sans avoir pu conclure
+/// (7 400 mots sur 8 000 et pas de fin, 30/12). Rend aussi si elle doit conclure cette fois.
+pub fn suite_longueur(ecrits: usize, voulus: usize) -> (String, bool) {
     let reste = voulus.saturating_sub(ecrits);
-    let fin = if reste > 1_200 {
-        "Ne conclus pas encore."
-    } else {
-        "Conclus seulement à la toute fin."
-    };
-    format!(
+    if reste <= DERNIERE_PARTIE {
+        let reste = reste.max(300);
+        return (
+            format!(
+                "[Note du système, pas écrite par Jérémie : ton texte fait {ecrits} mots sur les \
+                 {voulus} demandés. Écris maintenant la dernière partie, environ {reste} mots, en \
+                 reprenant juste après ta dernière phrase : mène ce qui est en cours à son terme et \
+                 finis par une vraie conclusion. Sans répéter, sans saluer, sans commenter ni \
+                 parler de ce compte.]"
+            ),
+            true,
+        );
+    }
+    let note = format!(
         "[Note du système, pas écrite par Jérémie : ton texte fait {ecrits} mots sur les {voulus} \
          demandés. Écris maintenant la suite, encore {reste} mots au moins, en reprenant juste après \
          ta dernière phrase : de nouvelles scènes ou de nouveaux points, sans répéter, sans saluer, \
-         sans commenter ni parler de ce compte. {fin}]"
-    )
+         sans commenter ni parler de ce compte. Ne conclus pas encore.]"
+    );
+    (note, false)
 }
 
 /// La note d'un long texte, avec un plan à sa mesure : sans lui, elle s'arrête aux deux tiers
 /// (1 600 et 2 200 mots pour 3 000 demandés, 30/12).
 pub fn note_longueur(mots: u32) -> String {
+    if !conclut_d_emblee(mots as usize) {
+        return format!(
+            "\n\n(Pour toi : tu as toute la place qu'il faut. Il veut {mots} mots : c'est le total \
+             du texte, écrit en plusieurs fois, et la suite te sera demandée ensuite. Prévois son \
+             déroulement sans le montrer. Pour l'instant, écris la première partie, environ 1000 \
+             mots, sans conclure. Ta réponse commence par la première phrase du texte lui-même : \
+             rien avant, rien sur la longueur ni sur les parties.)"
+        );
+    }
     let mut note = NOTE_LONGUEUR.to_owned();
     if mots > 0 {
         let parties = mots.div_ceil(250);
@@ -1228,7 +1260,13 @@ mod tests {
         assert!(note_longueur(3000).contains("12 parties"));
         assert_eq!(mots_voulus(&note_longueur(3000)), 3000);
         assert_eq!(mots_voulus(&note_longueur(0)), 0);
-        assert!(suite_longueur(1_359, 3_000).contains("encore 1641 mots"));
+        let (suite, fin) = suite_longueur(1_359, 3_000);
+        assert!(suite.contains("encore 1641 mots") && !fin);
+        let (suite, fin) = suite_longueur(7_400, 8_000);
+        assert!(suite.contains("environ 600 mots") && fin);
+        assert!(suite_longueur(7_990, 8_000).0.contains("environ 300 mots"));
+        assert_eq!(mots_voulus(&note_longueur(8_000)), 8_000);
+        assert!(note_longueur(8_000).contains("première partie"));
         assert_eq!(note_longueur(0), NOTE_LONGUEUR);
         assert!(groupes_pour("Range ma clé USB").contains("appareils"));
         // « encodeur » ne commence pas par « code ».
