@@ -31,6 +31,27 @@ pub enum Outcome {
     Sleep,
 }
 
+/// Quand sa dernière demande est partie.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tour {
+    demande: Option<f64>,
+}
+
+impl Tour {
+    /// La parole et la coupure qu'elle a causée arrivent dans un ordre ou dans l'autre : une
+    /// coupure 40 ms après la demande annulait celle-ci (30/12). Aucune réponse n'a pu commencer
+    /// en si peu de temps : ce qu'il coupe est ce qu'elle disait avant.
+    const RETARD_S: f64 = 0.3;
+
+    pub fn demande(&mut self, now: f64) {
+        self.demande = Some(now);
+    }
+
+    pub fn coupure_en_retard(&self, now: f64) -> bool {
+        self.demande.is_some_and(|t| now - t < Self::RETARD_S)
+    }
+}
+
 /// État de la conversation.
 #[derive(Debug, Clone)]
 pub struct Dialogue {
@@ -133,6 +154,18 @@ impl Dialogue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_coupure_ne_vise_pas_la_demande_qui_l_a_causee() {
+        let mut t = Tour::default();
+        // La coupure d'abord, la demande ensuite : une vraie coupure.
+        assert!(!t.coupure_en_retard(10.0));
+        t.demande(10.02);
+        // La demande d'abord : la coupure en retard ne l'annule pas.
+        assert!(t.coupure_en_retard(10.07));
+        // Plus tard, il coupe la réponse à cette demande.
+        assert!(!t.coupure_en_retard(11.0));
+    }
 
     fn d() -> Dialogue {
         Dialogue::new("Réveille-toi Embryon", 0.75, 60.0)

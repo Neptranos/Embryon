@@ -11,6 +11,7 @@ tester l'agent entier (contexte, résumé, Stop, erreurs) en CI, sans carte grap
   finit presque toujours son tour aussitôt ;
 - `ruminant.gguf` rouvre sa réflexion dès qu'elle est fermée, et n'en sort jamais seul ;
 - `tetu.gguf` appelle toujours l'outil `ecouter`, sans jamais répondre ;
+- `sens.gguf` calcule des vecteurs de sens, tous les mêmes ;
 - `glissant.gguf` a une fenêtre glissante comme Gemma 4 et des poids au hasard : ce qu'il
   écrit dépend de tout ce qu'il a lu, ce qui trahit un cache mal remis en place.
 
@@ -62,7 +63,7 @@ def fermer(w: gguf.GGUFWriter) -> None:
 
 
 def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool = False,
-              tetu: bool = False, ruminant: bool = False) -> None:
+              tetu: bool = False, ruminant: bool = False, sens: bool = False) -> None:
     jetons = vocabulaire()
     if tetu:
         jetons.append((APPEL, gguf.TokenType.NORMAL))
@@ -77,6 +78,8 @@ def fabriquer(chemin: Path, longueur: int, pensif: bool = False, distrait: bool 
     w.add_head_count_kv(1)
     w.add_layer_norm_rms_eps(1e-5)
     w.add_rope_dimension_count(DIM)
+    if sens:
+        w.add_pooling_type(gguf.PoolingType.MEAN)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
     ecrire_vocabulaire(w, jetons)
 
@@ -206,4 +209,5 @@ if __name__ == "__main__":
     fabriquer(dossier / "distrait.gguf", 10, distrait=True)
     fabriquer(dossier / "ruminant.gguf", 10, ruminant=True)
     fabriquer(dossier / "tetu.gguf", 10, tetu=True)
+    fabriquer(dossier / "sens.gguf", 10, sens=True)
     fabriquer_glissant(dossier / "glissant.gguf", 64)

@@ -27,7 +27,8 @@ n_gpu_layers = 999   # 999 = tout sur la carte graphique
 n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la carte (8K à 32K)
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 reflexion_jugee = false   # à l'essai : elle décide seule quand réfléchir, au lieu de mots clés
-place_assistant = false   # à l'essai : plus de couches en RAM pour garder l'assistant branché
+mode_frais = true    # trois couches en RAM au moins et l'assistant gardé : 72 à 78 °C en écrivant ; false = plus rapide, 90 °C
+mode_travail = false # à l'essai : garde ~2 Go de carte d'avance pour tes programmes quand ils la remplissent ; écrit moins vite
 reflexion_secondes = 0    # à l'essai : secondes de réflexion au plus, à sa vitesse du moment (0 = sans limite)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)
@@ -84,6 +85,7 @@ max_distance = 0.6   # au-delà, un souvenir est jugé hors sujet
 # Apostrophes simples, pour les barres obliques inverses de Windows.
 # copie_sauvegardes = 'S:\My files'
 # notes_par_echange = true   # à l'essai : une note par échange au lieu d'un gros résumé
+# reprise_au_calme_s = 60    # à l'essai : résumer d'avance une conversation presque pleine, après ce silence
 
 # Voix : tout tourne sur le processeur, hors ligne.
 [voix]

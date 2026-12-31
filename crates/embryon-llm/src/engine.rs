@@ -68,6 +68,13 @@ impl Default for LoadOptions {
 /// le modèle 26B la lit en morceaux qui ne se voient pas : d'où 280 (le budget d'une image),
 /// arrondi au-dessus.
 pub(crate) const LOT: u32 = 288;
+/// `EMBRYON_LOT` l'agrandit pour un essai : moins de recopies des experts restés en RAM.
+fn lot() -> u32 {
+    std::env::var("EMBRYON_LOT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(LOT, |n| n.clamp(LOT, 1024))
+}
 /// Budget d'une image, en tokens (Gemma 4 : 70, 140, 280, 560 ou 1120).
 pub(crate) const TOKENS_IMAGE: i32 = 280;
 
@@ -89,7 +96,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             n_ctx: 8192,
-            n_batch: LOT,
+            n_batch: lot(),
             n_threads: 0,
             toutes_sorties: false,
         }
@@ -98,6 +105,20 @@ impl Default for SessionOptions {
 
 /// Tokens d'un lot dont on lit la suite probable : le dernier, et ceux d'un prédicteur.
 const SORTIES: u32 = 4;
+
+/// Numéro de la couche du modèle dont ce nœud est la sortie (« l_out-12 »).
+fn fin_de_couche(t: *mut llama_cpp_sys_2::ggml_tensor) -> Option<u32> {
+    // SAFETY: llama.cpp donne un nœud valide de son calcul, le temps de cet appel.
+    let nom = unsafe { &(*t).name };
+    if !nom.iter().zip(b"l_out-").all(|(a, b)| *a as u8 == *b) {
+        return None;
+    }
+    let chiffres = nom[6..].iter().map(|c| *c as u8);
+    chiffres
+        .take_while(u8::is_ascii_digit)
+        .map(|c| u32::from(c - b'0'))
+        .reduce(|n, c| n * 10 + c)
+}
 
 impl SessionOptions {
     pub(crate) fn to_params(&self) -> LlamaContextParams {
@@ -125,6 +146,11 @@ impl SessionOptions {
             p = p
                 .with_n_threads(self.n_threads)
                 .with_n_threads_batch(self.n_threads);
+        }
+        // Ne coûte rien tant que la lecture n'est pas dosée (chaleur.rs).
+        if crate::chaleur::par_couches() {
+            p = p
+                .with_eval_callback(|t, avant| crate::chaleur::tranche(|| fin_de_couche(t), avant));
         }
         p
     }
@@ -261,7 +287,7 @@ impl Engine {
         let couches = match opts.experts_ram {
             ExpertsRam::Couches(n) => n,
             ExpertsRam::Auto if opts.n_gpu_layers > 0 => Poids::lire(path).map_or(0, |p| {
-                p.couches_en_ram(self.gpu_free_memory(), ram_libre(), 0)
+                p.couches_en_ram(self.gpu_free_memory(), ram_libre(), 0, 0)
             }),
             _ => 0,
         };
@@ -284,12 +310,25 @@ impl Engine {
         }
         let mut params = pin!(params);
         // À garder en vie jusqu'au chargement : llama.cpp n'en retient que l'adresse.
-        let motif = motif_couches(couches);
+        let choisies = couches_choisies(couches, std::env::var("EMBRYON_COUCHES_LISTE").ok());
+        let motif = motif_couches(&choisies);
         if opts.experts_ram == ExpertsRam::Toutes {
             params.as_mut().add_cpu_moe_override();
         } else if let Some(m) = &motif {
-            tracing::info!("experts de {couches} couches en RAM");
+            tracing::info!("experts de {couches} couches en RAM : {choisies:?}");
             params.as_mut().add_cpu_buft_override(m);
+        }
+        // Gemma lit et écrit avec la même table de mots. llama.cpp la garde deux fois : sur la carte pour
+        // écrire, en mémoire vive pour lire (748 Mo). Celle de la carte sert aux deux.
+        let en_double = opts.n_gpu_layers >= 99
+            && std::env::var_os("EMBRYON_MOTS_EN_RAM").is_none()
+            && Poids::lire(path).is_some_and(|p| p.table_partagee());
+        if en_double
+            && params
+                .as_mut()
+                .add_gpu_buft_override(c"^token_embd\\.weight$")
+        {
+            tracing::info!("table des mots : une seule copie, sur la carte");
         }
         let model = LlamaModel::load_from_file(self.backend, path, &params)
             .with_context(|| format!("chargement de {}", path.display()))?;
@@ -338,11 +377,22 @@ pub fn taille_auto(libre: Option<usize>) -> u32 {
     }
 }
 
-fn motif_couches(n: u32) -> Option<std::ffi::CString> {
-    if n == 0 {
+/// Les `n` premières couches, ou, pour comparer, `n` couches de `liste` (« 0,10,20 ») : réparties
+/// dans le modèle, leur recopie laisserait la carte souffler plusieurs fois par lot (à mesurer).
+fn couches_choisies(n: u32, liste: Option<String>) -> Vec<u32> {
+    let voulues: Option<std::collections::BTreeSet<u32>> =
+        liste.and_then(|l| l.split(',').map(|c| c.trim().parse().ok()).collect());
+    match voulues {
+        Some(v) if v.len() == n as usize => v.into_iter().collect(),
+        _ => (0..n).collect(),
+    }
+}
+
+fn motif_couches(couches: &[u32]) -> Option<std::ffi::CString> {
+    if couches.is_empty() {
         return None;
     }
-    let v: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+    let v: Vec<String> = couches.iter().map(u32::to_string).collect();
     std::ffi::CString::new(format!(
         r"blk\.({})\.ffn_(up|down|gate|gate_up)_(ch|)exps",
         v.join("|")
@@ -587,14 +637,22 @@ impl<'e> Model<'e> {
 
 #[cfg(test)]
 mod tests {
-    use super::{motif_couches, taille_auto};
+    use super::{couches_choisies, motif_couches, taille_auto};
 
     #[test]
     fn motif_des_couches() {
         assert_eq!(
-            motif_couches(3).unwrap().to_str().unwrap(),
+            motif_couches(&couches_choisies(3, None))
+                .unwrap()
+                .to_str()
+                .unwrap(),
             r"blk\.(0|1|2)\.ffn_(up|down|gate|gate_up)_(ch|)exps"
         );
+        let l = |n, t: &str| couches_choisies(n, Some(t.into()));
+        assert_eq!(l(3, "20, 0,10"), [0, 10, 20]);
+        // Pas le bon nombre, ou illisible : les premières.
+        assert_eq!(l(2, "0,10,20"), [0, 1]);
+        assert_eq!(l(2, "a,b"), [0, 1]);
     }
 
     #[test]

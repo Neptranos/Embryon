@@ -11,8 +11,10 @@ mod embed;
 mod engine;
 mod format;
 mod outils_qwen;
+pub mod panne;
 mod placement;
 mod predire;
+mod rentable;
 pub mod tools;
 mod utf8;
 
@@ -28,5 +30,5 @@ pub use engine::{
 };
 pub use format::Famille;
 pub use llama_cpp_2::model::LlamaLoraAdapter;
-pub use placement::{ExpertsRam, Poids, COUCHES_MAX, PLACE_ASSISTANT};
+pub use placement::{ExpertsRam, Poids, COUCHES_FRAIS, COUCHES_MAX, PLACE_ASSISTANT};
 pub use tools::{ParamType, ToolCall, ToolParam, ToolSpec};

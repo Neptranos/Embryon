@@ -201,7 +201,7 @@ pub fn run(cfg: &Config, args: Args, verbose: bool) -> Result<()> {
                             extracts.len()
                         );
                     }
-                    souvenirs::with_context(line, &found, &extracts)
+                    souvenirs::with_context(line, &found, &extracts, "Jérémie")
                 }
                 None => line.to_owned(),
             };

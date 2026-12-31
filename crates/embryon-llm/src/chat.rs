@@ -19,7 +19,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
@@ -34,6 +34,7 @@ use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::LlamaToken;
 use serde::Serialize;
 
+use crate::chaleur::Travail;
 use crate::engine::{Model, SessionOptions};
 use crate::format::{Famille, Reflexion};
 use crate::predire::Predicteur;
@@ -272,6 +273,19 @@ pub struct ChatSession<'m> {
     tete_neuve: bool,
     /// Travail à part en cours : son invite ne remplace pas [`Self::tete`].
     a_part: bool,
+    /// Lecture faite d'avance : personne n'attend, elle s'étale pour ne pas chauffer la carte.
+    d_avance: bool,
+    /// Le prochain message est une note du programme, au milieu d'un long texte.
+    enchaine: bool,
+    /// Voir `sans_attente`.
+    seule: bool,
+    /// Voir [`Self::passer_a`] : cette lecture s'arrête au signal, et ce qui en est déjà lu.
+    interruptible: bool,
+    tete_en_cours: Option<Tete>,
+    /// Voir `garder_libre` : octets à laisser, dernier regard, et s'il était déjà sous le seuil.
+    a_garder: usize,
+    place_vue: Instant,
+    place_basse: bool,
     /// Un expert est actif : ce qu'il lit ne vaut que pour lui.
     expert: bool,
 }
@@ -339,6 +353,14 @@ impl<'e> Model<'e> {
             tete: None,
             tete_neuve: false,
             a_part: false,
+            d_avance: false,
+            enchaine: false,
+            seule: false,
+            interruptible: false,
+            tete_en_cours: None,
+            a_garder: 0,
+            place_vue: Instant::now(),
+            place_basse: false,
             expert: false,
         })
     }
@@ -401,9 +423,50 @@ impl<'m> ChatSession<'m> {
         }
     }
 
+    /// Pendant qu'elle écrit aussi, l'assistant est rendu si la carte passe sous `besoin` octets
+    /// libres deux regards de suite : un programme qu'il ouvre passe d'abord.
+    pub fn garder_libre(&mut self, besoin: usize) {
+        self.a_garder = besoin;
+    }
+
+    fn regarder_la_place(&mut self) -> Result<()> {
+        if self.a_garder == 0
+            || self.predicteur.is_none()
+            || self.place_vue.elapsed() < Duration::from_secs(2)
+        {
+            return Ok(());
+        }
+        self.place_vue = Instant::now();
+        let libre = crate::Engine::new(false)
+            .ok()
+            .and_then(|e| e.gpu_free_memory());
+        if libre.is_none_or(|l| l >= self.a_garder) {
+            self.place_basse = false;
+        } else if !std::mem::replace(&mut self.place_basse, true) {
+            // Une pointe peut-être : le prochain regard le dira.
+        } else {
+            tracing::info!("carte presque pleine pendant qu'elle écrit : assistant débranché");
+            if let Some(p) = self.predicteur.as_mut() {
+                p.retirer(&mut self.ctx, self.n_past)?;
+            }
+            self.ralentir();
+            self.place_basse = false;
+        }
+        Ok(())
+    }
+
     /// L'assistant est branché.
     pub fn acceleree(&self) -> bool {
         self.predicteur.is_some()
+    }
+
+    /// Devinettes de la dernière réponse, pour le journal : justes, faites, et si l'assistant a
+    /// cessé de deviner parce qu'il se trompait trop.
+    pub fn devinettes(&self) -> String {
+        match &self.predicteur {
+            Some(p) => p.compte(),
+            None => "sans assistant".into(),
+        }
     }
 
     /// Part des devinettes justes de la dernière réponse.
@@ -414,7 +477,8 @@ impl<'m> ChatSession<'m> {
     /// Ajoute à la conversation un token qu'elle vient d'écrire. Rend l'index des
     /// probabilités du suivant.
     fn ecrire(&mut self, tok: LlamaToken, batch: &mut LlamaBatch<'_>) -> Result<i32> {
-        crate::chaleur::souffler(self.stop.as_deref());
+        crate::chaleur::souffler(self.stop.as_deref(), Travail::Ecriture);
+        self.regarder_la_place()?;
         let idx = match self.predicteur.as_mut() {
             Some(p) => {
                 let place = self.occupe + 2 < self.n_ctx;
@@ -837,6 +901,136 @@ impl<'m> ChatSession<'m> {
         Ok(())
     }
 
+    /// Juste après avoir remis un contexte de départ déjà lu : la carte n'a encore rien calculé, et
+    /// prépare ses programmes au premier passage. Une réponse de quelques mots, jetée, le fait
+    /// maintenant : la vraie première réponse n'attend pas. Sans effet si la conversation est commencée.
+    pub fn echauffer(&mut self) -> Result<()> {
+        let intact = |s: &Self| {
+            (s.tete.as_ref()).is_some_and(|t| t.tokens.len() as i32 == s.n_past) && s.n_past > 0
+        };
+        if !intact(self) {
+            return Ok(());
+        }
+        let r = self.ask("Bonjour", 12, |_| {});
+        self.reset();
+        self.prechauffer()?;
+        r.map(|_| ())
+    }
+
+    /// Comme [`Self::prechauffer`], pendant un silence : étalé pour ne pas chauffer la carte, et
+    /// arrêté par `stop`. Faux si interrompu : le contexte est alors vide.
+    pub fn prechauffer_au_calme(&mut self, stop: &Arc<AtomicBool>) -> Result<bool> {
+        let dedans = std::mem::replace(&mut self.a_part, true);
+        let ancien = self.stop.replace(Arc::clone(stop));
+        let r = self.prechauffer();
+        self.stop = ancien;
+        self.a_part = dedans;
+        if r.is_err() {
+            self.reset();
+        }
+        match r {
+            Err(e) if e.is::<LectureArretee>() => Ok(false),
+            r => r.map(|()| true),
+        }
+    }
+
+    /// Change d'invite, d'outils et d'échanges à rejouer, sans faire attendre : si `stop` se lève,
+    /// la conversation d'avant est remise telle quelle (faux), et ce qui est déjà lu de la
+    /// nouvelle invite sert à la fois suivante.
+    pub fn passer_a(
+        &mut self,
+        systeme: &str,
+        outils: &[ToolSpec],
+        amorce: Vec<Turn>,
+        reflexion: usize,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<bool> {
+        let etat = (self.n_past > 0).then(|| self.sauver());
+        let avant = (
+            std::mem::take(&mut self.system),
+            std::mem::take(&mut self.outils),
+            std::mem::take(&mut self.amorce),
+            self.reflexion,
+            std::mem::take(&mut self.annonce),
+            self.tete.take(),
+        );
+        self.preparer(systeme, outils, amorce, reflexion);
+        let ancien = self.stop.replace(Arc::clone(stop));
+        self.interruptible = true;
+        let r = self.lire_nouvelle_tete().and_then(|()| self.prechauffer());
+        self.interruptible = false;
+        self.stop = ancien;
+        match r {
+            Ok(()) => {
+                self.tete_en_cours = None;
+                return Ok(true);
+            }
+            Err(e) if !e.is::<LectureArretee>() => {
+                self.reset();
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+        // Lue en entier mais pas ses échanges : elle resservira aussi.
+        if let Some(t) = self.tete.take() {
+            self.tete_en_cours = Some(t);
+        }
+        self.reset();
+        (
+            self.system,
+            self.outils,
+            self.amorce,
+            self.reflexion,
+            self.annonce,
+            self.tete,
+        ) = avant;
+        if let Some(e) = etat {
+            if let Err(e) = self.restaurer(&e) {
+                self.reset();
+                return Err(e);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lit l'invite et les outils en reprenant ce qu'un essai interrompu en avait lu. Le contexte
+    /// finit vide : la suite les remet d'un coup.
+    fn lire_nouvelle_tete(&mut self) -> Result<()> {
+        let texte = self.texte_de_tete();
+        let tokens = self.model.vocab().tokenize(texte.as_bytes(), true, true);
+        self.check_room(tokens.len())?;
+        let mut lus = 0;
+        if let Some(t) = self.tete_en_cours.take() {
+            if tokens.starts_with(&t.tokens) && self.ctx.state_seq_set(&t.etat, 0).is_ok() {
+                lus = t.tokens.len();
+            } else {
+                self.ctx.clear_kv_cache();
+            }
+        }
+        let r = if lus < tokens.len() {
+            self.lire_a(&tokens[lus..], lus as i32).map(|_| ())
+        } else {
+            Ok(())
+        };
+        let fait = (self.ctx.kv_cache_seq_pos_max(0) + 1).max(0) as usize;
+        let garde = (self.ctx)
+            .state_seq_get(0, LlamaStateSeqFlags::empty())
+            .ok()
+            .filter(|_| fait > 0 && fait <= tokens.len())
+            .map(|etat| Tete {
+                tokens: tokens[..fait].to_vec(),
+                etat,
+            });
+        self.ctx.clear_kv_cache();
+        if let Err(e) = r {
+            self.tete_en_cours = garde;
+            return Err(e);
+        }
+        self.tete = garde;
+        self.tete_neuve = self.tete.is_some();
+        Ok(())
+    }
+
     /// L'invite et les outils tels que le modèle vient de les lire, en octets, pour les
     /// remettre au prochain lancement ([`Self::rendre_tete`]). `None` : rien de neuf.
     pub fn tete_a_garder(&mut self) -> Option<Vec<u8>> {
@@ -946,9 +1140,28 @@ impl<'m> ChatSession<'m> {
     /// Lit des tokens à partir de `pos`, sans avancer la conversation.
     fn lire_a(&mut self, tokens: &[LlamaToken], mut pos: i32) -> Result<i32> {
         let mut batch = LlamaBatch::new(self.n_batch, 1);
+        // Entre deux morceaux d'un long texte, il lit déjà : une note courte peut s'étaler (moins
+        // d'une seconde), au lieu de faire bondir une carte chaude d'avoir écrit.
+        let note = std::mem::take(&mut self.enchaine) && tokens.len() <= self.n_batch;
+        let mut travail = if note {
+            Travail::Avance(usize::MAX)
+        } else if (self.d_avance || self.seule || (self.a_part && self.stop.is_some()))
+            && !crate::chaleur::pressee()
+        {
+            Travail::Avance(tokens.len())
+        } else {
+            Travail::Lecture(tokens.len())
+        };
+        crate::chaleur::noter_lecture(if note {
+            Travail::Avance(tokens.len())
+        } else {
+            travail
+        });
         for chunk in tokens.chunks(self.n_batch) {
             // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
-            if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            if (self.a_part || self.interruptible)
+                && (self.stop.as_ref()).is_some_and(|s| s.load(Ordering::SeqCst))
+            {
                 return Err(LectureArretee.into());
             }
             batch.clear();
@@ -957,7 +1170,11 @@ impl<'m> ChatSession<'m> {
                 batch.add(tok, pos, &[0], i == last)?;
                 pos += 1;
             }
-            crate::chaleur::souffler(self.stop.as_deref());
+            if crate::chaleur::ralentit() {
+                self.ctx.synchronize();
+            }
+            crate::chaleur::souffler(self.stop.as_deref(), travail);
+            travail = Travail::Suite;
             self.ctx.decode(&mut batch).context("lecture du message")?;
         }
         Ok(batch.n_tokens() - 1)
@@ -1038,9 +1255,32 @@ impl<'m> ChatSession<'m> {
         max_tokens: usize,
         stop: &AtomicBool,
     ) -> Result<Option<String>> {
-        self.sonder_avec(debut, consigne, max_tokens, stop, |s, question| {
+        self.d_avance = true;
+        let r = self.sonder_avec(debut, consigne, max_tokens, stop, |s, question| {
             s.avis(question, max_tokens, stop)
-        })
+        });
+        self.d_avance = false;
+        r
+    }
+
+    /// Personne n'attend ce qu'elle lit maintenant (elle agit d'elle-même, ou range) : la lecture
+    /// s'étale sans rien afficher. Un message qui arrive lui rend sa vitesse (`chaleur::presser`).
+    pub fn sans_attente(&mut self, seule: bool) {
+        self.seule = seule;
+    }
+
+    /// Voir `enchaine`.
+    pub fn enchainer(&mut self) {
+        self.enchaine = true;
+    }
+
+    /// Lit d'avance un début de message, sans rien demander au modèle : comme
+    /// [`sonder`](Self::sonder), il reste prêt pour [`ask`](Self::ask).
+    pub fn lire_d_avance(&mut self, debut: &str, stop: &AtomicBool) -> Result<()> {
+        self.d_avance = true;
+        let r = self.sonder_avec(debut, "", 0, stop, |_, _| Ok(None::<()>));
+        self.d_avance = false;
+        r.map(|_| ())
     }
 
     /// Lit `message` d'avance et demande au modèle, par `consigne`, de choisir entre deux mots.
@@ -1194,7 +1434,7 @@ impl<'m> ChatSession<'m> {
             batch.clear();
             batch.add(tok, pos, &[0], true)?;
             pos += 1;
-            crate::chaleur::souffler(self.stop.as_deref());
+            crate::chaleur::souffler(Some(stop), Travail::Ecriture);
             self.ctx.decode(&mut batch).context("avis")?;
             idx = 0;
         }
@@ -1354,6 +1594,14 @@ impl<'m> ChatSession<'m> {
         self.check_room(n_in)?;
 
         let t0 = Instant::now();
+        // llama.cpp fait tous les lots d'une image : la dose se choisit une fois, avant.
+        let travail = if self.seule {
+            Travail::Avance(n_in)
+        } else {
+            Travail::Lecture(n_in)
+        };
+        crate::chaleur::noter_lecture(travail);
+        crate::chaleur::souffler(self.stop.as_deref(), travail);
         self.n_past = chunks
             .eval_chunks(
                 &mut vision.ctx,
@@ -1408,6 +1656,7 @@ impl<'m> ChatSession<'m> {
         let mut answer = String::new();
         let mut gen = 0usize;
         let mut last_idx = first_logits_idx;
+        let mut depuis = Instant::now();
         // Appel d'outil en cours d'écriture (texte brut, jetons spéciaux compris).
         let mut call: Option<(Utf8Buffer, String)> = None;
         let mut called = false;
@@ -1608,6 +1857,17 @@ impl<'m> ChatSession<'m> {
             }
 
             last_idx = self.ecrire(tok, &mut batch)?;
+            if gen % 512 == 0 {
+                let vitesse = 512.0 / depuis.elapsed().as_secs_f64();
+                depuis = Instant::now();
+                tracing::info!(
+                    "écriture à {} tokens de contexte : {vitesse:.0} tokens/s ; {}",
+                    self.n_past,
+                    self.predicteur
+                        .as_mut()
+                        .map_or("sans assistant".into(), Predicteur::morceau)
+                );
+            }
             if gen % 1024 == 0 {
                 // Sans aucun texte : de quoi comprendre une réponse qui n'en finit pas.
                 tracing::info!(

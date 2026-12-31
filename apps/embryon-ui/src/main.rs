@@ -13,6 +13,7 @@ mod affichage;
 mod ambiance;
 mod appareils;
 mod avatar;
+mod boite_noire;
 mod bureau;
 mod creation;
 mod ecran_direct;
@@ -546,6 +547,7 @@ fn main() {
         .setup(move |app| {
             let (cfg, chemin_cfg) = Config::load(None).map_err(|e| e.to_string())?;
             pannes::demarrer(&cfg.home);
+            boite_noire::demarrer(&cfg.home);
             let cfg_voix = embryon_voice::VoiceConfig::from_file(chemin_cfg.as_deref())
                 .map_err(|e| e.to_string())?;
             let handle = app.handle().clone();
@@ -696,6 +698,7 @@ fn main() {
                 use_reflex,
                 Some(Box::new(tools)),
                 move |event: Event| {
+                    boite_noire::evenement(&event);
                     // Sans passer par la porte : elle peut être fermée ou attendre un doigt.
                     if matches!(event, Event::Closed { .. }) {
                         agent_termine(&fin);

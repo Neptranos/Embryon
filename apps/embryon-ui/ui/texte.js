@@ -13,9 +13,9 @@ const Texte = (() => {
       html: ({ text }) => proteger(text),
       image: ({ href, text }) => {
         const s = Dessins.symbole(href);
-        return s
-          ? `<span class="icone" role="img" aria-label="${proteger(text)}">${proteger(s)}</span>`
-          : proteger(`[image : ${text || href}]`);
+        if (s) return `<span class="icone" role="img" aria-label="${proteger(text)}">${proteger(s)}</span>`;
+        // Une image du web s'ouvre d'un clic ; un fichier inventé n'est qu'une image décrite.
+        return /^https?:\/\//i.test(href) ? `<a href="${proteger(href)}">${proteger(text || href)}</a>` : "";
       },
     },
   });
@@ -137,10 +137,13 @@ const Texte = (() => {
   // la réponse est longue, pour que la fenêtre reste fluide. `apres` reçoit ce qu'a rendu
   // `avant`, juste avant la mise en forme.
   const prevues = new WeakMap();
-  // « [image : …] » n'est qu'une image décrite, rien ne s'affichera à sa place : caché dès les
-  // premières lettres. La réponse finale arrive déjà nettoyée.
+  // « [note : …] » est un mot pour elle-même ; « [image : …] » n'est qu'une image décrite, rien ne s'affichera à sa place : caché dès les
+  // premières lettres, comme une image pas encore finie d'écrire. Une image du web ne se montre qu'à la fin, si
+  // l'adresse est vraie. La réponse finale arrive déjà nettoyée.
   function sansImageDecrite(t) {
-    return t.replace(/(```[\s\S]*?(?:```|$))|\[image\s*:[^\]\n]*(?:\](?!\()|$)/gi, (_, code) => code || "");
+    // L'empreinte d'un son, seule : un repère du programme.
+    if (/^\s*#[0-9a-f]{0,6}\s*$/i.test(t)) return "";
+    return t.replace(/(```[\s\S]*?(?:```|$))|\[(?:image|note(?: [^:\]\n]*)?)\s*:[^\]\n]*(?:\](?!\()|$)|!\[[^\]\n]*\]\(https?:[^)\n]*\)|!\[[^\]\n]*(?:\](?:\([^)\n]*)?)?$/gi, (_, code) => code || "");
   }
 
   function ecrire(el, texte, avant, apres) {

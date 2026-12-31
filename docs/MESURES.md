@@ -202,3 +202,19 @@ grandes entrées (jusqu'à 37 observé ici). Cela touchait `gelu_back.comp` (pre
   sont un peu flattées. Les trois variantes de la tête 512 presque aussi rapides ne chauffent pas moins.
 - À 100 °C, Embryon souffle entre deux lots (`chaleur.rs`) : pas encore mesuré sur la carte. À relever, avec
   `EMBRYON_CHALEUR=88` pour rester loin de 100 : le dépassement pendant un lot, le temps perdu, le retard de la lecture.
+
+## Place pour les autres programmes (31/12, c10f935)
+
+Une passe par placement, même texte, départ à 45 °C, aucun autre programme. Lecture non mesurée (pauses du script).
+
+| Couches en RAM | Écriture (t/s) | Watts | J/token | Point chaud | Embryon sur la carte | RAM libre min |
+|---|---|---|---|---|---|---|
+| 3 + assistant, table des mots en double | 59,5 | 168 | 2,83 | 77 °C | 12 679 Mo | 3 955 Mo |
+| 3 + assistant (réglage normal) | 59,4 | 170 | 2,87 | 78 °C | 12 674 Mo | 5 050 Mo |
+| 7 sans assistant (mode travail) | 38,8 | 128 | 3,31 | 67 °C | 11 109 Mo | 3 990 Mo |
+| 9 + assistant | 38,3 | 112 | 2,94 | 64 °C | 10 906 Mo | 3 211 Mo |
+
+- Table des mots en une seule copie : environ 1 Go de mémoire vive rendu, même vitesse.
+- ONLYOFFICE, vidéo et onglets ouverts avant elle : 9 couches + assistant choisies seule, 41 à 44 t/s, 15 154 Mo de carte au total,
+  1 534 Mo de RAM libres au plus bas, tout reste fluide. Ouverte avant ONLYOFFICE, l'essai a été coupé par sa garde de mémoire.
+- ONLYOFFICE prend jusqu'à 2 618 Mo pendant 5 à 8 s à l'ouverture, puis 830 à 1 410 Mo.

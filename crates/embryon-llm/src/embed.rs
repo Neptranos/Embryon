@@ -11,6 +11,7 @@ use crate::engine::{Model, SessionOptions};
 /// Calcule des vecteurs de sens avec un modèle d'embeddings.
 pub struct Embedder<'m> {
     ctx: LlamaContext<'m>,
+    modele: &'m Model<'m>,
     model: &'m LlamaModel,
     max_tokens: usize,
 }
@@ -18,6 +19,15 @@ pub struct Embedder<'m> {
 impl<'e> Model<'e> {
     /// Ouvre un contexte d'embeddings (textes de 512 tokens au plus).
     pub fn embedder(&self) -> Result<Embedder<'_>> {
+        Ok(Embedder {
+            ctx: self.contexte_de_sens()?,
+            modele: self,
+            model: &self.model,
+            max_tokens: 512,
+        })
+    }
+
+    fn contexte_de_sens(&self) -> Result<LlamaContext<'_>> {
         let opts = SessionOptions {
             n_ctx: 512,
             n_batch: 512,
@@ -25,15 +35,9 @@ impl<'e> Model<'e> {
             // Un vecteur se calcule sur tous les tokens du texte.
             toutes_sorties: true,
         };
-        let ctx = self
-            .model
+        self.model
             .new_context(self.backend(), opts.to_params().with_embeddings(true))
-            .context("création du contexte d'embeddings")?;
-        Ok(Embedder {
-            ctx,
-            model: &self.model,
-            max_tokens: 512,
-        })
+            .context("création du contexte d'embeddings")
     }
 }
 
@@ -45,6 +49,25 @@ impl Embedder<'_> {
 
     /// Vecteur normalisé (norme 1) d'un texte. Les textes trop longs sont tronqués.
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
+        let deja = crate::panne::survenue();
+        let e = match self.calculer(text) {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if !crate::panne::de_calcul(&e) {
+            return Err(e);
+        }
+        // Après une panne, ce contexte refuse tout : un neuf suffit, sans recharger le cœur.
+        tracing::warn!("{e:#} : contexte de recherche refait");
+        self.ctx = self.modele.contexte_de_sens()?;
+        let v = self.calculer(text)?;
+        if !deja {
+            crate::panne::prendre();
+        }
+        Ok(v)
+    }
+
+    fn calculer(&mut self, text: &str) -> Result<Vec<f32>> {
         let mut tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
         if tokens.is_empty() {
             bail!("texte vide");

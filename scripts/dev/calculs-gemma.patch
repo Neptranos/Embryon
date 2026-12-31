@@ -1,0 +1,146 @@
+diff -ru a/tests/test-backend-ops/attention.cpp b/tests/test-backend-ops/attention.cpp
+--- a/tests/test-backend-ops/attention.cpp	2026-12-30 22:21:42.573355115 +0000
++++ b/tests/test-backend-ops/attention.cpp	2026-12-30 22:21:42.599246315 +0000
+@@ -2172,6 +2172,15 @@
+ #endif
+ 
+ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        for (int lot : {288, 512, 1}) {
++            // attention globale, têtes de 512, conversation de 16 384 tokens ; puis glissante, têtes de 256
++            test_cases.emplace_back(new test_flash_attn_ext(512, 512, 2, {8, 1}, 16384, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 8, {2, 1}, 1536, lot, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}));
++        }
++        return;
++    }
+ 
+     // Qwen3.8-Flash-Next pooled indexer prefill.
+     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
+diff -ru a/tests/test-backend-ops/common.cpp b/tests/test-backend-ops/common.cpp
+--- a/tests/test-backend-ops/common.cpp	2026-12-30 22:21:42.573431548 +0000
++++ b/tests/test-backend-ops/common.cpp	2026-12-30 22:21:42.600724524 +0000
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <ctime>
+ #include "common.h"
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
+@@ -1503,6 +1505,12 @@
+     }
+ 
+     // run
++    const char * duree = getenv("EMBRYON_OPS");
++    const int64_t duree_us = duree ? std::max<int64_t>(1, atoll(duree))*1000*1000 : 1000*1000;
++    if (duree) {
++        printf("EMBRYON debut %lld %s(%s)\n", (long long) time(nullptr), op_desc(out).c_str(), vars().c_str());
++        fflush(stdout);
++    }
+     int64_t total_time_us = 0;
+     int64_t total_mem = 0;
+     int total_runs = 0;
+@@ -1521,7 +1529,7 @@
+ 
+         // re-draw any data-dependent inputs (expert ids) outside the timed region
+         reinit_perf_iter(ctx.get());
+-    } while (total_time_us < 1000*1000); // run for at least 1 second
++    } while (total_time_us < duree_us); // 1 s, ou EMBRYON_OPS secondes
+ 
+     // Create test result
+     double avg_time_us      = (double) total_time_us / total_runs;
+diff -ru a/tests/test-backend-ops/conv.cpp b/tests/test-backend-ops/conv.cpp
+--- a/tests/test-backend-ops/conv.cpp	2026-12-30 22:21:42.573745424 +0000
++++ b/tests/test-backend-ops/conv.cpp	2026-12-30 22:21:42.599528514 +0000
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "common.h"
+ 
+ #include <algorithm>
+@@ -1057,6 +1058,10 @@
+ #endif
+ 
+ void add_perf_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        return;
++    }
+ 
+     // Gemma 4 E2B vision pooler: 16x16 patches from a 768x768 image, 768 channels.
+     test_cases.emplace_back(new test_pool2d(GGML_OP_POOL_AVG, GGML_TYPE_F32,
+diff -ru a/tests/test-backend-ops/fusion.cpp b/tests/test-backend-ops/fusion.cpp
+--- a/tests/test-backend-ops/fusion.cpp	2026-12-30 22:21:42.573818360 +0000
++++ b/tests/test-backend-ops/fusion.cpp	2026-12-30 22:21:42.599919025 +0000
+@@ -5188,6 +5188,10 @@
+ #endif
+ 
+ void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        return;
++    }
+ 
+     // RMS_NORM and fused variants at decode and prefill shapes
+     for (int64_t n_tokens : {1, 512}) {
+diff -ru a/tests/test-backend-ops/gemm.cpp b/tests/test-backend-ops/gemm.cpp
+--- a/tests/test-backend-ops/gemm.cpp	2026-12-30 22:21:42.573963052 +0000
++++ b/tests/test-backend-ops/gemm.cpp	2026-12-30 22:22:31.749377433 +0000
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "common.h"
+ 
+ #include <algorithm>
+@@ -2042,6 +2043,21 @@
+ #endif
+ 
+ void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        for (int lot : {288, 512, 1}) {
++            // experts : montée (gate et up réunis), puis descente
++            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ3_XXS, GGML_TYPE_F32, 128, 8, false, 1408, lot, 2816));
++            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_NL, GGML_TYPE_F32, 128, 8, false, 2816, lot, 704));
++        }
++        for (int lot : {288, 1}) {
++            // projections : questions, sortie de l'attention, couche dense
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 4096, lot, 2816, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2816, lot, 4096, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2112, lot, 2816, {1, 1}, {1, 1}));
++        }
++        return;
++    }
+     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)
+     for (int64_t n : {3072, 3072*512}) {
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 1, n, 3, {1, 1}, {1, 1})); // read
+diff -ru a/tests/test-backend-ops/other.cpp b/tests/test-backend-ops/other.cpp
+--- a/tests/test-backend-ops/other.cpp	2026-12-30 22:21:42.574026909 +0000
++++ b/tests/test-backend-ops/other.cpp	2026-12-30 22:21:42.600299060 +0000
+@@ -5035,6 +5035,10 @@
+ #endif
+ 
+ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        return;
++    }
+ 
+     test_cases.emplace_back(new test_timestep_embedding());
+     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
+diff -ru a/tests/test-backend-ops/recurrent.cpp b/tests/test-backend-ops/recurrent.cpp
+--- a/tests/test-backend-ops/recurrent.cpp	2026-12-30 22:21:42.574093908 +0000
++++ b/tests/test-backend-ops/recurrent.cpp	2026-12-30 22:21:42.600464275 +0000
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "common.h"
+ 
+ #include <algorithm>
+@@ -712,6 +713,10 @@
+ #endif
+ 
+ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    // Embryon : seulement les calculs de Gemma 4 26B, un par un
++    if (getenv("EMBRYON_OPS")) {
++        return;
++    }
+ 
+     // Examples from granite-4.0-h-1b/ggml-model-Q8_0.gguf
+     test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {515, 3328, 1, 1}, {4, 3328, 1, 1})); // prefill

@@ -90,9 +90,13 @@ pub struct ModelSpec {
     /// Petit modèle qui devine les tokens du cœur pour écrire plus vite (facultatif : chargé
     /// seulement s'il est là et si la carte garde assez de place).
     pub assistant: Option<PathBuf>,
-    /// Quand des experts vont déjà en RAM, en mettre un peu plus pour que l'assistant garde sa
-    /// place. À l'essai : chaque couche en RAM ralentit aussi l'écriture.
-    pub place_assistant: bool,
+    /// Laisser toujours les experts de quelques couches en RAM et y garder la place de
+    /// l'assistant : la carte chauffe bien moins en écrivant (choix de Jérémie, 30/12). Éteint :
+    /// tout sur la carte dès que ça tient, plus rapide et bien plus chaud.
+    pub mode_frais: bool,
+    /// À l'essai, éteint : quand ses programmes remplissent la carte, leur garder environ 2 Go
+    /// d'avance (plus de couches en RAM, assistant rendu) au lieu de réagir quand elle est pleine.
+    pub mode_travail: bool,
 }
 
 impl Default for ModelSpec {
@@ -108,7 +112,8 @@ impl Default for ModelSpec {
             moe_couches_ram: None,
             mmproj: None,
             assistant: None,
-            place_assistant: false,
+            mode_frais: true,
+            mode_travail: false,
         }
     }
 }
@@ -249,6 +254,9 @@ pub struct MemoryConfig {
     /// Une note courte après chaque échange, au lieu d'un gros résumé quand la conversation est
     /// longue. À l'essai : éteint tant qu'elle n'a pas fait au moins aussi bien.
     pub notes_par_echange: bool,
+    /// Après tant de secondes de silence, une conversation presque pleine est résumée d'avance, au
+    /// lieu de faire attendre au message suivant. 0 = éteint, à l'essai.
+    pub reprise_au_calme_s: u64,
 }
 
 impl Default for MemoryConfig {
@@ -260,6 +268,7 @@ impl Default for MemoryConfig {
             n_gpu_layers: 0,
             copie_sauvegardes: None,
             notes_par_echange: false,
+            reprise_au_calme_s: 0,
         }
     }
 }

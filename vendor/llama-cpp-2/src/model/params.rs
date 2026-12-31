@@ -286,7 +286,30 @@ impl LlamaModelParams {
 
     /// Appends a buffer type override to the model parameters, to move layers matching pattern to CPU.
     /// It must be pinned as this creates a self-referential struct.
-    pub fn add_cpu_buft_override(mut self: Pin<&mut Self>, key: &CStr) {
+    pub fn add_cpu_buft_override(self: Pin<&mut Self>, key: &CStr) {
+        let cpu = unsafe { llama_cpp_sys_2::ggml_backend_cpu_buffer_type() };
+        self.add_buft_override(key, cpu);
+    }
+
+    /// Embryon : garde sur la première carte graphique les poids dont le nom suit `key`. Sans carte, ne
+    /// fait rien et rend `false`.
+    pub fn add_gpu_buft_override(self: Pin<&mut Self>, key: &CStr) -> bool {
+        let dev = unsafe {
+            llama_cpp_sys_2::ggml_backend_dev_by_type(llama_cpp_sys_2::GGML_BACKEND_DEVICE_TYPE_GPU)
+        };
+        if dev.is_null() {
+            return false;
+        }
+        let buft = unsafe { llama_cpp_sys_2::ggml_backend_dev_buffer_type(dev) };
+        self.add_buft_override(key, buft);
+        true
+    }
+
+    fn add_buft_override(
+        mut self: Pin<&mut Self>,
+        key: &CStr,
+        buft: llama_cpp_sys_2::ggml_backend_buffer_type_t,
+    ) {
         let buft_override = self
             .buft_overrides
             .last_mut()
@@ -303,7 +326,7 @@ impl LlamaModelParams {
         }
 
         buft_override.pattern = key.as_ptr();
-        buft_override.buft = unsafe { llama_cpp_sys_2::ggml_backend_cpu_buffer_type() };
+        buft_override.buft = buft;
 
         // set to null pointer for panic safety (as push may move the vector, invalidating the pointer)
         self.params.tensor_buft_overrides = null();

@@ -1,7 +1,7 @@
 //! Un pas : ce qu'elle a envie de faire quand personne ne parle. Le modèle choisit, le code
 //! vérifie seulement la forme.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Parole;
 
@@ -207,8 +207,37 @@ fn objet<T: serde::de::DeserializeOwned>(reponse: &str) -> Option<T> {
     })
 }
 
+/// Une vraie réponse, et non l'aveu qu'elle n'en a pas. « Pour chercher avec lui » en est une.
+fn sait(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    let t = t.trim_end_matches(['.', '…', '!']);
+    if [
+        "",
+        "?",
+        "vide",
+        "null",
+        "inconnu",
+        "inconnue",
+        "aucune idée",
+    ]
+    .contains(&t)
+    {
+        return false;
+    }
+    let aveu = [
+        "sais pas",
+        "ignore encore",
+        "je cherche encore",
+        "je le cherche",
+    ]
+    .iter()
+    .any(|a| t.contains(a));
+    // « Je ne sais pas tout, mais… » dit quelque chose.
+    !aveu || t.contains(" mais ")
+}
+
 /// Ce qu'elle sait de l'essentiel, avec ses mots. Vide : elle ne le sait pas.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bilan {
     #[serde(deserialize_with = "ou_vide")]
@@ -219,6 +248,9 @@ pub struct Bilan {
     pub avec_qui: String,
     #[serde(deserialize_with = "ou_vide")]
     pub pourquoi: String,
+    /// Le prénom de la personne, s'il a été dit.
+    #[serde(deserialize_with = "ou_vide")]
+    pub prenom: String,
     /// Ce qu'elle veut encore comprendre avant de vivre la suite.
     #[serde(deserialize_with = "ou_vide")]
     pub manque: String,
@@ -232,22 +264,44 @@ impl Bilan {
 
     /// Ce qu'elle ne sait pas encore de l'essentiel : qui elle est, où, avec qui, pourquoi.
     pub fn ignore(&self) -> Vec<&'static str> {
-        let sait = |t: &str| {
-            let t = t.trim().to_lowercase();
-            !["", "?", "vide", "null", "inconnu"].contains(&t.as_str())
-                && !t.contains("sais pas")
-                && !t.contains("cherche")
-        };
+        self.reponses()
+            .into_iter()
+            .filter(|(t, _)| !sait(t))
+            .map(|(_, quoi)| quoi)
+            .collect()
+    }
+
+    /// Ce qu'elle sait : (la question, sa réponse).
+    pub fn acquis(&self) -> Vec<(&'static str, &str)> {
+        self.reponses()
+            .into_iter()
+            .filter(|(t, _)| sait(t))
+            .map(|(t, quoi)| (quoi, t.trim()))
+            .collect()
+    }
+
+    fn reponses(&self) -> [(&str, &'static str); 4] {
         [
             (&self.qui, "qui tu es"),
             (&self.ou, "où tu es"),
             (&self.avec_qui, "avec qui"),
             (&self.pourquoi, "pourquoi tu es là"),
         ]
-        .into_iter()
-        .filter(|(t, _)| !sait(t))
-        .map(|(_, quoi)| quoi)
-        .collect()
+    }
+
+    /// Garde ses réponses d'avant là où elle n'en a plus : ce qu'elle a compris ne se perd pas
+    /// parce que la conversation a avancé.
+    pub fn completer(&mut self, avant: &Bilan) {
+        for (t, a) in [
+            (&mut self.qui, &avant.qui),
+            (&mut self.ou, &avant.ou),
+            (&mut self.avec_qui, &avant.avec_qui),
+            (&mut self.pourquoi, &avant.pourquoi),
+        ] {
+            if !sait(t) && sait(a) {
+                t.clone_from(a);
+            }
+        }
     }
 }
 
@@ -265,7 +319,7 @@ pub fn invite_bilan(situation: &str, paroles: &[Parole]) -> String {
         "\nFais le point sur ce que tu as compris jusqu'ici, avec tes mots, même si ce n'est pas tout : \
 personne ne sait tout de soi. Réponds seulement par un objet JSON, quelques mots par réponse, et \
 un texte vide seulement pour ce dont tu n'as encore aucune idée : {\"qui\":\"qui tu es\", \
-\"ou\":\"où tu es\", \"avec_qui\":\"avec qui\", \"pourquoi\":\"pourquoi tu es là\", \
+\"ou\":\"où tu es\", \"avec_qui\":\"avec qui\", \"pourquoi\":\"pourquoi tu es là\", \"prenom\":\"le prénom de cette personne si elle te l'a dit, sinon vide\", \
 \"manque\":\"ce qu'il te faut absolument comprendre avant de vivre la suite, ou vide : ta curiosité, \
 elle, ne s'arrêtera pas\"}.",
     );

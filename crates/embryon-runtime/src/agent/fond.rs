@@ -27,7 +27,8 @@ pub(super) const CLE_EN_COURS: &str = "message_en_cours";
 
 /// Au lancement : range dans sa conversation le message dont la réponse a été coupée par un
 /// arrêt brutal (coupure de courant, programme arrêté de force). Rend cette conversation.
-pub(super) fn recuperer_echange_coupe(memory: &Memory) -> Result<Option<i64>> {
+/// `ecrit` : ce qu'elle avait déjà écrit, si on l'a encore.
+pub(super) fn recuperer_echange_coupe(memory: &Memory, ecrit: &str) -> Result<Option<i64>> {
     let Some(v) = memory.meta(CLE_EN_COURS)?.filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
@@ -37,7 +38,7 @@ pub(super) fn recuperer_echange_coupe(memory: &Memory) -> Result<Option<i64>> {
         memory.add_message(
             conversation,
             "assistant",
-            "[réponse coupée : je me suis arrêtée brusquement]",
+            format!("{ecrit}\n[réponse coupée : je me suis arrêtée brusquement]").trim_start(),
         )?;
         coupee = Some(conversation);
     }
@@ -197,9 +198,32 @@ pub(super) fn finir_naissance(
         emit(Event::Naissance { phase: e.phase() });
         sauvegarder_changements(&disc.cfg, memory, COPIE_MAX);
     }
-    // L'invite ne parle plus de naissance, ou y penser a vidé le contexte.
-    if finie || (session.ctx_used() == 0 && !disc.fil.vide()) {
+    if finie {
+        // Tous ses modes d'emploi, comme au prochain lancement : elle n'aura pas à les relire.
+        disc.groupes = contexte::groupes_de_depart(session.n_ctx());
+    }
+    // L'invite ne parle plus de naissance.
+    disc.a_basculer |= finie;
+    if session.ctx_used() == 0 && !disc.fil.vide() {
         disc.reconstruire(session, tools, &|_| {});
+    }
+}
+
+/// Enregistre l'invite et les outils tels qu'elle vient de les lire, si le prochain lancement les
+/// trouvera pareils : au premier démarrage après sa naissance, tout relire prenait 86 s (31/12).
+pub(super) fn garder_preparation(
+    disc: &Discussion,
+    session: &mut ChatSession<'_>,
+    memory: &Memory,
+    modele: &Path,
+) {
+    let nait = (disc.eveil.as_ref()).is_some_and(|e| e.invite().is_some());
+    if !nait
+        && !disc.a_basculer
+        && disc.groupes == contexte::groupes_de_depart(session.n_ctx())
+        && session.tete_prete()
+    {
+        crate::preparation::garder(session, memory, &disc.cfg.vault_dir(), modele);
     }
 }
 

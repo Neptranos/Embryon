@@ -15,9 +15,7 @@ pub fn occupee() -> Option<usize> {
 pub fn occupee() -> Option<usize> {
     use windows::core::w;
     use windows::Win32::System::Performance::{
-        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-        PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
-        PDH_MORE_DATA,
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhOpenQueryW, PDH_HCOUNTER, PDH_HQUERY,
     };
 
     /// Ferme la requête quoi qu'il arrive.
@@ -29,17 +27,56 @@ pub fn occupee() -> Option<usize> {
         }
     }
 
-    // SAFETY : les pointeurs désignent des variables vivantes ; le tampon a la taille et
-    // l'alignement demandés par Windows, et n'est lu que pour le nombre d'éléments rendu.
-    unsafe {
-        let mut q = PDH_HQUERY::default();
-        if PdhOpenQueryW(None, 0, &mut q) != 0 {
-            return None;
+    /// Ouvre le compteur. `None` : Windows ne l'a pas.
+    fn ouvrir() -> Option<(Requete, PDH_HCOUNTER)> {
+        // SAFETY : les pointeurs désignent des variables vivantes.
+        unsafe {
+            let mut q = PDH_HQUERY::default();
+            if PdhOpenQueryW(None, 0, &mut q) != 0 {
+                return None;
+            }
+            let q = Requete(q);
+            let mut c = PDH_HCOUNTER::default();
+            let nom = w!("\\GPU Adapter Memory(*)\\Dedicated Usage");
+            (PdhAddEnglishCounterW(q.0, nom, 0, &mut c) == 0).then_some((q, c))
         }
-        let q = Requete(q);
-        let mut c = PDH_HCOUNTER::default();
-        let nom = w!("\\GPU Adapter Memory(*)\\Dedicated Usage");
-        if PdhAddEnglishCounterW(q.0, nom, 0, &mut c) != 0 || PdhCollectQueryData(q.0) != 0 {
+    }
+
+    thread_local! {
+        /// Gardé ouvert : la place se regarde toutes les deux secondes, et l'ouvrir coûte bien
+        /// plus que le lire.
+        static COMPTEUR: std::cell::RefCell<Option<(Requete, PDH_HCOUNTER)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    COMPTEUR.with_borrow_mut(|garde| {
+        if garde.is_none() {
+            *garde = ouvrir();
+        }
+        let lu = garde.as_ref().and_then(|(q, c)| lire(q.0, *c));
+        if lu.is_none() {
+            // Pilote redémarré, par exemple : rouvrir la prochaine fois.
+            *garde = None;
+        }
+        lu
+    })
+}
+
+/// Lit le compteur ouvert.
+#[cfg(windows)]
+fn lire(
+    q: windows::Win32::System::Performance::PDH_HQUERY,
+    c: windows::Win32::System::Performance::PDH_HCOUNTER,
+) -> Option<usize> {
+    use windows::Win32::System::Performance::{
+        PdhCollectQueryData, PdhGetFormattedCounterArrayW, PDH_FMT_COUNTERVALUE_ITEM_W,
+        PDH_FMT_LARGE, PDH_MORE_DATA,
+    };
+
+    // SAFETY : la requête et le compteur sont ouverts ; le tampon a la taille et l'alignement
+    // demandés par Windows, et n'est lu que pour le nombre d'éléments rendu.
+    unsafe {
+        if PdhCollectQueryData(q) != 0 {
             return None;
         }
         let (mut octets, mut n) = (0u32, 0u32);

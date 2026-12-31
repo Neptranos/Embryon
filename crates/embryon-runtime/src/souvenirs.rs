@@ -8,6 +8,7 @@ use anyhow::Result;
 use embryon_core::Config;
 use embryon_llm::{ChatSession, Embedder, Model, SessionOptions};
 use embryon_memory::{ChunkHit, Memory, MemoryItem, MemoryKind};
+use embryon_naissance as naissance;
 
 /// Souvenirs pertinents pour un message : par le sens et par les mots qui comptent.
 pub fn recall(
@@ -21,12 +22,36 @@ pub fn recall(
 
 /// Message envoyé au modèle : souvenirs utiles + message de l'utilisateur.
 pub fn with_memories(message: &str, memories: &[MemoryItem]) -> String {
-    with_context(message, memories, &[])
+    with_context(message, memories, &[], "Jérémie")
+}
+
+/// Un souvenir sur lui, à son nom : « l'utilisateur » et un « je » qu'il a noté lui-même se
+/// mélangeaient avec elle.
+fn a_son_nom(souvenir: &MemoryItem, lui: &str) -> String {
+    let t = (souvenir.content)
+        .replace("L'utilisateur", lui)
+        .replace("l'utilisateur", lui);
+    let je = t
+        .to_lowercase()
+        .replace('’', "'")
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|m| ["je", "j", "moi", "mon", "ma", "mes"].contains(&m));
+    // Dans une correction, « je » peut être elle : ce qu'elle doit faire autrement.
+    if je && souvenir.kind != MemoryKind::Correction {
+        format!("{lui} dit : « {t} »")
+    } else {
+        t
+    }
 }
 
 /// Message envoyé au modèle, puis les souvenirs et les extraits de documents. Le message
-/// vient d'abord : son début peut être lu pendant que Jérémie parle encore.
-pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit]) -> String {
+/// vient d'abord : son début peut être lu pendant que Jérémie parle encore. `lui` : son prénom.
+pub fn with_context(
+    message: &str,
+    memories: &[MemoryItem],
+    chunks: &[ChunkHit],
+    lui: &str,
+) -> String {
     if memories.is_empty() && chunks.is_empty() {
         return message.to_owned();
     }
@@ -41,7 +66,20 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
         // 6, contre 0 à 2 sans elle.
         let mut memories: Vec<&MemoryItem> = memories.iter().collect();
         memories.sort_by_key(|m| m.id);
+        // Chacun dit de qui il parle : après une naissance, son « je m'appelle Embryon » répondait à
+        // « comment est-ce que je m'appelle ? » (une fois sur cinq, 30/12).
+        memories.sort_by_key(|m| !naissance::d_elle(&m.content));
+        let mut avant = None;
         for m in memories {
+            let elle = naissance::d_elle(&m.content);
+            if avant != Some(elle) {
+                if elle {
+                    s.push_str("Sur toi, Embryon (« je » y est toi) :\n");
+                } else {
+                    s.push_str(&format!("Sur {lui}, qui te parle :\n"));
+                }
+                avant = Some(elle);
+            }
             // La date dit si « en ce moment » ou « le mois prochain » valent encore.
             let date = chrono::DateTime::parse_from_rfc3339(&m.created_at)
                 .map(|d| format!(", noté le {}", d.format("%d/%m/%Y")))
@@ -50,7 +88,11 @@ pub fn with_context(message: &str, memories: &[MemoryItem], chunks: &[ChunkHit])
             s.push_str(&format!(
                 "- ({}{date}{passe}) {}\n",
                 m.kind.as_str(),
-                m.content
+                if elle {
+                    m.content.clone()
+                } else {
+                    a_son_nom(m, lui)
+                }
             ));
         }
     }
@@ -777,8 +819,25 @@ mod tests {
         let s = with_memories("Salut", std::slice::from_ref(&m));
         assert!(s.contains("- (fait, c'est passé) Il"));
         let m = MemoryItem { jusqua: None, ..m };
-        let s = with_memories("Salut", &[m]);
+        let s = with_memories("Salut", std::slice::from_ref(&m));
         assert!(s.contains("- (fait) Il s'appelle Jérémie.") && s.starts_with("Salut\n"));
+        assert!(!s.contains("Sur toi"));
+        assert_eq!(
+            a_son_nom(&souvenir(1, "L'utilisateur aime le thé."), "Camille"),
+            "Camille aime le thé."
+        );
+        assert_eq!(
+            a_son_nom(&souvenir(1, "Je suis jardinier."), "Camille"),
+            "Camille dit : « Je suis jardinier. »"
+        );
+        // Le sien d'abord, à part : « je » n'y est pas la même personne.
+        let mut elle = souvenir(9, "Ma naissance, le 30/12/2026 : je m'appelle Embryon.");
+        elle.created_at.clear();
+        let s = with_memories("Salut", &[m, elle]);
+        let place = |t: &str| s.find(t).unwrap();
+        assert!(place("Sur toi, Embryon") < place("Ma naissance"));
+        assert!(place("Ma naissance") < place("Sur Jérémie, qui te parle"));
+        assert!(place("Sur Jérémie") < place("Il s'appelle"));
         assert_eq!(with_memories("Salut", &[]), "Salut");
     }
 }

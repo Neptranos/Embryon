@@ -429,9 +429,136 @@ fn regler_attention_rdna2(llama_src: &Path) {
         "llama.cpp a changé : revoir regler_attention_rdna2 (vendor/llama-cpp-sys-2/build.rs)"
     );
     neuf = neuf.replace(REPERE, &format!("{bloc}{REPERE}"));
+    // Au-delà de 19 200 tokens de contexte, llama.cpp groupe le token écrit et la devinette : cela
+    // demande 8 lignes par bloc, lentes ici pour une tête de 512 (écriture de 61 à 46 tokens/s).
+    const GROUPER: &str = "    if (!disable_qtok_fold && gqa_ratio > 1";
+    const SAUF_RDNA2: &str = "    if (!(ctx->device->architecture == AMD_RDNA2 && HSK >= 512) && !disable_qtok_fold && gqa_ratio > 1";
+    if !neuf.contains(SAUF_RDNA2) {
+        assert_eq!(
+            neuf.matches(GROUPER).count(),
+            1,
+            "llama.cpp a changé : revoir le groupement des tokens (vendor/llama-cpp-sys-2/build.rs)"
+        );
+        neuf = neuf.replace(GROUPER, SAUF_RDNA2);
+    }
     if neuf != source {
         std::fs::write(&fichier, neuf).expect("réglage de l'attention non écrit");
     }
+}
+
+/// Embryon : la conversation mise de côté passe par un tampon aussi grand qu'elle, gardé ensuite
+/// (407 Mo à 10 000 tokens). La copie sait déjà se faire en plusieurs fois : 32 Mo suffisent.
+fn copie_par_morceaux(llama_src: &Path) {
+    const AVANT: &str = "std::min(total, (size_t) device->suballocation_block_size)";
+    const APRES: &str = "std::min(total, std::min((size_t) device->suballocation_block_size, (size_t) 32 * 1024 * 1024))";
+    let fichier = llama_src.join("ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp");
+    let source = std::fs::read_to_string(&fichier).expect("ggml-vulkan-buffers.cpp illisible");
+    if source.contains(APRES) {
+        return;
+    }
+    assert_eq!(
+        source.matches(AVANT).count(),
+        1,
+        "llama.cpp a changé : revoir copie_par_morceaux (vendor/llama-cpp-sys-2/build.rs)"
+    );
+    std::fs::write(&fichier, source.replace(AVANT, APRES)).expect("copie par morceaux non écrite");
+}
+
+/// Embryon : un contexte avec un rappel d'évaluation attend la carte après chaque morceau de
+/// calcul, même quand le rappel ne demande rien, et cela ralentit tout. Cet interrupteur le laisse
+/// installé sans rien coûter : il ne sert que pour une lecture dosée (docs/HISTORIQUE.md).
+fn calcul_par_etapes(llama_src: &Path) {
+    const AVANT: &str = "        if (!sched->callback_eval) {\n";
+    const APRES: &str = "        if (!sched->callback_eval || !ggml_embryon_par_etapes) {\n";
+    const FONCTION: &str =
+        "static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {";
+    let fichier = llama_src.join("ggml/src/ggml-backend.cpp");
+    let source = std::fs::read_to_string(&fichier)
+        .expect("ggml-backend.cpp illisible")
+        .replace("\r\n", "\n");
+    if source.contains(APRES) {
+        return;
+    }
+    assert!(
+        source.matches(AVANT).count() == 1 && source.matches(FONCTION).count() == 1,
+        "llama.cpp a changé : revoir calcul_par_etapes (vendor/llama-cpp-sys-2/build.rs)"
+    );
+    let neuf = source.replace(AVANT, APRES).replace(
+        FONCTION,
+        &format!("extern \"C\" {{ volatile int ggml_embryon_par_etapes = 0; }}\n\n{FONCTION}"),
+    );
+    std::fs::write(&fichier, neuf).expect("calcul par étapes non écrit");
+}
+
+/// Embryon : une place refusée par la carte pendant un calcul lève une exception C++ qui, à travers
+/// Rust, ferme le programme. Le calcul échoue à la place, et ce contexte ne calcule plus : ce qu'il
+/// contient n'est plus sûr (crates/embryon-llm/src/panne.rs).
+fn rattraper_pannes(llama_src: &Path) {
+    const MARQUE: &str = "llama_embryon_panne";
+    const CONSTRUCTEUR: &str = "\nllama_context::llama_context(\n";
+    const LIBERER: &str = "void llama_free(llama_context * ctx) {\n    delete ctx;\n}\n";
+    const ATTENDRE: &str = "    ggml_backend_sched_synchronize(sched.get());\n\n    // FIXME: if multiple single tokens";
+    const CALCULER: &str =
+        "    const int ret = ctx->decode(batch);\n    if (ret != 0 && ret != 1) {";
+    let fichier = llama_src.join("src/llama-context.cpp");
+    let source = std::fs::read_to_string(&fichier)
+        .expect("llama-context.cpp illisible")
+        .replace("\r\n", "\n");
+    if source.contains(MARQUE) {
+        return;
+    }
+    for repere in [CONSTRUCTEUR, LIBERER, ATTENDRE, CALCULER] {
+        assert_eq!(
+            source.matches(repere).count(),
+            1,
+            "llama.cpp a changé : revoir rattraper_pannes (vendor/llama-cpp-sys-2/build.rs)"
+        );
+    }
+    let definitions = r#"
+extern "C" {
+    volatile int llama_embryon_panne = 0;
+    volatile int llama_embryon_panne_essai = 0;
+}
+static const llama_context * volatile embryon_ctx_en_panne = nullptr;
+
+static void embryon_noter_panne(const llama_context * ctx, const char * quoi) {
+    LLAMA_LOG_ERROR("embryon: calcul abandonne : %s\n", quoi);
+    embryon_ctx_en_panne = ctx;
+    llama_embryon_panne = 1;
+}
+"#;
+    let neuf = source
+        .replace(CONSTRUCTEUR, &format!("{definitions}{CONSTRUCTEUR}"))
+        .replace(
+            LIBERER,
+            "void llama_free(llama_context * ctx) {\n    delete ctx;\n    \
+             if (embryon_ctx_en_panne == ctx) {\n        embryon_ctx_en_panne = nullptr;\n    }\n}\n",
+        )
+        .replace(
+            ATTENDRE,
+            "    try {\n        ggml_backend_sched_synchronize(sched.get());\n    \
+             } catch (const std::exception & e) {\n        embryon_noter_panne(this, e.what());\n    }\n\n    \
+             // FIXME: if multiple single tokens",
+        )
+        .replace(
+            CALCULER,
+            r#"    int ret = -4;
+    if (embryon_ctx_en_panne != ctx) {
+        try {
+            if (llama_embryon_panne_essai > 0) {
+                llama_embryon_panne_essai = llama_embryon_panne_essai - 1;
+                if (llama_embryon_panne_essai == 0) {
+                    throw std::runtime_error("essai de panne");
+                }
+            }
+            ret = ctx->decode(batch);
+        } catch (const std::exception & e) {
+            embryon_noter_panne(ctx, e.what());
+        }
+    }
+    if (ret != 0 && ret != 1) {"#,
+        );
+    std::fs::write(&fichier, neuf).expect("rattrapage des pannes non écrit");
 }
 
 /// Embryon : télécharge llama.cpp (sous-module, version figée par le dépôt) s'il manque,
@@ -564,7 +691,10 @@ fn main() {
     let llama_src = Path::new(&manifest_dir).join("llama.cpp");
     // Embryon : sources absentes (dépôt cloné sans sous-modules) → on les récupère.
     recuperer_llama_cpp(Path::new(&manifest_dir), &llama_src);
+    copie_par_morceaux(&llama_src);
     regler_attention_rdna2(&llama_src);
+    calcul_par_etapes(&llama_src);
+    rattraper_pannes(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");
 
     let build_shared_libs = std::env::var("LLAMA_BUILD_SHARED_LIBS")

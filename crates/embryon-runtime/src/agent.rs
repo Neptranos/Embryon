@@ -258,6 +258,11 @@ fn prechauffer(session: &mut ChatSession<'_>) {
     }
 }
 
+/// Tokens à garder libres pour répondre à un message ; s'il en reste moins, on résume d'abord.
+fn garder_pour_repondre(n_ctx: usize) -> usize {
+    n_ctx / 4
+}
+
 /// Limite d'une réponse, en tokens (la place restante limite aussi).
 pub const REPONSE_MAX: usize = 8192;
 fn run(
@@ -326,9 +331,19 @@ fn run(
     let mut vitesse = 0.0;
     // Dernier échange dont elle a tenté la note : une seule fois.
     let mut note_essayee: Option<u64> = None;
+    // Dernier silence où la conversation a été reprise d'avance : une fois par silence.
+    let mut repris_au: Option<Instant> = None;
     let mut reactions_de_suite = 0;
+    // Calculs refusés par la carte depuis sa dernière réponse, et panne à simuler pour un essai :
+    // nombre de calculs après le début de son premier message.
+    let mut pannes = 0u32;
+    let mut panne_simulee: Option<i32> = std::env::var("EMBRYON_PANNE")
+        .ok()
+        .and_then(|v| v.parse().ok());
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
+    // Sa phrase remplacée par la suivante avant d'être lue : « Fais plutôt… » « …en une phrase ».
+    let mut pas_lue: Option<(Instant, String)> = None;
     let mut disc = Discussion {
         cfg: cfg.clone(),
         charte,
@@ -345,6 +360,9 @@ fn run(
         ),
         reflexion: 0,
         fil: Fil::default(),
+        dit: String::new(),
+        empreintes: Default::default(),
+        adresses: Default::default(),
         notes: (cfg.memory.notes_par_echange).then(|| Notes::lire(&memory)),
         groupes: BTreeSet::new(),
         poses: Vec::new(),
@@ -352,9 +370,10 @@ fn run(
         silence_permis: false,
         sons: false,
         ceder: None,
+        a_basculer: false,
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
-    let coupee = recuperer_echange_coupe(&memory)?;
+    let coupee = recuperer_echange_coupe(&memory, "")?;
     let mut conversation = match coupee {
         Some(c) => c,
         None => memory.new_conversation()?,
@@ -381,6 +400,8 @@ fn run(
     let aiguilleur = Aiguilleur::default();
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
+    // Ses programmes occupent la carte : elle leur garde de la place (`mode_travail`).
+    let mut travail = false;
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut monde = crate::monde::Suivi::default();
     let mut dernier_message: Option<Instant> = None;
@@ -418,6 +439,8 @@ fn run(
             .unwrap_or_default();
         let mut ctx_max = n_ctx.unwrap_or_else(|| model.taille_contexte(spec.n_ctx));
         disc.reflexion = spec.reflexion as usize;
+        // Notée en fermant l'ancien contexte : déjà réparée.
+        embryon_llm::panne::prendre();
 
         if premier {
             emit(Event::Ready {
@@ -503,14 +526,16 @@ fn run(
             let mut a_verifier = true;
             let mut depuis_ouverture = 0u32;
             let mut urgence = false;
+            let mut veille = Veille::default();
             let minute = Duration::from_secs(60);
             let mut copie_eveil = Instant::now();
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
             let mut carte_vide = 0;
+            let mut sans_assistant = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
-            if contexte_entier(spec.n_ctx, ctx_max) {
+            if contexte_entier(spec.n_ctx, ctx_max) && !travail {
                 brancher_assistant(&engine, cfg, spec, &mut session);
             }
             // Pendant la naissance, elle va chercher elle-même ce qu'elle sait faire.
@@ -578,6 +603,14 @@ fn run(
                 Ok(())
             };
             loop {
+                if embryon_llm::panne::prendre() {
+                    pannes += 1;
+                    tracing::warn!("carte pleine pendant un calcul : je recharge le modèle");
+                    // Encore pleine juste après un rechargement : lui laisser le temps de se vider.
+                    std::thread::sleep(Duration::from_secs(10 * u64::from((pannes - 1).min(3))));
+                    replacer = true;
+                    break;
+                }
                 // La limite de sa naissance ne dépend ni d'un silence, ni d'un bilan, ni d'un prénom.
                 if (disc.eveil.as_ref()).is_some_and(|e| e.doit_finir(signaux.en_attente())) {
                     finir_naissance(
@@ -590,7 +623,12 @@ fn run(
                         emit,
                     );
                     demander_prenom(&disc, &mut suites);
-                    prechauffer(&mut session);
+                    if signaux.debut_fond() {
+                        session.sans_attente(true);
+                        disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
+                        session.sans_attente(false);
+                        garder_preparation(&disc, &mut session, &memory, &path);
+                    }
                 }
                 // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
                 if let Some(i) = (suites.iter().any(|s| s.reagir) && signaux.debut_fond())
@@ -623,6 +661,8 @@ fn run(
                     // Un message de Jérémie passe avant ce qu'elle fait d'elle-même.
                     disc.ceder = Some(Arc::clone(&signaux.arret));
                     session.set_stop(disc.ceder.clone());
+                    disc.dit.clear();
+                    session.sans_attente(true);
                     let r = disc.repondre(
                         &mut session,
                         &mut vision,
@@ -635,10 +675,11 @@ fn run(
                     );
                     disc.silence_permis = false;
                     disc.ceder = None;
+                    session.sans_attente(false);
                     session.set_stop(Some(Arc::clone(&signaux.stop)));
                     match r {
                         Ok((texte, stats)) => {
-                            let texte = crate::illustrations::sans_image_decrite(&texte);
+                            let texte = disc.au_propre(&texte);
                             let cede = stats.interrompue && signaux.en_attente();
                             if cede {
                                 tracing::info!("elle s'interrompt : Jérémie lui écrit");
@@ -714,7 +755,18 @@ fn run(
                     .then(|| disc.note_due(&session))
                     .flatten()
                     .filter(|n| note_essayee != Some(*n));
-                let req = match rx.recv_timeout(if urgence {
+                // Presque pleine : le prochain message pourrait devoir attendre un résumé.
+                let reprise = Duration::from_secs(cfg.memory.reprise_au_calme_s);
+                let a_reprendre = !reprise.is_zero()
+                    && session.ctx_used()
+                        + garder_pour_repondre(session.n_ctx())
+                        + session.n_ctx() / 16
+                        > session.n_ctx()
+                    && deleguees.is_empty()
+                    && expert_actif.is_none()
+                    && disc.eveil.as_ref().and_then(Eveil::attente).is_none()
+                    && repris_au != Some(derniere_activite);
+                let duree = if urgence || disc.a_basculer {
                     Duration::from_secs(1)
                 } else if scans.is_empty() {
                     let note =
@@ -722,15 +774,53 @@ fn run(
                     envie
                         .unwrap_or(minute)
                         .min(note.unwrap_or(minute))
+                        .min(if a_reprendre {
+                            reprise.saturating_sub(derniere_activite.elapsed())
+                        } else {
+                            minute
+                        })
                         .min(minute)
                 } else {
                     Duration::from_millis(200)
-                }) {
+                };
+                let regarder = || {
+                    (spec.n_gpu_layers > 0)
+                        .then(|| engine.gpu_free_memory())
+                        .flatten()
+                };
+                let branche = session.acceleree() && assistant_force().is_none();
+                veille.travail = (travail_permis(spec) && !travail).then_some(PLACE_TRAVAIL);
+                let (recu, serree) = veille.attendre(rx, duree, branche, regarder);
+                if serree {
+                    urgence = true;
+                    carte_pleine = carte_pleine.max(1);
+                }
+                // Le lecteur d'images garde ~1,1 Go de mémoire vive, et se recharge en une seconde.
+                if recu.is_err()
+                    && vision.is_some()
+                    && scans.is_empty()
+                    && rendre_lecteur(
+                        embryon_llm::ram_libre(),
+                        serree,
+                        derniere_activite.elapsed(),
+                    )
+                {
+                    vision = None;
+                    tracing::info!("lecteur d'images rendu : la mémoire manque");
+                }
+                // Temps mort : relire ou ranger peut prendre son temps.
+                session.sans_attente(recu.is_err());
+                let req = match recu {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
                         // Temps mort : une seule chose à la fois, et tout s'arrête dès
                         // qu'une demande arrive.
                         if !signaux.debut_fond() {
+                            continue;
+                        }
+                        if disc.a_basculer {
+                            disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
+                            garder_preparation(&disc, &mut session, &memory, &path);
                             continue;
                         }
                         if !scans.is_empty() && !urgence {
@@ -779,6 +869,21 @@ fn run(
                                 note_essayee = a_noter;
                             }
                             if dernier_fond.elapsed() < minute {
+                                continue;
+                            }
+                        }
+                        if a_reprendre && !urgence && derniere_activite.elapsed() >= reprise {
+                            repris_au = Some(derniere_activite);
+                            if let Err(e) = disc.refaire_au_calme(
+                                &mut session,
+                                tools.as_deref(),
+                                &signaux.arret,
+                            ) {
+                                tracing::warn!("conversation à reprendre : {e:#}");
+                                session.reset();
+                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            }
+                            if signaux.en_attente() || dernier_fond.elapsed() < minute {
                                 continue;
                             }
                         }
@@ -832,10 +937,10 @@ fn run(
                                     ..Default::default()
                                 });
                             }
-                            if choix.prenom_appris || session.ctx_used() == 0 {
-                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            if choix.prenom_appris || disc.a_basculer || session.ctx_used() == 0 {
+                                disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
                                 deleguees.clear();
-                                prechauffer(&mut session);
+                                garder_preparation(&disc, &mut session, &memory, &path);
                             }
                             // Le reste du travail de fond garde son rythme d'une fois par minute.
                             if dernier_fond.elapsed() < minute {
@@ -843,6 +948,9 @@ fn run(
                             }
                         }
                         dernier_fond = Instant::now();
+                        if !urgence {
+                            garder_preparation(&disc, &mut session, &memory, &path);
+                        }
                         urgence = false;
                         // Née sans connaître son prénom : elle l'apprend quand il le dit.
                         if let Some(e) = (disc.eveil.as_mut())
@@ -884,48 +992,112 @@ fn run(
                         let moins_de = |place: usize| {
                             spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
                         };
+                        let auto = spec.moe_couches_ram.is_none()
+                            && couches_forcees().is_none()
+                            && !spec.moe_on_cpu
+                            && spec.file != cfg.reflex.file;
+                        let au_travail = libre
+                            .filter(|_| {
+                                travail_permis(spec) && auto && !travail && calme >= CALME_TRAVAIL
+                            })
+                            .and_then(|l| {
+                                let ram = embryon_llm::ram_libre();
+                                passer_au_travail(&poids, couches_ram, l, ram)
+                            });
+                        if let Some(n) = au_travail {
+                            tracing::info!(
+                                "mode travail : {libre:?} octets libres, {n} couches en RAM et \
+                                 assistant rendu ; je recharge le modèle"
+                            );
+                            travail = true;
+                            couches_min = n;
+                            replacer = true;
+                            etat = Some(session.sauver());
+                            break;
+                        }
                         let pleine = moins_de(PLACE_SERREE);
                         carte_pleine = if pleine { carte_pleine + 1 } else { 0 };
-                        if moins_de(PLACE_JUSTE) && session.acceleree() {
+                        if moins_de(PLACE_JUSTE)
+                            && session.acceleree()
+                            && assistant_force().is_none()
+                        {
                             tracing::info!("carte presque pleine : assistant débranché");
                             session.ralentir();
-                            carte_pleine = 0;
-                            continue;
+                            veille.rendue();
+                            // Il n'y suffira pas : les couches partent tout de suite aussi.
+                            if libre.is_some_and(|l| l + RENDU_ASSISTANT >= PLACE_SERREE) {
+                                carte_pleine = 0;
+                                continue;
+                            }
                         }
                         let aise = libre.is_some_and(|l| l >= PLACE_CONTEXTE);
                         carte_aise = if aise { carte_aise + 1 } else { 0 };
                         let assez = libre.is_some_and(|l| l >= PLACE_ASSISTANT);
                         carte_large = if assez { carte_large + 1 } else { 0 };
-                        if carte_large >= MINUTES_ASSISTANT && contexte_entier(spec.n_ctx, ctx_max)
+                        if carte_large >= MINUTES_ASSISTANT
+                            && !travail
+                            && contexte_entier(spec.n_ctx, ctx_max)
                         {
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
-                        let auto = spec.moe_couches_ram.is_none()
-                            && !spec.moe_on_cpu
-                            && spec.file != cfg.reflex.file;
                         // Ce programme est parti : reprendre toute la carte. Dix minutes de
                         // suite, pour ne pas faire l'aller-retour.
                         let large = auto
-                            && couches_ram > 0
+                            && couches_ram > plancher(spec)
                             && libre.is_some_and(|l| {
-                                l > poids.experts_des_couches(couches_ram) + PLACE_ASSISTANT
+                                let rendues = poids.experts_des_couches(couches_ram)
+                                    - poids.experts_des_couches(plancher(spec));
+                                place_revenue(l, rendues, travail)
+                            });
+                        // Mode frais : une couche de plus en RAM plutôt que de perdre l'assistant.
+                        let voulu = spec.mode_frais
+                            && !travail
+                            && auto
+                            && assistant_force().is_none()
+                            && !session.acceleree()
+                            && !assez
+                            && contexte_entier(spec.n_ctx, ctx_max)
+                            && (spec.assistant.as_ref())
+                                .is_some_and(|a| cfg.model_path(a).is_file());
+                        sans_assistant = if voulu { sans_assistant + 1 } else { 0 };
+                        let pour_assistant = libre
+                            .filter(|_| {
+                                sans_assistant >= MINUTES_ASSISTANT
+                                    && calme >= Duration::from_secs(120)
+                            })
+                            .and_then(|l| {
+                                couches_pour_assistant(
+                                    &poids,
+                                    couches_ram,
+                                    l,
+                                    embryon_llm::ram_libre(),
+                                )
                             });
                         carte_vide = if large { carte_vide + 1 } else { 0 };
+                        let possibles = libre.and_then(|l| {
+                            couches_possibles(
+                                &poids,
+                                couches_ram,
+                                PLACE_VOULUE.saturating_sub(l),
+                                embryon_llm::ram_libre(),
+                            )
+                        });
                         if (auto
                             && carte_pleine >= 2
                             && moins_de(PLACE_SERREE)
                             && libre
                                 .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
-                            && couches_ram < COUCHES_MAX)
+                            && couches_ram < COUCHES_MAX
+                            && possibles.is_some())
                             || carte_vide >= 10
+                            || pour_assistant.is_some()
                         {
-                            if !large {
-                                couches_min = couches_pour(
-                                    &poids,
-                                    couches_ram,
-                                    PLACE_VOULUE.saturating_sub(libre.unwrap_or(0)),
-                                );
+                            if let Some(n) = pour_assistant {
+                                couches_min = n;
+                            } else if let Some(n) = possibles.filter(|_| !large) {
+                                couches_min = n;
                             }
+                            travail &= !large;
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
                                  couches en RAM ; je recharge le modèle"
@@ -948,6 +1120,7 @@ fn run(
                             drop(session);
                             ctx_max = taille;
                             a_verifier = true;
+                            veille.rendue();
                             depuis_ouverture = 0;
                             session = ouvrir_session(&model, &mut ctx_max)?;
                             n_ctx = Some(ctx_max);
@@ -1134,6 +1307,9 @@ fn run(
                         if e.il_parle(&memory, message)? {
                             emit(Event::Naissance { phase: e.phase() });
                         }
+                        if let Request::Send { text, .. } = &req {
+                            e.il_dit(&memory, text)?;
+                        }
                     }
                 }
                 if matches!(req, Request::Evoluer) {
@@ -1154,6 +1330,8 @@ fn run(
                     Request::Send { id, .. } => Some(*id),
                     _ => None,
                 };
+                // Ce qu'elle a écrit de sa réponse : une panne ne l'efface pas.
+                let ecrit = std::cell::RefCell::new(String::new());
                 let outcome: Result<()> = (|| {
                     match req {
                         Request::Send {
@@ -1163,6 +1341,9 @@ fn run(
                             contexte: notes,
                         } => {
                             emit(Event::Debut { id });
+                            if let Some(n) = panne_simulee.take() {
+                                embryon_llm::panne::simuler(n);
+                            }
                             if let Some(t) = tools.as_mut() {
                                 t.message_recu(&text);
                             }
@@ -1189,9 +1370,15 @@ fn run(
                                 carte_vue = Instant::now();
                                 carte_pleine += 1;
                             }
-                            session.faire_place(PLACE_JUSTE);
+                            if assistant_force().is_none() {
+                                session.faire_place(PLACE_JUSTE);
+                                // Et pendant qu'elle écrit, s'il ouvre un programme.
+                                session.garder_libre(PLACE_JUSTE);
+                            }
                             if annulee {
                                 // Stop demandé avant même que ce message soit lu.
+                                tracing::info!("message {id} : arrêté avant d'être lu");
+                                pas_lue = Some((Instant::now(), text.clone()));
                                 emit(Event::Answer {
                                     text: String::new(),
                                     prompt_tokens: 0,
@@ -1267,7 +1454,14 @@ fn run(
                                 registre.compter_utilisation(&experts[i].0, &aujourdhui());
                                 let _ = registre.sauver(&dossier_experts);
                             }
-                            let sens = sens(embedder.as_mut(), &text)?;
+                            // Sans recherche par le sens, il reste celle par les mots.
+                            let (sens, sans_recherche) = match sens(embedder.as_mut(), &text) {
+                                Ok(v) => (v, false),
+                                Err(e) => {
+                                    tracing::warn!("souvenirs cherchés par les mots seuls : {e:#}");
+                                    (None, true)
+                                }
+                            };
                             let found = souvenirs::recall(cfg, &memory, sens.as_deref(), &text)?;
                             // Leurs numéros, jamais leur contenu.
                             let numeros: Vec<i64> = found.iter().map(|m| m.id).collect();
@@ -1292,7 +1486,12 @@ fn run(
                                     .take()
                                     .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
                                     .map_or_else(note_date, |(e, _)| e),
-                                souvenirs::with_context(&text, &found, &extracts)
+                                souvenirs::with_context(
+                                    &text,
+                                    &found,
+                                    &extracts,
+                                    &disc.consigne("Jérémie")
+                                )
                             );
                             if let Some(i) = &intervention {
                                 prompt.push_str(&format!(
@@ -1301,10 +1500,28 @@ fn run(
                                      répéter.)"
                                 ));
                             }
+                            if sans_recherche {
+                                prompt.push_str(
+                                    "\n\n(Pour toi : la recherche dans tes souvenirs a mal marché \
+                                     cette fois, il peut en manquer. Si la réponse en dépend, \
+                                     dis-le simplement, sans affirmer que tu ne sais pas.)",
+                                );
+                            }
                             for s in suites.drain(..).filter(|s| !s.note.is_empty()) {
                                 prompt.push_str(&format!("\n\n(Pour toi : {})", s.note));
                             }
                             reactions_de_suite = 0;
+                            let avant = pas_lue.take();
+                            if let Some((_, t)) =
+                                avant.filter(|(q, _)| q.elapsed() < Duration::from_secs(20))
+                            {
+                                prompt.push_str(&disc.consigne(&format!(
+                                    "\n\n(Pour toi : juste avant, Jérémie avait dit, sans \
+                                     recevoir de réponse : « {} ». Son dernier message le \
+                                     complète ou le remplace.)",
+                                    embryon_naissance::pas::couper(&t, 300)
+                                )));
+                            }
                             if std::mem::take(&mut elle_a_cede) {
                                 prompt.push_str("\n\n");
                                 prompt.push_str(&disc.consigne(
@@ -1312,6 +1529,12 @@ fn run(
                                      chose de toi-même. Laisse cela, réponds à ce qu'il vient \
                                      de dire.)",
                                 ));
+                            }
+                            if contexte::question_sur_lui(&text) {
+                                prompt.push_str(&disc.consigne(contexte::NOTE_JE));
+                                if disc.connait_son_prenom() {
+                                    prompt.push_str(&disc.consigne(contexte::NOTE_NOMS));
+                                }
                             }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
                             if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
@@ -1347,8 +1570,9 @@ fn run(
                                 );
                                 prompt.push_str(&note);
                             }
-                            if contexte::demande_un_long_texte(&text) {
-                                prompt.push_str(contexte::NOTE_LONGUEUR);
+                            if let Some(mots) = contexte::longueur_demandee(&text) {
+                                tracing::info!("texte long demandé : note ajoutée");
+                                prompt.push_str(&contexte::note_longueur(mots));
                             }
                             let said = if image.is_some() {
                                 format!("[image] {text}")
@@ -1413,7 +1637,7 @@ fn run(
                                     }
                                 }
                                 // Garder de quoi répondre, sinon résumer d'abord.
-                                let place = session.n_ctx() / 4;
+                                let place = garder_pour_repondre(session.n_ctx());
                                 let plein = session.ctx_used() + session.compter(&prompt) + place
                                     > session.n_ctx();
                                 if plein || session.ctx_used() == 0 {
@@ -1450,6 +1674,17 @@ fn run(
                                 if reflexion > 0 {
                                     emit(Event::Reflexion);
                                 }
+                                disc.dit.clone_from(&text);
+                                let suivre = |e: Event| {
+                                    if let Event::Token { text } = &e {
+                                        let mut d = ecrit.borrow_mut();
+                                        if text.is_empty() {
+                                            d.clear();
+                                        }
+                                        d.push_str(text);
+                                    }
+                                    emit(e);
+                                };
                                 disc.repondre(
                                     &mut session,
                                     &mut vision,
@@ -1458,16 +1693,20 @@ fn run(
                                     &memory,
                                     &prompt,
                                     image.as_deref(),
-                                    emit,
+                                    &suivre,
                                 )?
                             };
-                            let answer = crate::illustrations::sans_image_decrite(&answer);
+                            let answer = disc.au_propre(&answer);
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,
                                 std::mem::take(&mut disc.poses),
                             )?;
-                            tracing::info!("dernière étape : {}", compte(&stats));
+                            tracing::info!(
+                                "dernière étape : {}, {}",
+                                compte(&stats),
+                                session.devinettes()
+                            );
                             // Trop peu de tokens écrits ne mesure rien.
                             if stats.gen_tokens >= 32 {
                                 vitesse = stats.gen_tps;
@@ -1488,6 +1727,7 @@ fn run(
                             memory.add_message(conversation, "assistant", &garde)?;
                             memory.set_meta(CLE_EN_COURS, "")?;
                             disc.fil.tours.push((said, garde));
+                            pannes = 0;
                             if let Some(e) = disc.eveil.as_mut() {
                                 e.elle_a_parle(&answer);
                             }
@@ -1712,7 +1952,7 @@ fn run(
                             esprit.avis(&memory, &reponse, bon)?;
                         }
                         Request::Evoluer => {}
-                        Request::Brouillon { texte, voix } => {
+                        Request::Brouillon { texte, voix, lire } => {
                             if texte.trim().is_empty() {
                                 // Abandonné : le prochain message sera un autre.
                                 intervenue = None;
@@ -1738,12 +1978,12 @@ fn run(
                             }
                             let debut = &entete.as_ref().expect("posé juste avant").0;
                             let t0 = Instant::now();
-                            let avis = session.sonder(
-                                &format!("{debut}\n\n{}", texte.trim()),
-                                CONSIGNE_INTERVENIR,
-                                80,
-                                &signaux.arret,
-                            )?;
+                            let debut = format!("{debut}\n\n{}", texte.trim());
+                            if lire {
+                                return session.lire_d_avance(&debut, &signaux.arret);
+                            }
+                            let avis =
+                                session.sonder(&debut, CONSIGNE_INTERVENIR, 80, &signaux.arret)?;
                             tracing::debug!(
                                 "début de message lu en {} ms",
                                 t0.elapsed().as_millis()
@@ -1874,12 +2114,60 @@ fn run(
                         }
                         break;
                     }
-                    let message = format!("{e:#}");
+                    let mut message = format!("{e:#}");
                     tracing::warn!("demande en échec : {message}");
+                    let pleine = embryon_llm::panne::survenue();
+                    let debut = disc.au_propre(&ecrit.take()).trim().to_owned();
+                    if pleine || embryon_llm::panne::carte_perdue(&e) {
+                        message = if pleine {
+                            "Ma carte graphique n'avait plus de place : un autre programme vient \
+                             sans doute de la remplir. Je recharge mon modèle, notre conversation \
+                             est gardée. Dis « reprends » et je te réponds."
+                        } else {
+                            "Ma carte graphique ne répond plus. Ferme-moi puis rouvre-moi : notre \
+                             conversation est gardée."
+                        }
+                        .into();
+                        // Son message reste dans la conversation, avec la réponse coupée.
+                        if recuperer_echange_coupe(&memory, &debut)? == Some(conversation) {
+                            disc.fil
+                                .tours
+                                .extend(tours(&memory.messages(conversation)?).pop());
+                        }
+                    }
+                    // Le détail est au journal : à l'écran, il ne lui servirait à rien.
+                    if !pleine
+                        && embryon_llm::panne::de_calcul(&e)
+                        && !embryon_llm::panne::carte_perdue(&e)
+                    {
+                        message =
+                            "Un calcul a échoué. Redemande-moi ; si cela recommence, ferme-moi \
+                                   puis rouvre-moi : notre conversation est gardée."
+                                .into();
+                    }
                     if id_message.is_some() {
                         memory.set_meta(CLE_EN_COURS, "")?;
                     }
                     emit(match id_message {
+                        // Ce qui est écrit reste à l'écran, et elle le continuera.
+                        Some(id) if pleine && !debut.is_empty() => {
+                            session.reset();
+                            emit(Event::Answer {
+                                text: debut,
+                                prompt_tokens: 0,
+                                prompt_tps: 0.0,
+                                gen_tps: 0.0,
+                                ctx_used: 0,
+                                ctx_max,
+                                memories_used: 0,
+                                extracts_used: 0,
+                                question: String::new(),
+                                expert: None,
+                                id,
+                                interrompue: true,
+                            });
+                            Event::Info { message }
+                        }
                         Some(id) => {
                             // Contexte peut-être à moitié écrit : refait au prochain message.
                             session.reset();
@@ -2046,11 +2334,105 @@ mod tests {
         assert_eq!(contexte_adapte(32_768, 9_000 * MO, 0, 99), None);
         // L'assistant attend le contexte entier, et ne repart pas dès qu'une image arrive.
         assert!(!contexte_entier(0, 16_384) && contexte_entier(0, 32_768));
+        // Une couche de plus pour garder l'assistant, sans aller trop loin.
+        let mut p = Poids::default();
+        p.experts_factices(30, 345 << 20);
+        let mo = |n: usize| n << 20;
+        let pour = |deja, libre, ram| couches_pour_assistant(&p, deja, mo(libre), Some(mo(ram)));
+        assert_eq!(pour(3, 1_500, 5_000), Some(4));
+        assert_eq!(pour(3, 1_200, 5_000), Some(5));
+        assert_eq!(pour(5, 900, 5_000), None);
+        assert_eq!(pour(3, 1_500, 2_100), None);
         const { assert!(PLACE_ASSISTANT - (400 << 20) > PLACE_IMAGE) };
         // Un palier de plus ne le fait pas raccourcir ensuite.
         const { assert!(PLACE_CONTEXTE - GAIN_PALIER > PLACE_SERREE) };
+        // Le même calcul s'arrête à la mémoire vive permise, ou renonce.
+        let possible = |manque, ram| couches_possibles(&p, 3, mo(manque), Some(mo(ram)));
+        assert_eq!(possible(1_300, 7_000), Some(7));
+        assert_eq!(possible(1_300, 2_800), Some(5));
+        assert_eq!(possible(1_300, 2_300), None);
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 850 * MO, 9, 0), None);
+    }
+
+    /// Mode travail : la place faite suffit à un gros programme, et il ne fait pas d'aller-retour.
+    #[test]
+    fn mode_travail_avec_retour_lent() {
+        const MO: usize = 1 << 20;
+        let mut p = Poids::default();
+        p.experts_factices(30, 322 << 20);
+        let passer = |deja, libre: usize, ram: usize| {
+            passer_au_travail(&p, deja, libre * MO, Some(ram * MO))
+        };
+        assert_eq!(passer(3, 1_300, 6_000), None);
+        assert_eq!(passer(3, 1_050, 6_000), Some(7));
+        assert_eq!(passer(3, 1_050, 2_800), Some(5));
+        assert_eq!(passer(3, 1_050, 2_100), None);
+        assert_eq!(passer(7, 500, 6_000), None);
+
+        // À peine passée, la place rendue ne la fait pas revenir ; ses programmes fermés, si.
+        let rendues = p.experts_des_couches(7) - p.experts_des_couches(3);
+        let apres =
+            |autres: usize| place_revenue(autres * MO + rendues + RENDU_ASSISTANT, rendues, true);
+        assert!(!apres(1_099));
+        assert!(!apres(1_300));
+        assert!(apres(1_400));
+
+        // Elle réagit plus tôt quand ce mode est permis, et le reste après avoir rendu de la place.
+        let mut v = Veille {
+            travail: Some(PLACE_TRAVAIL),
+            ..Veille::default()
+        };
+        v.rendue();
+        let t = Instant::now();
+        assert!(!v.voir(1_050 * MO, true, t) && v.voir(1_050 * MO, true, t));
+        let mut sans = Veille::default();
+        assert!(!sans.voir(1_050 * MO, true, t) && !sans.voir(1_050 * MO, true, t));
+    }
+
+    #[test]
+    fn lecteur_d_images_rendu_si_la_memoire_manque() {
+        let (peu, assez) = (Some(2 << 30), Some(6 << 30));
+        let (vite, tard) = (Duration::from_secs(10), Duration::from_secs(300));
+        assert!(rendre_lecteur(assez, true, vite));
+        assert!(rendre_lecteur(peu, false, tard));
+        assert!(!rendre_lecteur(peu, false, vite));
+        assert!(!rendre_lecteur(assez, false, tard));
+        assert!(!rendre_lecteur(None, false, tard));
+    }
+
+    /// Il ouvre un programme qui prend 2 Go : elle réagit en deux regards, sans s'affoler ensuite.
+    #[test]
+    fn un_programme_qui_s_ouvre_se_voit_en_quelques_secondes() {
+        const MO: usize = 1 << 20;
+        let t0 = Instant::now();
+        let mut v = Veille::default();
+        let mut alertes = Vec::new();
+        for (i, libre) in [1_400, 700, 1_400, 900, 100, 0, 0, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let t = REGARD * i as u32;
+            if v.voir(libre * MO, true, t0 + t) {
+                alertes.push(t.as_secs());
+            }
+        }
+        // La pointe isolée ne compte pas ; la montée, si, une seule fois.
+        assert_eq!(alertes, [8]);
+        // Sans effet, elle réessaie au bout d'une minute.
+        assert!(v.voir(0, true, t0 + Duration::from_secs(70)));
+        // De la place rendue : elle regarde de nouveau comme au début.
+        v.rendue();
+        assert!(!v.voir(700 * MO, false, t0 + Duration::from_secs(72)));
+        assert!(v.voir(700 * MO, false, t0 + Duration::from_secs(74)));
+        // Une demande passe tout de suite, une place qui manque rend la main avant la fin.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(1).unwrap();
+        let minute = Duration::from_secs(60);
+        assert_eq!(v.attendre(&rx, minute, true, || Some(0)), (Ok(1), false));
+        let mut v = Veille::default();
+        let (r, serree) = v.attendre(&rx, minute, true, || Some(0));
+        assert!(r.is_err() && serree && t0.elapsed() < 4 * REGARD);
     }
 
     fn message() -> Request {
@@ -2074,8 +2456,8 @@ mod tests {
             &serde_json::to_string(&(c, "Bonjour")).unwrap(),
         )
         .unwrap();
-        recuperer_echange_coupe(&m).unwrap();
-        recuperer_echange_coupe(&m).unwrap();
+        recuperer_echange_coupe(&m, "").unwrap();
+        recuperer_echange_coupe(&m, "").unwrap();
         let messages = m.messages(c).unwrap();
         assert_eq!(messages.len(), 2, "une seule fois");
         assert_eq!(messages[0].content, "Bonjour");

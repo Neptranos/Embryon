@@ -22,7 +22,7 @@ use crate::allure::{Allure, Allureur};
 use crate::apprise::{Avancee, VoixApprise};
 use crate::audio::{Microphone, Player, PlayerControl};
 use crate::config::VoiceConfig;
-use crate::dialogue::{Dialogue, Outcome};
+use crate::dialogue::{Dialogue, Outcome, Tour};
 use crate::enrolement::{Enrolement, Lecture, COHERENCE_MIN, PHRASES};
 use crate::filtered::FilteredResampler as Resampler;
 use crate::listener::{Heard, Listener};
@@ -217,6 +217,7 @@ impl VoiceSession {
                         Dialogue::new(&cfg.wake_phrase, cfg.wake_threshold, cfg.idle_timeout_s);
                     let t0 = Instant::now();
                     let mut ack = 0usize;
+                    let mut tour = Tour::default();
                     let mut enrolement: Option<Enrolement> = None;
                     let mut ancienne: Option<VoicePrint> = None;
                     let mut apprise = VoixApprise::default();
@@ -344,10 +345,14 @@ impl VoiceSession {
                             emit(VoiceEvent::Silent(false));
                         }
                         // Référence d'abord (ce qui a été joué), puis le micro sans l'écho.
+                        let mut rendu = Vec::new();
                         while let Ok(r) = tap_rx.try_recv() {
-                            aec.push_render(&render_rs.process(&r, false));
+                            rendu.extend(render_rs.process(&r, false));
                         }
-                        let samples = aec.process_capture(&resampler.process(&chunk, false));
+                        aec.push_render(&rendu);
+                        let brut = resampler.process(&chunk, false);
+                        listener.entendre_brut(&rendu, &brut);
+                        let samples = aec.process_capture(&brut);
                         for h in listener.feed(&samples, joue) {
                             match h {
                                 Heard::SpeechStart => {}
@@ -363,6 +368,12 @@ impl VoiceSession {
                                 // rien dire : elle en laisse la fin.
                                 Heard::Reprendre if !parole => player_handle.stop(),
                                 Heard::Reprendre => player_handle.suspendre(false),
+                                // La demande est déjà partie : c'est elle qui lui a coupé la
+                                // parole, et ce signal en retard l'annulerait.
+                                Heard::BargeIn { .. } if tour.coupure_en_retard(now) => {
+                                    player_handle.stop();
+                                    dialogue.touch(now);
+                                }
                                 Heard::BargeIn { .. } => {
                                     couper();
                                     dialogue.touch(now);
@@ -450,12 +461,14 @@ impl VoiceSession {
                                             }
                                         }
                                         Outcome::Request(r) => {
-                                            // Une nouvelle demande pendant une réponse la remplace.
-                                            if speaking {
+                                            // Une nouvelle demande pendant une réponse la remplace,
+                                            // comme la fin d'un son encore joué.
+                                            if speaking || joue {
                                                 couper();
                                                 emit(VoiceEvent::Interrupted);
                                             }
                                             turn.store(true, Ordering::SeqCst);
+                                            tour.demande(now);
                                             emit(VoiceEvent::Prosody(ton));
                                             emit(VoiceEvent::Request(r));
                                         }

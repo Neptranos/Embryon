@@ -44,6 +44,7 @@ impl Signaux {
         if Self::prioritaire(req) {
             self.envoyees.fetch_add(1, Ordering::SeqCst);
             self.arret.store(true, Ordering::SeqCst);
+            embryon_llm::chaleur::presser();
         }
         if matches!(req, Request::Stop | Request::Quit) {
             self.stop_jusqua
@@ -79,6 +80,11 @@ impl Signaux {
         if self.en_attente() {
             self.arret.store(true, Ordering::SeqCst);
             return false;
+        }
+        embryon_llm::chaleur::detendre();
+        // Une demande arrivée entre-temps attend quand même.
+        if self.en_attente() {
+            embryon_llm::chaleur::presser();
         }
         // Un « Stop » arrivé après la dernière réponse ne vise pas ce travail.
         self.stop.store(false, Ordering::SeqCst);

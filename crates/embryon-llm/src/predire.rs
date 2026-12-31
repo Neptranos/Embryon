@@ -6,6 +6,8 @@
 //! la RX 6900 XT avec Gemma 4 26B : une devinette à la fois gagne partout (conversation
 //! +15 %, code +33 %, liste +11 %) pour ~200 Mo ; deux ou trois perdent parfois.
 
+use std::time::{Duration, Instant};
+
 use anyhow::{bail, Context, Result};
 use llama_cpp_2::context::params::LlamaContextType;
 use llama_cpp_2::context::LlamaContext;
@@ -14,11 +16,10 @@ use llama_cpp_2::speculative::{MtpAssistant, MtpSpeculativeParams};
 use llama_cpp_2::token::LlamaToken;
 
 use crate::engine::{Model, SessionOptions};
+use crate::rentable::Rentabilite;
 
 /// Architecture GGUF des assistants de Gemma 4.
 const ARCH: &str = "gemma4-assistant";
-/// Devinettes jugées avant de décider si elles valent leur coût.
-const ESSAI: u32 = 48;
 
 /// Le devineur branché sur une conversation.
 pub(crate) struct Predicteur<'m> {
@@ -31,6 +32,13 @@ pub(crate) struct Predicteur<'m> {
     devine: Option<LlamaToken>,
     proposes: u32,
     justes: u32,
+    /// Lectures faites sans devinette.
+    sans: u32,
+    rentable: Rentabilite,
+    /// Temps passé à deviner, à écrire, puis à montrer la suite à l'assistant.
+    temps: [Duration; 3],
+    /// Le compte au dernier relevé, pour ne journaliser que le morceau écrit depuis.
+    releve: (u32, u32, u32, [Duration; 3]),
 }
 
 impl<'m> Predicteur<'m> {
@@ -76,6 +84,10 @@ impl<'m> Predicteur<'m> {
             devine: None,
             proposes: 0,
             justes: 0,
+            sans: 0,
+            rentable: Rentabilite::default(),
+            temps: Default::default(),
+            releve: Default::default(),
         })
     }
 
@@ -88,6 +100,10 @@ impl<'m> Predicteur<'m> {
         self.pret = false;
         self.proposes = 0;
         self.justes = 0;
+        self.sans = 0;
+        self.rentable.commencer();
+        self.temps = Default::default();
+        self.releve = Default::default();
     }
 
     /// Retire du contexte une devinette pas encore jugée. `pos` : fin de la conversation.
@@ -118,13 +134,17 @@ impl<'m> Predicteur<'m> {
         if self.devine == Some(tok) {
             self.devine = None;
             self.justes += 1;
+            self.rentable.juger(true);
             self.mtp.accept(1)?;
             return Ok(1);
         }
+        if self.devine.is_some() {
+            self.rentable.juger(false);
+        }
         self.retirer(ctx, pos)?;
-        // Deviner coûte presque une demi-lecture : au-dessous de deux sur cinq, on y perd.
-        let rentable = self.proposes < ESSAI || self.justes * 5 >= self.proposes * 2;
-        let devine = if self.pret && place && rentable {
+        let possible = self.pret && place;
+        let debut = Instant::now();
+        let devine = if possible && self.rentable.deviner() {
             match self.mtp.draft(pos, tok) {
                 Ok(d) => d.first().copied(),
                 Err(e) => {
@@ -140,11 +160,63 @@ impl<'m> Predicteur<'m> {
         if let Some(d) = devine {
             batch.add(d, pos + 1, &[0], true)?;
             self.proposes += 1;
+        } else {
+            self.sans += 1;
         }
+        let devinee = Instant::now();
         self.devine = devine;
         ctx.decode(batch).context("génération")?;
-        self.pret = self.mtp.process(batch).is_ok();
+        let ecrit = Instant::now();
+        let suivi = self.mtp.process(batch);
+        self.temps[0] += devinee - debut;
+        self.temps[1] += ecrit - devinee;
+        self.temps[2] += ecrit.elapsed();
+        let duree = debut.elapsed().as_secs_f64();
+        if devine.is_some() {
+            self.rentable.avec_devinette(duree);
+        } else if possible {
+            self.rentable.sans_devinette(duree);
+        }
+        if let Err(e) = &suivi {
+            if self.pret {
+                tracing::warn!("l'assistant ne suit plus la conversation à {pos} : {e}");
+            }
+        }
+        self.pret = suivi.is_ok();
         Ok(0)
+    }
+
+    /// Le morceau écrit depuis le dernier relevé, pour le journal : une chute de vitesse au
+    /// milieu d'un texte vient-elle des devinettes ou du calcul (30/12, 61 à 46 tokens/s) ?
+    pub(crate) fn morceau(&mut self) -> String {
+        let (p, j, s, t) = self.releve;
+        self.releve = (self.proposes, self.justes, self.sans, self.temps);
+        let (p, j, s) = (self.proposes - p, self.justes - j, self.sans - s);
+        let ms =
+            |i: usize| (self.temps[i] - t[i]).as_secs_f64() * 1000.0 / f64::from((p + s).max(1));
+        format!(
+            "{j} devinettes justes sur {p}, {s} pas sans devinette ; par pas, deviner {:.1} ms, \
+             écrire {:.1} ms, suivre {:.1} ms ; rentable à partir de {:.0} % de justes",
+            ms(0),
+            ms(1),
+            ms(2),
+            self.rentable.seuil() * 100.0
+        )
+    }
+
+    /// Pour le journal.
+    pub(crate) fn compte(&self) -> String {
+        format!(
+            "{} devinettes justes sur {}, {} pas sans devinette{}",
+            self.justes,
+            self.proposes,
+            self.sans,
+            if self.rentable.deviner() {
+                ""
+            } else {
+                ", en pause"
+            }
+        )
     }
 
     /// Part des devinettes justes de la dernière réponse.

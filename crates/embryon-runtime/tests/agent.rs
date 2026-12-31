@@ -134,6 +134,17 @@ impl Essai {
         }
     }
 
+    /// Pour un modèle qui ne finit jamais.
+    fn arreter_la_reponse(&self) {
+        self.jusqu_a(|e| match e {
+            Event::Echec { message, .. } => panic!("{message}"),
+            e => matches!(e, Event::Token { .. }),
+        });
+        self.agent.send(Request::Stop);
+        let v = self.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+    }
+
     fn fermer(self) {
         self.agent.send(Request::Quit);
         self.jusqu_a(|e| matches!(e, Event::Closed { .. }));
@@ -165,10 +176,11 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
         };
         // Il l'écrit peu à peu, ou change d'avis en route : cela ne doit rien déranger.
         if i % 3 == 0 {
-            for fin in [texte.len() / 2, texte.len() * 3 / 4] {
+            for (fin, lire) in [(texte.len() / 2, true), (texte.len() * 3 / 4, false)] {
                 e.agent.send(Request::Brouillon {
                     texte: texte[..fin].into(),
                     voix: false,
+                    lire,
                 });
                 std::thread::sleep(Duration::from_millis(30));
             }
@@ -195,6 +207,94 @@ fn une_longue_conversation_ne_bute_jamais_sur_le_contexte() {
     assert!(messages.iter().all(|m| !m.3.contains("indice secret")));
     // Et la conversation a été relue à la fermeture.
     assert!(m.conversations_to_review().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Aucune limite de longueur : un message plus long que le contexte est lu en entier, par parties,
+/// et une réponse continue tant que Jérémie ne l'arrête pas.
+#[test]
+fn aucune_limite_de_longueur() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("longueur");
+    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    e.envoyer(1, &"un tres long message ".repeat(4000));
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    let parties: Vec<_> = (v.iter())
+        .filter_map(|e| match e {
+            Event::Progress { message } if message.contains("texte en entier") => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(parties.len() >= 3, "{parties:?}");
+    assert!(
+        matches!(
+            v.last(),
+            Some(Event::Answer {
+                interrompue: false,
+                ..
+            })
+        ),
+        "{v:?}"
+    );
+    e.fermer();
+    let _ = std::fs::remove_dir_all(&d);
+
+    // Ce modèle écrit au hasard, sans fin.
+    let d = dossier("sans-fin");
+    let e = Essai::ouvrir(config(&d, "glissant.gguf"), true);
+    // Il s'arrête parfois par hasard : plusieurs essais, pour une réponse bien plus longue que
+    // deux contextes.
+    let mut record = 0;
+    for i in 1..=40 {
+        e.envoyer(i, "Écris un roman.");
+        let mut morceaux = 0;
+        loop {
+            match e.suivant() {
+                Event::Token { .. } => morceaux += 1,
+                Event::Answer { .. } => break,
+                _ => {}
+            }
+            if morceaux == 20_000 {
+                e.agent.send(Request::Stop);
+            }
+        }
+        record = record.max(morceaux);
+        if record >= 20_000 {
+            break;
+        }
+    }
+    println!("plus longue réponse : {record} morceaux");
+    assert!(record >= 20_000, "{record}");
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Un texte arrêté trop tôt est poursuivi, mais pas sans fin quand elle n'écrit presque plus rien.
+#[test]
+fn un_texte_trop_court_est_poursuivi() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("rallonge");
+    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    let morceaux = |id, texte: &str| {
+        e.envoyer(id, texte);
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. }));
+        let coupes = (v.iter())
+            .filter(|e| matches!(e, Event::Token { text } if text == "\n"))
+            .count();
+        match v.last() {
+            Some(Event::Answer { text, .. }) => (text.split_whitespace().count(), coupes),
+            _ => unreachable!(),
+        }
+    };
+    let (court, _) = morceaux(1, "Ecris un conte.");
+    let (long, coupes) = morceaux(2, "Ecris un conte de 3 000 mots.");
+    println!("{court} mots, puis {long} en {} fois", coupes + 1);
+    assert!(coupes >= 1 && long > 0);
+    // Au-delà de 4 000 mots, une autre note : la suite doit venir aussi.
+    let (long, coupes) = morceaux(3, "Ecris une histoire de 6 000 mots.");
+    println!("6 000 mots : {long} en {} fois", coupes + 1);
+    assert!(coupes >= 1 && long > 0);
+    e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -238,6 +338,44 @@ fn une_note_par_echange() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Presque pleine, la conversation est résumée pendant un silence : le message suivant n'attend pas.
+/// Un message qui arrive pendant ce travail passe devant, sans rien perdre.
+#[test]
+fn la_conversation_se_refait_pendant_un_silence() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("calme");
+    let mut cfg = config(&d, "bref.gguf");
+    cfg.memory.reprise_au_calme_s = 2;
+    cfg.core.n_ctx = 16_384;
+    let e = Essai::ouvrir(cfg, true);
+    let texte = |i| format!("Question numero {i}. {}", "encore un peu ".repeat(120));
+    let (mut avant, mut baisses, mut attentes) = (0, 0, 0);
+    let mut silences = 0;
+    for i in 1..=22 {
+        if avant > 16_384 * 11 / 16 {
+            // Une fois sur deux, il parle juste quand elle commence.
+            let silence = if silences % 2 == 0 { 15_000 } else { 2_050 };
+            silences += 1;
+            std::thread::sleep(Duration::from_millis(silence));
+        }
+        e.envoyer(i, &texte(i));
+        let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        let Some(Event::Answer { ctx_used, .. }) = v.last() else {
+            panic!("{:?}", v.last())
+        };
+        attentes += (v.iter())
+            .filter(|e| matches!(e, Event::Progress { message } if message.contains("Je résume")))
+            .count();
+        baisses += usize::from(*ctx_used < avant);
+        println!("{i} : {avant} -> {ctx_used}");
+        avant = *ctx_used;
+    }
+    println!("{silences} silences, {baisses} reprises, {attentes} avec attente");
+    assert!(silences >= 2 && baisses >= 2 && attentes < baisses);
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn stop_arrete_la_reponse_et_la_suivante_repart() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,12 +396,23 @@ fn stop_arrete_la_reponse_et_la_suivante_repart() {
     // Le message déjà en file est annulé aussi, sans réponse.
     let (texte, _, interrompue) = e.reponse(2);
     assert!(interrompue && texte.is_empty());
-    // Le suivant est lu normalement, jusqu'à la limite de place.
+    // Le suivant est lu normalement. Coupée faute de place, elle continue seule dans un contexte
+    // résumé, aussi longtemps qu'il la laisse faire.
     e.envoyer(3, "Reprends.");
-    let (texte, occupe, interrompue) = e.reponse(3);
-    assert!(!interrompue && occupe < 8192);
-    // Coupée faute de place, elle a continué seule dans un contexte résumé.
-    assert!(texte.chars().count() > 8192, "{}", texte.chars().count());
+    let ecrit = std::cell::Cell::new(0);
+    e.jusqu_a(|e| {
+        if let Event::Token { text } = e {
+            ecrit.set(ecrit.get() + text.chars().count());
+        }
+        assert!(
+            !matches!(e, Event::Answer { .. }),
+            "arrêtée à {}",
+            ecrit.get()
+        );
+        ecrit.get() > 20_000
+    });
+    e.agent.send(Request::Stop);
+    e.jusqu_a(|e| matches!(e, Event::Answer { id: 3, .. }));
     e.agent.send(Request::Reset);
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
@@ -369,6 +518,73 @@ fn apres_une_panne_la_discussion_reprend() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Un autre programme remplit la carte pendant qu'elle répond : la fenêtre reste ouverte, elle
+/// recharge son modèle, et rien de la conversation n'est perdu.
+#[test]
+fn carte_pleine_en_pleine_reponse() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("carte-pleine");
+    let e = Essai::ouvrir(config(&d, "bavard.gguf"), true);
+    e.envoyer(1, "Bonjour.");
+    e.arreter_la_reponse();
+    embryon_llm::panne::simuler(12);
+    e.envoyer(2, "Raconte ta journée.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    // Ce qu'elle avait écrit reste, et la raison est dite.
+    let Some(Event::Answer {
+        text: debut,
+        id: 2,
+        interrompue: true,
+        ..
+    }) = v.last()
+    else {
+        panic!("{:?}", v.last())
+    };
+    assert!(!debut.is_empty());
+    let v = e.jusqu_a(|e| matches!(e, Event::Info { .. }));
+    assert!(matches!(v.last(), Some(Event::Info { message }) if message.contains("plus de place")));
+    // Dès le message suivant, elle répond, avec tout ce qui a été dit avant.
+    e.envoyer(3, "Reprends.");
+    e.arreter_la_reponse();
+    e.agent.send(Request::ListConversations { query: None });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
+    let Some(Event::Conversations { courante, .. }) = v.last() else {
+        unreachable!()
+    };
+    e.agent.send(Request::OpenConversation { id: *courante });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversation { .. }));
+    let Some(Event::Conversation { messages, .. }) = v.last() else {
+        unreachable!()
+    };
+    assert_eq!(messages.len(), 6);
+    assert!(messages[3].content.starts_with(debut.as_str()));
+    assert!(messages[3].content.contains("[réponse coupée"));
+    assert!(!embryon_llm::panne::survenue());
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Le premier calcul d'un message cherche dans ses souvenirs, avec un contexte à part : une panne
+/// là se répare sans recharger le cœur, et ne bloque ni cette réponse ni les suivantes.
+#[test]
+fn carte_pleine_en_cherchant_ses_souvenirs() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("carte-pleine-sens");
+    let mut cfg = config(&d, "bavard.gguf");
+    cfg.memory.embedding_model = "sens.gguf".into();
+    let e = Essai::ouvrir(cfg, true);
+    for id in 1..=3 {
+        if id == 2 {
+            embryon_llm::panne::simuler(1);
+        }
+        e.envoyer(id, "De quoi te souviens-tu ?");
+        e.arreter_la_reponse();
+        assert!(!embryon_llm::panne::survenue());
+    }
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn fermer_sans_mot_de_passe() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
@@ -392,7 +608,11 @@ fn coeur_illisible_le_petit_modele_repond() {
     cfg.reflex.file = "bavard.gguf".into();
     let e = Essai::ouvrir(cfg, true);
     e.envoyer(7, "Tu es la ?");
-    assert!(!e.reponse(7).0.is_empty());
+    // Ce modèle n'a jamais fini : on l'arrête, comme Jérémie le ferait.
+    e.jusqu_a(|e| matches!(e, Event::Token { .. }));
+    e.agent.send(Request::Stop);
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    assert!(matches!(v.last(), Some(Event::Answer { text, .. }) if !text.is_empty()));
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }
@@ -453,6 +673,7 @@ fn la_conversation_n_est_jamais_relue() {
                 e.agent.send(Request::Brouillon {
                     texte: format!("{} et autre chose", &texte[..texte.len() / 2]),
                     voix: false,
+                    lire: i % 4 == 0,
                 });
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -654,7 +875,7 @@ fn elle_nait_au_premier_message_et_une_nouvelle_vie_garde_l_ancienne() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// Le modèle d'essai écrit au hasard : ni prénom, ni bilan lisible. La naissance finit quand même,
+/// Le modèle d'essai écrit au hasard : aucun bilan lisible. La naissance finit quand même,
 /// à la limite, juste après une réponse coupée comme dans un silence total.
 #[test]
 fn la_naissance_finit_toujours() {
@@ -668,12 +889,19 @@ fn la_naissance_finit_toujours() {
             naissance: true,
         };
         let (e, _) = Essai::ouvrir_par(cfg.clone(), creer);
-        e.envoyer(1, "Reveille-toi Embryon");
+        e.envoyer(
+            1,
+            if parle {
+                "Reveille-toi Embryon, moi je m'appelle Camille."
+            } else {
+                "Reveille-toi Embryon"
+            },
+        );
         e.jusqu_a(|e| matches!(e, Event::Token { .. } | Event::Answer { .. }));
         e.agent.send(Request::Stop);
         std::thread::sleep(Duration::from_millis(500));
         e.fermer();
-        // Quarante minutes éveillée, sans rien savoir de l'essentiel.
+        // Bien plus longtemps éveillée que la limite, sans rien savoir de l'essentiel.
         {
             let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
             let m = embryon_memory::Memory::open(&v).unwrap();
@@ -692,12 +920,39 @@ fn la_naissance_finit_toujours() {
         if !vus.iter().any(nee) {
             e.jusqu_a(nee);
         }
-        e.agent.send(Request::Stop);
-        e.fermer();
+        if !parle {
+            // Son nouveau départ est lu et enregistré dès que personne n'attend : le prochain lancement ne le relit pas.
+            let gardee = cfg.vault_dir().join("preparation.scelle");
+            // Celui de l'éveil y est déjà, écrit au plus tard à l'instant.
+            let nee_a = std::time::SystemTime::now() + Duration::from_millis(500);
+            let ecrit = || gardee.metadata().and_then(|m| m.modified());
+            for _ in 0..200 {
+                if ecrit().is_ok_and(|t| t > nee_a) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            e.fermer();
+            let ouvrir = Request::Unlock {
+                password: MDP.into(),
+            };
+            let (e, _) = Essai::ouvrir_par(cfg.clone(), ouvrir);
+            e.envoyer(3, "Bonjour.");
+            let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+            let relue =
+                |e: &Event| matches!(e, Event::Progress { message } if message.contains("prépare"));
+            assert!(gardee.is_file() && !v.iter().any(relue), "{v:?}");
+            e.fermer();
+        } else {
+            e.agent.send(Request::Stop);
+            e.fermer();
+        }
         let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
         let m = embryon_memory::Memory::open(&v).unwrap();
         let n = embryon_naissance::etat(&m).unwrap().unwrap();
-        assert_eq!((n.phase, n.prenom), (Phase::Nee, None));
+        // Dit juste avant une réponse coupée : il est gardé quand même.
+        let prenom = parle.then(|| "Camille".to_owned());
+        assert_eq!((n.phase, n.prenom), (Phase::Nee, prenom));
         assert!(n.premier_souvenir.is_some());
         drop((m, v));
         let _ = std::fs::remove_dir_all(d);
@@ -814,7 +1069,9 @@ fn prenom_garde_apres_une_fermeture() {
 #[ignore = "demande un vrai modèle"]
 fn naissance_lue() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("warn,embryon_naissance=info,embryon_runtime=info")
+        .with_env_filter(
+            "warn,embryon_naissance=info,embryon_runtime=info,embryon_llm::chaleur=info",
+        )
         .try_init();
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
-use embryon_llm::{ChatSession, Engine, LoadOptions, SessionOptions};
+use embryon_llm::{ChatSession, Engine, LoadOptions, Role, SessionOptions, Turn};
 
 /// Un calcul à la fois : deux jeux de fils se gêneraient sans fin.
 static UN_SEUL: Mutex<()> = Mutex::new(());
@@ -15,7 +15,11 @@ fn poser(s: &mut ChatSession<'_>, passe: &str, brouillons: &[&str], message: &st
     s.ask(passe, 40, |_| {}).unwrap();
     let avant = s.ctx_used();
     let stop = AtomicBool::new(false);
-    for b in brouillons {
+    for (i, b) in brouillons.iter().enumerate() {
+        if i % 2 == 0 {
+            s.lire_d_avance(b, &stop).unwrap();
+            assert_eq!(s.ctx_used(), avant, "la conversation ne doit pas bouger");
+        }
         s.sonder(b, "Veux-tu intervenir ?", 12, &stop).unwrap();
         assert_eq!(s.ctx_used(), avant, "la conversation ne doit pas bouger");
     }
@@ -211,4 +215,118 @@ fn invite_gardee_meme_reponse() {
             );
         }
     }
+}
+
+/// Refaire le contexte pendant un silence : fini, c'est le même que d'habitude ; interrompu, la
+/// conversation d'avant reprend comme si de rien n'était.
+#[test]
+fn contexte_refait_au_calme() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/glissant.gguf");
+    let engine = Engine::new(false).unwrap();
+    let options = LoadOptions {
+        n_gpu_layers: 0,
+        ..Default::default()
+    };
+    let model = engine.load(&modele, &options).unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let passe = "je raconte une longue histoire de bateau et de vent, ".repeat(30);
+    let tour = |role, content: &str| Turn {
+        role,
+        content: content.into(),
+    };
+    let amorce = || vec![tour(Role::User, &passe), tour(Role::Assistant, "Je vois.")];
+    let mut s = model.chat(&opts, "Tu es Embryon.", 0.0).unwrap();
+    let stop = |oui| std::sync::Arc::new(AtomicBool::new(oui));
+
+    s.ask(&passe, 20, |_| {}).unwrap();
+    let attendu = s.ask("et la suite ?", 40, |_| {}).unwrap().0;
+    s.reset();
+    s.ask(&passe, 20, |_| {}).unwrap();
+    let (occupe, etat) = (s.ctx_used(), s.sauver());
+    s.preparer("Tu es Embryon.", &[], amorce(), 0);
+    assert!(!s.prechauffer_au_calme(&stop(true)).unwrap());
+    assert_eq!(s.ctx_used(), 0);
+    s.preparer("Tu es Embryon.", &[], Vec::new(), 0);
+    s.restaurer(&etat).unwrap();
+    assert_eq!(s.ctx_used(), occupe);
+    assert_eq!(s.ask("et la suite ?", 40, |_| {}).unwrap().0, attendu);
+
+    let mut suite = |calme: bool| {
+        s.preparer("Tu es Embryon.", &[], amorce(), 0);
+        if calme {
+            assert!(s.prechauffer_au_calme(&stop(false)).unwrap());
+        } else {
+            s.prechauffer().unwrap();
+        }
+        s.ask("et la suite ?", 40, |_| {}).unwrap().0
+    };
+    assert_eq!(suite(true), suite(false));
+}
+
+/// Sa naissance finie, elle relit une autre invite : s'il écrit pendant ce temps, la conversation
+/// d'avant revient telle quelle, et la lecture reprend ensuite sans rien changer à ses réponses.
+#[test]
+fn changer_d_invite_sans_faire_attendre() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../embryon-runtime/tests/donnees/glissant.gguf");
+    let engine = Engine::new(false).unwrap();
+    let options = LoadOptions {
+        n_gpu_layers: 0,
+        ..Default::default()
+    };
+    let model = engine.load(&modele, &options).unwrap();
+    let opts = SessionOptions {
+        n_ctx: 8192,
+        ..Default::default()
+    };
+    let nouvelle = "Tu es née, voici tout ce que tu sais faire. ".repeat(60);
+    let amorce = || {
+        vec![
+            Turn {
+                role: Role::User,
+                content: "je suis là".into(),
+            },
+            Turn {
+                role: Role::Assistant,
+                content: "Je vois.".into(),
+            },
+        ]
+    };
+    let mut s = model.chat(&opts, "Tu t'éveilles.", 0.0).unwrap();
+    s.ask("je suis là", 20, |_| {}).unwrap();
+    let avant = s.ask("et la suite ?", 40, |_| {}).unwrap().0;
+    s.reset();
+    s.preparer(&nouvelle, &[], amorce(), 0);
+    let apres = s.ask("et la suite ?", 40, |_| {}).unwrap().0;
+    s.preparer("Tu t'éveilles.", &[], Vec::new(), 0);
+
+    s.ask("je suis là", 20, |_| {}).unwrap();
+    let occupe = s.ctx_used();
+    let stop = std::sync::Arc::new(AtomicBool::new(true));
+    // Arrêtée d'emblée, puis en pleine lecture : dans les deux cas, rien n'a bougé.
+    assert!(!s.passer_a(&nouvelle, &[], amorce(), 0, &stop).unwrap());
+    assert_eq!(s.ctx_used(), occupe);
+    stop.store(false, std::sync::atomic::Ordering::SeqCst);
+    let leve = std::sync::Arc::clone(&stop);
+    let fil = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        leve.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let fini = s.passer_a(&nouvelle, &[], amorce(), 0, &stop).unwrap();
+    fil.join().unwrap();
+    println!("lecture finie avant l'arrêt : {fini}");
+    if !fini {
+        assert_eq!(s.ctx_used(), occupe);
+        assert_eq!(s.ask("et la suite ?", 40, |_| {}).unwrap().0, avant);
+        stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(s.passer_a(&nouvelle, &[], amorce(), 0, &stop).unwrap());
+    }
+    assert!(s.tete_prete());
+    assert_eq!(s.ask("et la suite ?", 40, |_| {}).unwrap().0, apres);
 }

@@ -57,7 +57,7 @@ carte, puis l'étape 5 de l'audit (évolution : banc fiable, triche aux exercice
 | Éléments dans la discussion | outil `afficher` (avancement, tableau, document, code, fichier, page isolée), aussi en vrais fichiers dans `documents/` ; PDF par WebView2 ; formules (KaTeX) |
 | Carte graphique | experts mis en RAM seulement si la carte manque de place (`couches_en_ram`), revus quand Brave s'ouvre ou se ferme |
 | Images | 280 tokens par image, puis `regarder_de_pres` agrandit la partie utile à pleine finesse |
-| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
+| Intervention | après 15 mots ou 3 phrases, son début est lu d'avance à chaque respiration (0,9 s) ; à l'écrit, elle ne se demande s'il faut intervenir qu'à une phrase finie ou après 2,5 s, car cette question coûte un calcul de plus (30/12) ; elle n'intervient que pour une bonne raison (`Request::Brouillon`, `Event::Intervention`, `[fenetre] interventions`) |
 | Reconnaissance vocale | un glissement du français vers l'anglais est détecté et la phrase transcrite autrement (`stt.rs`) ; Qwen3-ASR retiré |
 | Téléchargements (S8) | SHA-256 vérifié partout : figé pour la voix et les outils portables, publié par GitHub ou Hugging Face pour le reste ; signature Windows pour le kit Vulkan |
 | Navigateur (N1 à N4) | un monde isolé par cadre et composants « shadow DOM » ; outils `choisir_option`, `survoler`, `touche`, `joindre_fichier` ; `element_cherche` ; lecture et écriture DevTools séparées |
@@ -892,13 +892,17 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 
 ### Ralentir à 100 °C (demande de Jérémie, 30/12)
 
-- Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 97 °C. En dessous,
+- Dernier recours : à 100 °C de point chaud, le calcul attend entre deux lots ou deux mots, jusqu'à 94 °C. En dessous,
   rien ne change. Mêmes calculs, donc mêmes réponses.
 - Le point chaud vient du pilote AMD (ADL, `atiadlxx.dll`, déjà installé), lu toutes les 50 ms pendant un calcul seulement.
   Illisible : elle le dit au démarrage au lieu de supposer que tout va bien. Perdu en route pendant 2 s de calcul : un
   bandeau le dit, aucune pause n'est faite, et le thermomètre est rouvert toutes les 4 s jusqu'à ce qu'il réponde.
 - Un seul thermomètre (`embryon-core/src/adl.rs`) : le travail de fond et la nuit s'en servent aussi pour leur limite de
   85 °C, qui ne lisait jusque-là que les capteurs généraux de Windows.
+- Mesuré sur la carte avec un seuil de 88 °C et une reprise 3 °C plus bas : sommets à 93, 95 et 97 °C, de plus en plus
+  hauts. Une fois ralentie, elle s'arrête donc plus tôt, du nombre de degrés dont le sommet d'avant a dépassé le seuil
+  (12 au plus). Sur une carte simulée qui refait cette mesure : 90 au premier sommet, moins de 91 ensuite, au lieu de 99.
+  Le premier dépassement reste. À mesurer sur la vraie carte.
 - Une pause de 3 s sans effet laisse 1 s de travail : si la chaleur vient d'un jeu, la réponse finit quand même.
 - Bandeau affiché dès la première pause, retiré après 3 s sans pause ou à la fin du calcul.
 - Limite : un lot commencé ne s'arrête pas (environ 0,2 s), donc la carte peut dépasser un peu 100 °C. La création
@@ -910,9 +914,136 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Cause : le placement compte 2 200 Mo à côté du cœur, sans l'assistant. Une fois le contexte ouvert et le premier calcul
   fait, il reste environ 750 Mo avec lui, donc moins que les 850 en dessous desquels il est rendu ; il faut ensuite
   1 500 Mo libres pour le reprendre. Débranché 58 à 89 % du temps dans quatre essais avec ProtonVPN ouvert, jamais dans deux.
-- `core.place_assistant`, éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
+- `core.place_assistant` (remplacé ensuite par `core.mode_frais`, allumé), éteint : 500 Mo de plus à prévoir, soit une ou deux couches de plus en RAM, seulement s'il y en a déjà.
 - Pas activé sans mesure : une couche en RAM coûte environ 7 % d'écriture (4 contre 8 couches, plus haut), et l'assistant
   en rend 15 en conversation, 33 en code. Le gain net peut donc être petit, au prix de 350 à 700 Mo de mémoire vive.
+
+### Aucune limite de longueur (30/12, demande de Jérémie)
+
+- Avant : une réponse s'arrêtait après trois morceaux de 8 192 tokens au plus ; d'un message plus long que le contexte, le
+  milieu était coupé sans le dire.
+- Une réponse continue jusqu'à sa fin. Quand le contexte est plein, il est refait avec un résumé de ce qui est déjà écrit et la
+  fin du texte au mot près. Elle s'arrête si elle tourne en rond ou si Jérémie l'arrête.
+- Un message trop long est lu en entier, partie par partie (la moitié du contexte à la fois), en prenant des notes ; elle répond
+  avec elles, le début et la fin mot pour mot. Le texte entier reste dans le coffre.
+- Limite réelle : elle n'a jamais tout sous les yeux à la fois. Une citation exacte du milieu d'un très long texte peut manquer.
+- Testé avec le petit modèle : 80 000 caractères lus par parties, réponse de 20 000 morceaux. Pas essayé avec Gemma 4.
+
+### Chaleur : s'arrêter entre deux couches ne suffit pas (30/12)
+
+- Mesuré : un ou deux lots de lecture suffisent pour passer de 75 à plus de 90 °C, et des répits de 50 à 400 ms entre les lots
+  n'y changent rien. Pour agir plus tôt, llama.cpp peut rendre la main à chaque couche (`cb_eval`, sortie `l_out`), avec les mêmes
+  réponses au mot près (`tests/chaleur.rs`, petit modèle, processeur).
+- En simulation, le pic tombait de 100 à 91 °C. **Sur la carte, non** : seuil 76, pics à 92 et 94, et lecture 3 à 5 fois plus
+  lente (une part vient des pauses de l'essai). La puce gagne plus de 30 °C entre deux relevés espacés de 0,16 s, et chaque
+  reprise repart à 2 450 MHz : un frein qui suit le thermomètre arrive toujours trop tard. La simulation supposait une montée
+  bien plus lente que la vraie.
+- Une part de cette lenteur venait de l'outil lui-même : dès que `cb_eval` existe, même sans rien demander, llama.cpp attend la
+  carte après chaque morceau de calcul.
+- Ce qui marche : un repos régulier, sans thermomètre. Lecture de 4 000 tokens après 2 000 écrits, trois passes, banc du PC :
+
+  | Repos | Pics (°C) | Durée | Pauses de l'essai (90 °C) |
+  |---|---|---|---|
+  | aucun | 97 à 98 | 26 à 27,5 s, dont 2,9 de calcul | 11 ou 12 |
+  | 45 ms toutes les 2 couches | 78 à 82 | 15,1 s | 0 |
+  | 15 ms toutes les 2 couches | 91 à 95 | 12,6 à 16,7 s | 2 à 4 |
+  | 108 ms toutes les 5 couches | 83 à 90 | 13,9 à 16 s | 0 ou 1 |
+  | 36 ms toutes les 5 couches | 96 à 98 | 22 à 24 s | 7 ou 8 |
+
+- Dosée en permanence, une lecture libre prendrait cinq fois plus longtemps. Elle ne l'est donc qu'après avoir touché 100 °C,
+  jusqu'à 5 s après sa fin ; ensuite, pleine vitesse. Le premier dépassement reste. `EMBRYON_CHALEUR_DOSE=2,45` règle la dose
+  pour un essai, `0` l'enlève. Le freinage doux (`chaleur_douce`), moins bon sur la carte et plus lent, est retiré.
+- Dès 80 °C au début d'une lecture (choix de Jérémie, 30/12), elle est dosée tout de suite, pour éviter ce premier bond, sauf
+  jusqu'à 100 tokens. Calculé, pas mesuré : environ 5 s de plus pour 2 200 tokens. Carte plus froide : pleine vitesse.
+- Ce qui est lu sans que personne n'attende (message en cours d'écriture ou de parole, pensées de fond) est toujours étalé de la
+  même façon, même carte froide, sans bandeau. Dès qu'un message part, le lot en cours finit sans repos et le reste se lit à
+  pleine vitesse. Pas encore mesuré sur la carte.
+- `EMBRYON_COUCHES_RAM=N` et `EMBRYON_ASSISTANT=0|1` (essais) imposent la place des experts et l'assistant, pour comparer vitesse,
+  joules par token et température. Relevé du 30/12 en écriture : 3 couches et l'assistant, 77 °C au plus et 167 W en 80 s ; aucune
+  couche ni assistant, 80 °C en quelques secondes. Comparaison pas encore valable (textes et pauses différents).
+- `memory.reprise_au_calme_s` (essai, 0 : éteint) : une conversation presque pleine est résumée et relue pendant un silence, étalée,
+  au lieu de faire attendre au message suivant. Interrompue par un message, elle revient comme elle était. Le résumé vient au plus
+  2 000 tokens environ plus tôt (contexte de 32K). Petit modèle : 10 reprises, aucune attente. À comparer avec l'essai de mémoire avant de l'allumer.
+- `EMBRYON_LOT=512` (essai) agrandit les lots de lecture : les experts restés en RAM sont recopiés moins souvent.
+- `cb_eval` reste installé sans rien coûter : un interrupteur ajouté à llama.cpp par `vendor/llama-cpp-sys-2/build.rs`
+  (`calcul_par_etapes`) l'ignore hors d'une lecture dosée. Il change entre deux lots, jamais pendant un calcul. Sa présence
+  empêcherait en revanche le cache d'experts de llama.cpp (`moe_cache`, éteint) : à revoir si on l'essaie.
+- Mesuré dans Embryon (a594d60, seuil baissé à 76, 4 086 tokens lus, une passe par réglage) : sans dose 32,7 s et pics à 96 ;
+  « 2,45 » 21,4 s et 84 ; « 2,30 » 25,2 s et 89. « 2,45 » est donc gardé. Le premier bond reste : 92 °C pour un seuil à 76.
+  Sans variable, lecture à 786 t/s environ, pauses de l'essai retirées. Rien n'est mesuré avec le vrai seuil de 100.
+- Hors de la garde : images et recherche des souvenirs.
+- Une température périmée (repos, programme figé) est relue avant de calculer ; l'avertissement reste 5 s pour ne pas clignoter.
+- Journée complète de 6c9a32f : 27 points sur 27, mais avec les pauses de l'essai dès 80 °C ; à 90 °C, elle avait été coupée à
+  100 °C après 6 min. Premier mot à 1,1 s en médiane contre 0,6 sur ec58035 : pauses mal retirées, écart non prouvé.
+- Au-delà de 20 000 tokens, l'assistant devine aussi bien (62 % contre 59) : la baisse de vitesse vient d'ailleurs.
+
+### Un texte de 3 000 mots s'arrêtait à 1 359 (30/12)
+
+- Elle refusait, était relancée, écrivait un morceau et concluait. Maintenant, si le texte n'atteint pas 90 % des mots demandés, une
+  note lui dit combien il en reste et elle continue, tant qu'elle avance d'au moins 100 mots et sans se répéter. Le refus quitte
+  l'écran et le texte gardé. Pas encore essayé avec Gemma 4.
+
+### « [image : …] » encore affiché (30/12)
+
+- C'est la fenêtre qui l'écrivait : devant `![description](fichier inventé)`, elle montrait « [image : description] ».
+- Une image sans symbole est maintenant retirée de la réponse gardée et de la page. Une image du web devient un lien si son adresse
+  vient de Jérémie ou d'un outil ; sinon elle est inventée (vu sur le PC : une adresse d'émoji) et disparaît. Seule, sa
+  description reste, pour qu'une réponse ne soit jamais vide.
+
+### Ses propres sons pris pour des paroles (30/12)
+
+- Sans casque, ses sons reviennent dans le micro ; l'annuleur d'écho en laisse, et le transcripteur y lit « Mm » ou « Yeah ».
+  Elle y répondait par un son, et ainsi de suite : 35 fausses paroles sur 60 sons au PC.
+- `embryon-voice/src/echo.rs` compare le micro brut à ce qui est joué, bande par bande, demi-seconde par demi-seconde. Son
+  écho n'est ni transcrit, ni pris pour une voix qui la coupe ; ce qui n'en est clairement pas est toujours pour elle.
+- Pièce simulée, vrais modèles d'écoute, 96 sons : 40 fausses paroles avant, 8 après. Une voix normale par-dessus un son : 96
+  phrases entendues sur 96, comme avant. Une voix trois fois plus faible sur des enceintes fortes : 39 sur 48, contre 44.
+- Pas essayé sur de vraies enceintes. Refaire : `cargo run --release -p embryon-voice --example echo -- <modèles de voix>`.
+
+### Un prénom dit pendant l'éveil pouvait se perdre (30/12)
+
+- Vu une fois sur le PC (506ab19) : prénom bien transcrit, puis redemandé après la naissance. Seul le modèle le relisait, avec du
+  hasard dans sa réponse ; la réponse fautive n'était pas journalisée, donc la cause exacte reste supposée.
+- « Je m'appelle… », « moi c'est… » et les tournures proches sont maintenant gardés dans le coffre dès la phrase, sans modèle. Les
+  autres façons de le dire ont deux lectures : la question faite exprès, sans hasard, et le bilan. Le journal note le résultat,
+  jamais le prénom.
+- Ce qu'elle a compris (qui, où, avec qui, pourquoi) devient un souvenir à la fin de l'éveil ; avant, seul le récit restait.
+
+### Après la naissance d'essai de 22h30 (30/12)
+
+- Carte à 15 710 Mo avec une couche en RAM et l'assistant : 854 à 900 Mo libres, puis un saut de 170 Mo d'origine inconnue.
+  L'assistant est rendu sous 1 000 Mo libres (850 avant) et rebranché à partir de 1 650 (1 500 avant). Prix : il sera débranché plus
+  souvent quand la carte est chargée, donc une écriture plus lente dans ces moments-là.
+- « [Note : …] » écrite pour elle-même : retirée de la page et du texte gardé. Un son peut durer 20 s (6 avant) et une note 10 s (3
+  avant) : la limite faisait découper un son de 8 s. Volume et aigus restent plafonnés.
+- « Comment je m'appelle ? » recevait « Embryon » : la charte dit maintenant qui est « je » dans ses messages, qu'elle parle d'elle au
+  féminin, et comment s'appelle la personne qui lui parle.
+- Demande dite autour d'un son, suivie 1 fois sur 3 : le résultat du son lui rappelle à quoi répondre, et une phrase remplacée avant
+  d'être lue est jointe à la suivante. Cause déduite du code, à vérifier au journal (« voix : demande », « arrêté avant d'être lu »).
+- « Comment je m'appelle ? » : en plus de la charte, un rappel est joint à toute question où il dit « je », « moi » ou « mon ».
+- Règle générale pour l'écran : crochets écrits pour elle-même, empreintes de sons (« #af3d29 ») et leur affichage pendant
+  l'écriture sont retirés. S'il ne reste rien, la réponse compte comme vide et elle est priée de répondre.
+- Long texte refusé malgré une relance (8 000 mots) : elle ne reçoit plus la longueur, seulement une première partie d'environ 300
+  mots à écrire, puis trois paragraphes si elle refuse encore ; la suite est demandée partie par partie.
+- Journal : tous les 512 tokens écrits, vitesse, place dans le contexte, devinettes justes, pas sans devinette et temps de chaque
+  étape. À lire pour comprendre la chute de 61 à 46 tokens/s mesurée au milieu d'un long texte (cause inconnue).
+- `EMBRYON_COUCHES_LISTE=0,14,29` (avec `EMBRYON_COUCHES_RAM=3`) : choisir quelles couches d'experts restent en RAM, pour mesurer si des
+  couches réparties laissent souffler la carte. Rien de changé sans cette variable.
+
+### Mode frais (choix de Jérémie, 30/12 au soir)
+
+- Mesuré sur la carte, une passe par mode : 3 couches d'experts en RAM et l'assistant, 52 à 63 tokens/s, 72 à 78 °C, 2,84 J par
+  token ; tout sur la carte sans assistant, 82 tokens/s, 90 °C en quelques secondes, coupé à 100 °C à la lecture suivante.
+- `core.mode_frais`, allumé : 3 couches en RAM au moins, jamais tout sur la carte. L'assistant est d'abord rendu si la carte se
+  remplit (sécurité), puis, après trois minutes et au calme, une ou deux couches de plus partent en RAM pour qu'il revienne, six
+  au plus. Retour à 3 couches après dix minutes de place. Rechargement du modèle sans perdre la conversation.
+- La même limite de six vaut au lancement (31/12). Avec ONLYOFFICE et un navigateur déjà ouverts, elle choisissait 9 couches et
+  l'assistant : tout restait fluide, mais 1,5 Go de mémoire vive libres. 7 sans lui écrivent aussi vite et en laissent 800 Mo de plus.
+- Premier pic malgré le dosage dès 80 °C, cause déduite du code : le point chaud retombe en quelques secondes après une longue
+  écriture alors que le radiateur reste chaud. La lecture suivante part donc sous 80 °C, sans dose. À confirmer au journal
+  (« lecture dosée à … »). Doser plus bas demande l'accord de Jérémie.
+- `scripts/dev/calculs-gemma.patch` : `EMBRYON_OPS=20 test-backend-ops perf` fait tourner 20 s chacun des calculs de Gemma, seul, avec
+  l'heure de départ, pour y associer watts et point chaud. Essayé sur une carte simulée ; formes déduites, à comparer au GGUF.
 
 ### La naissance finit toujours (30/12)
 
@@ -923,4 +1054,126 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Filet : à quarante minutes d'éveil (fenêtre fermée non comprise), la naissance finit sans bilan, sans silence et sans
   prénom. Son premier souvenir n'est alors pas interrompu ; si le modèle ne répond pas, il est fait des faits du coffre.
 - Prénom toujours inconnu à la fin : elle le demande une fois.
+- Raccourcie ensuite à la demande de Jérémie (« moins de 5 minutes ») : point dès 4 minutes au lieu de 15, chaque minute au
+  lieu de 3, quatre au plus au lieu de six, et une question ouverte ne la retient plus après 4 minutes. Filet à 12 minutes au
+  lieu de 40, à la première pause, ou à 20 sans aucune pause. Pas encore essayé avec le vrai modèle.
+- Vu sur le PC : « pourquoi » manquait à chaque bilan, puis aussi « où », alors que Jérémie le lui avait dit au début. Trois
+  causes possibles, corrigées ensemble : le bilan ne relisait que les 20 dernières paroles ; une réponse acquise n'était pas
+  gardée ; toute réponse contenant « cherche » (« pour chercher avec lui ») passait pour un aveu d'ignorance.
 - Tests : prénom jamais donné, réponse coupée, conversation sans pause, silence total, bilan illisible, réouverture.
+
+## Boîte noire et demandes dites sur un son (30/12)
+
+- `apps/embryon-ui/src/boite_noire.rs` écrit `journaux/boite-noire.jsonl` : un relevé par minute quand elle
+  travaille, un toutes les dix minutes au repos (point chaud, watts, fréquence, ventilateurs, mémoire de la carte
+  et mémoire vive : plus bas et plus haut), puis une ligne par réponse, outil, alerte, ralentissement ou panne.
+  Deux fichiers de 20 Mo au plus : un seul couvre un mois de travail sans repos. Aucun texte venu d'ailleurs : une alerte n'y laisse que son lieu dans le code.
+  Un arrêt brutal se voit au démarrage suivant (`derniere_fois_bien_fermee`). Le bouton pour en faire un seul
+  fichier reste à écrire.
+- Une coupure de parole signalée moins de 0,3 s après une demande est celle que la demande a causée : elle
+  n'annule plus cette demande (`Tour`, `embryon-voice/src/dialogue.rs`). Relevé sur le PC : 22 ms d'écart, réponse
+  vide.
+- « Comment est-ce que je m'appelle ? » recevait son nom à elle avec le modèle 26B. Une note donne maintenant les
+  deux prénoms à côté des questions en « je ». Gemma E2B répondait déjà juste sans elle : l'effet n'est prouvé
+  que par un essai sur le PC.
+- Mémoire de la carte pendant une conversation : llama.cpp garde une copie en f16 du cache de l'attention
+  (`prealloc_x`, `ggml-vulkan.cpp`), qui grandit avec la longueur, par pas de 16 Mo. Sa part dans les 300 Mo
+  relevés n'est pas mesurée : `GGML_VK_MEMORY_LOGGER=1` la donnera.
+- Pic à 101 °C au début de « la suite » d'un long texte : le point chaud tombe un instant de 81 à 75 °C entre
+  l'écriture et la lecture, qui partait donc à fond. « Déjà à 80 °C » vaut maintenant pour les dix secondes qui
+  suivent (`ENCORE_CHAUDE`), et la courte note entre deux morceaux est toujours dosée (`enchainer`). Une carte restée entre 70 et 79 °C part toujours à fond : choix à soumettre.
+- Chute d'écriture vers 19 300 tokens : `ggml-vulkan.cpp` groupe deux tokens dans l'attention globale quand
+  chacune des 40 parts du cache garde 16 blocs de 32, soit 19 200 tokens, et passe alors à 8 lignes par bloc.
+  Le groupement est désactivé pour les têtes de 512 sur RDNA2 (`build.rs`).
+  Confirmé avec `GGML_VK_FA_QTOK_FOLD_DISABLE=1` sur la carte (un essai de chaque côté) : sans ce groupement, 57 à 60 tokens/s au lieu de 44 à 48 au-delà
+  de 19 500 tokens, et 2,7 à 2,9 J par token au lieu de 3,9 à 4,4.
+- Assistant d'écriture (`rentable.rs`) : il s'arrêtait pour tout le reste d'une réponse après 20 devinettes justes sur
+  51, ce qui ne prouve rien. Le seuil est maintenant mesuré pendant l'écriture (durée d'un pas avec devinette sur durée
+  sans, moins un ; environ 0,39 sur la carte, calculé), avec la marge du hasard, et l'arrêt n'est qu'une pause de 128
+  à 512 pas.
+- Conversation mise de côté : le tampon de copie avait la taille de toute la conversation et restait pris (407 Mo).
+  Plafond de 32 Mo, ou la plus grosse part si elle dépasse (`copie_par_morceaux`, `build.rs`). Vérifié sur carte
+  simulée : 196 Mo copiés aller et retour à l'identique avec un tampon de 42 Mo.
+- Longs textes (30/12) : sur la carte, 7 400 mots pour 8 000 demandés, six raccords propres, mais un refus d'abord et
+  pas de fin. Au-delà de 4 000 mots, la première demande ne porte plus que sur la première partie. La dernière
+  consigne, à partir de 1 500 mots restants, demande une vraie conclusion, et un texte assez long qui n'a pas encore
+  été invité à conclure l'est une fois. Avec Gemma E2B, le début est direct (6 fois sur 6) et la fin conclut (un
+  essai) ; ce petit modèle ne refusait pas, l'effet sur le refus se juge donc sur le PC.
+- La relance après un refus passe par `enchainer`, comme « la suite » : elle est dosée (elle montait de 63 à 84 °C).
+
+### Place rendue aux autres programmes, demandes dites sur un son (31/12)
+
+- Une séance de travail prend 4,6 Go sur la carte sans Embryon. La place libre n'était regardée qu'une fois par minute,
+  et il fallait deux minutes de suite. Elle l'est maintenant toutes les deux secondes pendant l'attente (`Veille`,
+  `place.rs`) et pendant l'écriture (`garder_libre`, `chat.rs`) ; deux regards bas de suite suffisent.
+- Ordre : l'assistant part d'abord, car c'est immédiat (400 Mo), puis un contexte plus court si cela suffit (90 Mo par
+  palier), sinon le modèle se recharge avec plus de couches en mémoire vive, calculées pour que l'assistant revienne. La
+  conversation est gardée. Il reste toujours 2 Go de mémoire vive libre ; sinon, aucune couche de plus.
+- Limite : pendant une réponse, seul l'assistant est rendu ; les couches partent juste après. Rien n'est essayé sur la
+  carte. Coût estimé d'une couche de plus, d'après les mesures du 25/12 : environ 1,25 ms par token.
+- Le compteur de Windows reste ouvert au lieu d'être rouvert à chaque lecture.
+- Demande dite sur un son, reformulée 4 fois sur 5 par le 26B : la consigne jointe au résultat du son demande maintenant
+  la chose faite, sans la redire. Cause non prouvée : Gemma E2B ne reformulait déjà pas avec l'ancienne (10 essais),
+  et des consignes plus longues le rendaient moins bon. L'effet se juge donc sur le PC.
+- Un code court seul sur sa ligne (« #cd0 ») est retiré des réponses courtes, sauf s'il parle de couleurs ou de code.
+- Boîte noire : le point chaud d'un relevé contient le plus haut lu par la garde de chaleur.
+- Seuil de l'assistant : sur la carte (cbfa49e), il restait à 40 %, la valeur par défaut, car un assistant qui réussit ne
+  laisse aucun pas sans devinette à mesurer. Seize sont faits exprès au début, puis huit tous les 512.
+- Même essai : 7 926 mots sur 8 000, 59 à 63 tokens/s jusqu'à 23 467 tokens, « la suite » entre 66 et 78 °C.
+
+### De qui parle un souvenir, et lectures que personne n'attend (31/12)
+
+- Après une naissance, « comment est-ce que je m'appelle ? » recevait « Je m'appelle Embryon » une fois sur cinq. Ses deux
+  premiers souvenirs disent « je » pour elle, mêlés à ceux de « l'utilisateur » et à ce qu'il note lui-même en « je ».
+  Reproduit avec Gemma E2B sur neuf questions dans les deux sens : « tu habites dans un ordinateur », par exemple.
+- Les souvenirs fournis sont maintenant en deux parties, « Sur toi, Embryon » puis « Sur lui », avec son prénom à la
+  place de « l'utilisateur ». Rien ne change dans le coffre : les naissances déjà faites en profitent.
+- E2B : 14 justes sur 18 avant, 24 sur 27 après (« quel est mon travail » reste raté par ce petit modèle). Épreuve à
+  refaire avec le 26B : `cargo test --release -p embryon-runtime --test qui_parle -- --ignored --nocapture`.
+- Ce qu'elle fait d'elle-même (explorer pendant l'éveil, ranger, relire au calme) se lisait à fond sous 80 °C.
+  C'est maintenant étalé (`sans_attente`), et un message qui arrive rend sa vitesse à la lecture. Pas mesuré.
+
+### Mémoire vive : la table des mots n'est plus en double (31/12)
+
+- Gemma lit et écrit avec la même table (748 Mo en Q8_0). llama.cpp en gardait une copie sur la carte pour écrire, une autre en
+  mémoire vive pour lire. Celle de la carte sert maintenant aux deux : 748 Mo de mémoire vive rendus (calculé), rien de
+  plus sur la carte. Sur une carte simulée avec un modèle minuscule : même texte, même place sur la carte, copie en
+  mémoire vive disparue. Pas encore mesuré sur la vraie carte ; `EMBRYON_MOTS_EN_RAM=1` remet l'ancien comportement.
+- Le lecteur d'images, une fois chargé, restait jusqu'à la fermeture (~1,1 Go de mémoire vive). Il est rendu si la carte se
+  remplit, ou après deux minutes de calme quand il reste moins de 3 Go de mémoire vive.
+- `core.mode_travail`, ÉTEINT (essai : `EMBRYON_TRAVAIL=1`) : un programme peut prendre 2 Go en moins de 6 s, bien plus vite
+  qu'un rechargement (~11 s). Dès que ses programmes laissent moins de 1 100 Mo, et après 20 s de silence, elle passe à 7
+  couches en RAM sans assistant : ~1,7 Go rendus d'avance (calculé). Elle revient après dix minutes de place retrouvée.
+  La conversation est gardée. Mesuré : 38,8 tokens/s au lieu de 59,4 et 1 565 Mo
+  de carte rendus (MESURES.md). Le passage d'un mode à l'autre, avec de vrais programmes, reste à essayer.
+- Carte remplie d'un coup pendant un calcul (31/12) : llama.cpp levait une exception qui fermait le programme. Elle est
+  rattrapée (`rattraper_pannes` dans `vendor/llama-cpp-sys-2/build.rs`, `embryon-llm/src/panne.rs`) : la réponse échoue avec
+  un message, le modèle est rechargé, l'échange coupé reste dans la conversation. Pas de nouvel essai automatique : un outil
+  a pu agir avant la panne. Si le pilote perd la carte, il faut fermer et rouvrir ; la conversation est gardée aussi.
+  Essai sans remplir la carte : `EMBRYON_PANNE=60` fait échouer le 60e calcul après le début du premier message. Vérifié avec
+  un modèle minuscule et sur une carte simulée (place et envoi refusés, puis rechargement identique), pas sur la vraie carte.
+- Panne au tout premier calcul (31/12, vue sur le PC avec `EMBRYON_PANNE=1`) : c'est la recherche dans ses souvenirs, qui
+  a son propre contexte, et chaque message suivant échouait. Ce contexte est maintenant refait sur place (`embed.rs`),
+  sans recharger le cœur. S'il échoue encore, elle cherche par les mots, sait qu'il peut lui manquer des souvenirs, et
+  répond. Aucun texte technique à l'écran : le détail est au journal.
+- Après une panne en pleine réponse, ce qu'elle avait écrit reste à l'écran et dans la conversation, suivi de
+  « [réponse coupée…] » : « reprends » a donc de quoi continuer. Avant, ce début était perdu.
+- Naissance finie : elle relit une autre invite (10 700 tokens). Un message écrit pendant ce temps attendait la fin,
+  étalée (31 s). Maintenant `ChatSession::passer_a` s'arrête entre deux lots, remet la conversation d'avant, et reprend
+  la lecture où elle en était quand plus personne n'attend. Les autres lectures de fond ne s'étalent plus dès qu'il écrit.
+  Fermée avant la fin de cette lecture, elle la refait au lancement suivant.
+- Lectures pendant l'éveil (31/12), comptées ici sur une naissance simulée avec un petit modèle : 5 à 6 lectures de 1 000 à
+  1 500 tokens entre deux paroles, toutes sans attente, donc déjà dosées. Restaient à fond : celles de moins de 100 tokens que
+  personne n'attend, maintenant dosées dès 32, les images, et les messages de Jérémie. Chaque lecture de 32 tokens ou plus est
+  notée au journal avec sa température de départ (« lecture de … tokens, attendue, à … °C »).
+- Première réponse après un redémarrage à 12 tokens/s au lieu de 60 (31/12) : le contexte est repris du disque, donc la carte n'a
+  encore rien calculé. Cause supposée : elle prépare ses programmes au premier passage. Une réponse de 12 tokens, jetée, le fait
+  à l'ouverture (`echauffer`). À confirmer sur la carte.
+
+### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
+
+- Une histoire de 6 000 mots s'arrêtait après la première partie : la note des textes écrits en plusieurs fois (803fec6)
+  n'était pas reconnue au moment de demander la suite. Les deux notes le sont maintenant, et un test le vérifie.
+- Le premier lancement après la naissance relisait 10 721 tokens en 86 s : née, elle n'avait que les modes d'emploi déjà
+  servis, alors qu'un lancement les donne tous. Elle les reçoit dès la fin de l'éveil, et ce qu'elle vient de lire est
+  enregistré, scellé, au calme. Même chose quand son prénom ou autre chose change son invite.
