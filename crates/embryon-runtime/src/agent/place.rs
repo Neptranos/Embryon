@@ -195,6 +195,13 @@ impl Veille {
     }
 }
 
+/// Faut-il rendre le lecteur d'images ? Seulement si la carte ou la mémoire vive manque : sinon, le
+/// garder évite de le recharger. En pleine discussion, seule une carte serrée le fait rendre.
+pub(super) fn rendre_lecteur(ram: Option<usize>, carte_serree: bool, calme: Duration) -> bool {
+    let ram_juste = ram.is_some_and(|r| r < 3 << 30);
+    carte_serree || (ram_juste && calme >= Duration::from_secs(120))
+}
+
 /// Comme [`couches_pour`], sans prendre la mémoire vive dont Windows et ses programmes ont besoin.
 /// `None` : aucune couche de plus n'y tient.
 pub(super) fn couches_possibles(

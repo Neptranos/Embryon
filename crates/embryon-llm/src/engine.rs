@@ -318,6 +318,18 @@ impl Engine {
             tracing::info!("experts de {couches} couches en RAM : {choisies:?}");
             params.as_mut().add_cpu_buft_override(m);
         }
+        // Gemma lit et écrit avec la même table de mots. llama.cpp la garde deux fois : sur la carte pour
+        // écrire, en mémoire vive pour lire (748 Mo). Celle de la carte sert aux deux.
+        let en_double = opts.n_gpu_layers >= 99
+            && std::env::var_os("EMBRYON_MOTS_EN_RAM").is_none()
+            && Poids::lire(path).is_some_and(|p| p.table_partagee());
+        if en_double
+            && params
+                .as_mut()
+                .add_gpu_buft_override(c"^token_embd\\.weight$")
+        {
+            tracing::info!("table des mots : une seule copie, sur la carte");
+        }
         let model = LlamaModel::load_from_file(self.backend, path, &params)
             .with_context(|| format!("chargement de {}", path.display()))?;
         Ok(Model {

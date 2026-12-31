@@ -1130,3 +1130,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   refaire avec le 26B : `cargo test --release -p embryon-runtime --test qui_parle -- --ignored --nocapture`.
 - Ce qu'elle fait d'elle-même (explorer pendant l'éveil, ranger, relire au calme) se lisait à fond sous 80 °C.
   C'est maintenant étalé (`sans_attente`), et un message qui arrive rend sa vitesse à la lecture. Pas mesuré.
+
+### Mémoire vive : la table des mots n'est plus en double (31/12)
+
+- Gemma lit et écrit avec la même table (748 Mo en Q8_0). llama.cpp en gardait une copie sur la carte pour écrire, une autre en
+  mémoire vive pour lire. Celle de la carte sert maintenant aux deux : 748 Mo de mémoire vive rendus (calculé), rien de
+  plus sur la carte. Sur une carte simulée avec un modèle minuscule : même texte, même place sur la carte, copie en
+  mémoire vive disparue. Pas encore mesuré sur la vraie carte ; `EMBRYON_MOTS_EN_RAM=1` remet l'ancien comportement.
+- Le lecteur d'images, une fois chargé, restait jusqu'à la fermeture (~1,1 Go de mémoire vive). Il est rendu si la carte se
+  remplit, ou après deux minutes de calme quand il reste moins de 3 Go de mémoire vive.

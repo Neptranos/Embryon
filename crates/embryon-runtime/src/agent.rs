@@ -770,6 +770,19 @@ fn run(
                     urgence = true;
                     carte_pleine = carte_pleine.max(1);
                 }
+                // Le lecteur d'images garde ~1,1 Go de mémoire vive, et se recharge en une seconde.
+                if recu.is_err()
+                    && vision.is_some()
+                    && scans.is_empty()
+                    && rendre_lecteur(
+                        embryon_llm::ram_libre(),
+                        serree,
+                        derniere_activite.elapsed(),
+                    )
+                {
+                    vision = None;
+                    tracing::info!("lecteur d'images rendu : la mémoire manque");
+                }
                 // Temps mort : relire ou ranger peut prendre son temps.
                 session.sans_attente(recu.is_err());
                 let req = match recu {
@@ -2206,6 +2219,17 @@ mod tests {
         assert_eq!(possible(1_300, 2_300), None);
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 850 * MO, 9, 0), None);
+    }
+
+    #[test]
+    fn lecteur_d_images_rendu_si_la_memoire_manque() {
+        let (peu, assez) = (Some(2 << 30), Some(6 << 30));
+        let (vite, tard) = (Duration::from_secs(10), Duration::from_secs(300));
+        assert!(rendre_lecteur(assez, true, vite));
+        assert!(rendre_lecteur(peu, false, tard));
+        assert!(!rendre_lecteur(peu, false, vite));
+        assert!(!rendre_lecteur(assez, false, tard));
+        assert!(!rendre_lecteur(None, false, tard));
     }
 
     /// Il ouvre un programme qui prend 2 Go : elle réagit en deux regards, sans s'affoler ensuite.

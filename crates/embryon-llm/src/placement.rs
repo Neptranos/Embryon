@@ -112,6 +112,11 @@ impl Poids {
         Some(p)
     }
 
+    /// La même table des mots sert-elle à lire et à écrire ?
+    pub(crate) fn table_partagee(&self) -> bool {
+        self.mots > 0 && !self.sortie
+    }
+
     fn compter(&mut self, nom: &str, taille: u64, couches: u32) {
         match couche(nom) {
             Some(c) if c >= couches => {}
@@ -249,6 +254,7 @@ mod tests {
         assert_eq!(ram(2_100), 3);
 
         let q = qwen4();
+        assert!(g.table_partagee() && !q.table_partagee());
         assert_eq!(q.experts.len(), 40, "la couche MTP ne compte pas");
         assert_eq!(couches(&q, 24_000), 0);
         let n = couches(&q, 14_500);
