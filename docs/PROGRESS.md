@@ -2,7 +2,7 @@
 
 Où en est le projet et quoi faire ensuite. À tenir **court** : ce qui est fini part dans
 [HISTORIQUE.md](HISTORIQUE.md), les chiffres de la carte dans [MESURES.md](MESURES.md), les pièges dans
-[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 30/12/2026.
+[TECHNIQUE.md](TECHNIQUE.md). Mis à jour le 31/12/2026.
 
 ## Dans `main`
 
@@ -14,17 +14,19 @@ tout sujet, conscience et habitudes, images dans les réponses, voix Phonon, tes
 La troisième version réunie (PR 28, 30/12) y ajoute la naissance, le langage sonore, l'écoute de ce qui l'entoure, la
 mémoire corrigée et le tour complet (place sur la carte, sécurité, premier mot) ; sa journée d'essai sur le PC a donné 25
 points sur 26. La PR 29 (30/12) y ajoute la page piégée résumée, l'attention plus rapide sur la carte, les sauvegardes à la
-fermeture, l'éveil qui finit seul et le frein à 100 °C (encore trop faible) ; journée d'essai : 27 points sur 27. Le reste est souvent **à essayer sur le PC** avec le vrai modèle.
+fermeture, l'éveil qui finit seul et le frein à 100 °C (encore trop faible) ; journée d'essai : 27 points sur 27. La PR 30 (31/12)
+y ajoute l'éveil de 5 minutes, les haut-parleurs sans écho, aucune limite de longueur, la lecture dosée dès 80 °C, le mode frais
+(couches en RAM et assistant gardé), les pannes de carte rattrapées et la boîte noire. Le reste est souvent **à essayer sur le PC** avec le vrai modèle.
 
 ## En cours
 
 | Branche `claude/project-thread-…` | Sujet | État |
 |---|---|---|
-| `lytwp4` | bandeau de chaleur stable, éveil d'environ 5 minutes, ses sons plus pris pour des paroles sans casque, aucune limite de longueur | testé ici ; tout est à essayer sur la carte et sur de vraies enceintes. Après 100 °C, une lecture se finit dosée : pics plus bas et lecture plus courte, mesuré avec un seuil baissé. Ensuite : moins de watts |
+| `lytwp4` | moins à lire par message, départ de lecture en douceur, retour au mode frais, vue d'ensemble de ce qu'elle sait de lui, son sans parole, colonnes vides des experts sautées | essayé sur la carte (31/12), sauf la consigne recopiée et la lecture pendant la frappe ; `EMBRYON_CHALEUR_LONGUES` éteint, à comparer |
 
 ## Prochaines étapes, dans l'ordre voulu par Jérémie (26/12)
 
-1. Fusion des branches : faite (PR 28 et 29).
+1. Fusion des branches : faite (PR 28 à 30).
 2. **Essai au casque avec lui, vendredi 1er janvier** : couper la parole, veille, délai avant le premier mot, intervention, fermeture par
    la croix, création d'image.
 3. **Choix du modèle** : fait le 26/12, Gemma 4 reste ; un autre modèle viendra dans une mise à jour.
