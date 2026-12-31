@@ -1169,6 +1169,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Première réponse après un redémarrage à 12 tokens/s au lieu de 60 (31/12) : le contexte est repris du disque, donc la carte n'a
   encore rien calculé. Cause supposée : elle prépare ses programmes au premier passage. Une réponse de 12 tokens, jetée, le fait
   à l'ouverture (`echauffer`). À confirmer sur la carte.
+- Pics pendant les lectures qu'il attend (94 °C, 31/12), deux réglages écrits, éteints jusqu'à la mesure sur la carte :
+  - `EMBRYON_MOINS_LIRE=1` : un souvenir ou la longue consigne de la voix déjà dans le contexte n'est plus répété, un court
+    renvoi suffit (`agent/deja_donne.rs`). Petit modèle, conversations de 4 messages : 329 → 175 tokens par message, 48 sons
+    sur 48 et 12 réponses justes sur 12 dans les deux cas. Contexte refait : tout est redonné.
+  - `EMBRYON_CHALEUR_DEPART=2,20` : repos courts pendant le premier lot d'une lecture attendue de plus de 100 tokens.
+  Le journal dit de quoi chaque message est fait (« à lire : … tokens »), sans aucun mot.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 

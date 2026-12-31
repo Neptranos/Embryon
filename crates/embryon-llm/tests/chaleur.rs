@@ -15,6 +15,8 @@ static ENSUITE: AtomicI32 = AtomicI32::new(70);
 
 #[test]
 fn une_carte_chaude_donne_la_meme_reponse() {
+    // Départ en douceur, à l'essai : lui non plus ne change rien aux réponses.
+    std::env::set_var("EMBRYON_CHALEUR_DEPART", "1,30");
     let modele = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../embryon-runtime/tests/donnees/glissant.gguf");
     let engine = Engine::new(false).unwrap();
@@ -49,6 +51,10 @@ fn une_carte_chaude_donne_la_meme_reponse() {
     assert!(chaleur::lisible());
     let (obtenu, froide) = repondre();
     assert_eq!(obtenu, attendu);
+    assert!(
+        froide > sans + Duration::from_millis(120),
+        "départ en douceur"
+    );
     assert!(rx.try_recv().is_err(), "rien à dire sous le seuil");
 
     // Le seuil est touché pendant la lecture, pas avant.

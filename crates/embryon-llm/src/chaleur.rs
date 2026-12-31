@@ -224,6 +224,9 @@ struct Garde {
     debut: Instant,
     /// Comment finir une lecture qui a trop chauffé ; rien : seulement des pauses entre les lots.
     dose: Option<Dose>,
+    /// Départ en douceur, à l'essai : repos du premier lot d'une lecture attendue.
+    depart: Option<Dose>,
+    en_depart: AtomicBool,
     /// La lecture en cours est dosée.
     dosee: AtomicBool,
     /// Dosée sans que personne n'attende : rien à dire à l'écran.
@@ -302,6 +305,11 @@ pub fn surveiller_avec(
             chaude: AtomicU64::new(0),
             debut: Instant::now(),
             dose,
+            // Éteint sans elle (« 2,20 » : 0,3 s de plus par message avec 30 couches).
+            depart: std::env::var("EMBRYON_CHALEUR_DEPART")
+                .ok()
+                .and_then(|v| lire_dose(&v)),
+            en_depart: AtomicBool::new(false),
             dosee: AtomicBool::new(false),
             muette: AtomicBool::new(false),
             pauses: AtomicU64::new(0),
@@ -447,7 +455,12 @@ pub(crate) fn tranche(couche: impl FnOnce() -> Option<u32>, avant: bool) -> bool
     let Some(Some(g)) = GARDE.get() else {
         return !avant;
     };
-    let Some(dose) = g.dose.filter(|_| g.dosee.load(Ordering::Relaxed)) else {
+    let dose = if g.dosee.load(Ordering::Relaxed) {
+        g.dose
+    } else {
+        g.depart.filter(|_| g.en_depart.load(Ordering::Relaxed))
+    };
+    let Some(dose) = dose else {
         return !avant;
     };
     if avant {
@@ -532,8 +545,11 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
             dose.couches
         );
     }
+    let en_depart =
+        g.depart.is_some() && !dosee && matches!(travail, Travail::Lecture(n) if n > TRES_COURTE);
+    g.en_depart.store(en_depart, Ordering::SeqCst);
     g.dosee.store(dosee, Ordering::SeqCst);
-    par_etapes(dosee);
+    par_etapes(dosee || en_depart);
 }
 
 fn attendre(g: &Garde, stop: Option<&AtomicBool>) {

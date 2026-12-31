@@ -29,6 +29,7 @@ use crate::notes::{self, Notes};
 use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
 
+mod deja_donne;
 mod discussion;
 mod fond;
 mod messages;
@@ -371,6 +372,7 @@ fn run(
         sons: false,
         ceder: None,
         a_basculer: false,
+        donne: deja_donne::DejaDonne::new(),
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
     let coupee = recuperer_echange_coupe(&memory, "")?;
@@ -1466,6 +1468,9 @@ fn run(
                             // Leurs numéros, jamais leur contenu.
                             let numeros: Vec<i64> = found.iter().map(|m| m.id).collect();
                             tracing::info!("{} souvenirs fournis : {numeros:?}", found.len());
+                            disc.donne.voir(session.ctx_used());
+                            let (neufs, omis) = disc.donne.trier(found.clone());
+                            let notes_dites = notes.as_deref().map(|n| disc.donne.consigne(n));
                             let extracts = docs::recall(
                                 &memory,
                                 sens.as_deref(),
@@ -1488,11 +1493,15 @@ fn run(
                                     .map_or_else(note_date, |(e, _)| e),
                                 souvenirs::with_context(
                                     &text,
-                                    &found,
+                                    &neufs,
                                     &extracts,
                                     &disc.consigne("Jérémie")
                                 )
                             );
+                            if !omis.is_empty() {
+                                prompt.push_str(&deja_donne::renvoi(&omis));
+                            }
+                            let sans_notes = session.compter(&prompt);
                             if let Some(i) = &intervention {
                                 prompt.push_str(&format!(
                                     "\n\n(Pour toi : avant la fin de ce message, tu es \
@@ -1537,7 +1546,8 @@ fn run(
                                 }
                             }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
-                            if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
+                            if let Some(n) = notes_dites.as_deref().filter(|n| !n.trim().is_empty())
+                            {
                                 prompt.push_str("\n\n");
                                 prompt.push_str(&disc.consigne(n.trim()));
                             }
@@ -1574,6 +1584,16 @@ fn run(
                                 tracing::info!("texte long demandé : note ajoutée");
                                 prompt.push_str(&contexte::note_longueur(mots));
                             }
+                            let (total, dit) = (session.compter(&prompt), session.compter(&text));
+                            tracing::info!(
+                                "à lire : {total} tokens, dont {dit} de lui, {} de date, souvenirs \
+                                 et extraits ({} souvenirs, {} plus haut, {} extraits), {} de notes",
+                                sans_notes.saturating_sub(dit),
+                                neufs.len(),
+                                omis.len(),
+                                extracts.len(),
+                                total.saturating_sub(sans_notes)
+                            );
                             let said = if image.is_some() {
                                 format!("[image] {text}")
                             } else {
@@ -1643,6 +1663,16 @@ fn run(
                                 if plein || session.ctx_used() == 0 {
                                     disc.reconstruire(&mut session, tools.as_deref(), emit);
                                     deleguees.clear(); // déjà dans le fil rejoué
+                                    if !omis.is_empty() {
+                                        // Ils n'étaient que dans le contexte d'avant.
+                                        let avec = souvenirs::with_context(
+                                            "",
+                                            &omis,
+                                            &[],
+                                            &disc.consigne("Jérémie"),
+                                        );
+                                        prompt = format!("{prompt}\n\n{}", avec.trim_start());
+                                    }
                                 }
                                 if !deleguees.is_empty() {
                                     let mut avant = String::from(
@@ -1696,6 +1726,7 @@ fn run(
                                     &suivre,
                                 )?
                             };
+                            disc.donne.voir(session.ctx_used());
                             let answer = disc.au_propre(&answer);
                             contexte::ranger_poses(
                                 &memory,
@@ -1768,6 +1799,7 @@ fn run(
                         Request::Reset => {
                             // Nouvelle discussion : l'ancienne sera relue à un moment calme.
                             disc.fil = Fil::default();
+                            disc.donne.oublier();
                             suites.clear();
                             if let Some(t) = tools.as_mut() {
                                 t.nouvelle_discussion();

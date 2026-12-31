@@ -32,6 +32,7 @@ pub(super) struct Discussion {
     pub(super) ceder: Option<Arc<AtomicBool>>,
     /// Sa naissance finie, son invite a changé : à relire dès que personne n'attend.
     pub(super) a_basculer: bool,
+    pub(super) donne: super::deja_donne::DejaDonne,
 }
 
 /// Nombre de fois où elle continue seule un message que Jérémie n'a pas demandé. Ses réponses, elles,
@@ -245,6 +246,7 @@ impl Discussion {
     ) {
         let debut = std::time::Instant::now();
         self.a_basculer = false;
+        self.donne.oublier();
         // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
         let budget = (session.n_ctx() / 4).min(6144);
         let n = self.fil.a_resumer(budget, &|t| session.compter(t));
@@ -305,11 +307,14 @@ impl Discussion {
         );
         self.a_basculer = matches!(r, Ok(false));
         match r {
-            Ok(true) => tracing::info!(
-                "nouvelle invite lue en {:.1} s, {} tokens",
-                debut.elapsed().as_secs_f32(),
-                session.ctx_used()
-            ),
+            Ok(true) => {
+                self.donne.oublier();
+                tracing::info!(
+                    "nouvelle invite lue en {:.1} s, {} tokens",
+                    debut.elapsed().as_secs_f32(),
+                    session.ctx_used()
+                );
+            }
             Ok(false) => tracing::info!("nouvelle invite : il écrit, la suite plus tard"),
             Err(e) => {
                 tracing::warn!("nouvelle invite non lue : {e:#}");
@@ -359,6 +364,7 @@ impl Discussion {
             return Ok(false);
         }
         self.fil = fil;
+        self.donne.oublier();
         tracing::info!(
             "conversation reprise pendant un silence en {:.1} s ({n} tours résumés, {avant} → {} tokens)",
             debut.elapsed().as_secs_f32(),
