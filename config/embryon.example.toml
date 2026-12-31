@@ -28,6 +28,7 @@ n_ctx = 0            # contexte en tokens ; 0 = le plus grand qui tient sur la c
 reflexion = 2048     # tokens de réflexion au plus avant une réponse difficile (0 = jamais)
 reflexion_jugee = false   # à l'essai : elle décide seule quand réfléchir, au lieu de mots clés
 mode_frais = true    # trois couches en RAM au moins et l'assistant gardé : 72 à 78 °C en écrivant ; false = plus rapide, 90 °C
+mode_travail = false # à l'essai : garde ~2 Go de carte d'avance pour tes programmes quand ils la remplissent ; écrit moins vite
 reflexion_secondes = 0    # à l'essai : secondes de réflexion au plus, à sa vitesse du moment (0 = sans limite)
 # moe_couches_ram = 4  # experts de N couches en RAM ; sans cette ligne, choisi selon la place libre
 moe_on_cpu = false   # true = experts en RAM si la VRAM manque (plus lent)

@@ -14,6 +14,11 @@ pub(super) fn assistant_force() -> Option<bool> {
     essai("EMBRYON_ASSISTANT").map(|n| n > 0)
 }
 
+/// Mode travail : `EMBRYON_TRAVAIL` (0 ou 1) remplace le réglage, pour l'essayer.
+pub(super) fn travail_permis(spec: &ModelSpec) -> bool {
+    essai("EMBRYON_TRAVAIL").map_or(spec.mode_travail, |n| n > 0)
+}
+
 /// Couches qui restent toujours en mémoire vive.
 pub(super) fn plancher(spec: &ModelSpec) -> u32 {
     if spec.mode_frais {
@@ -134,13 +139,44 @@ pub(super) const RENDU_ASSISTANT: usize = 400 << 20;
 /// Entre deux regards sur la place libre, quand elle attend ou qu'elle écrit.
 pub(super) const REGARD: Duration = Duration::from_secs(2);
 
+/// Mode travail : il commence sous cette place, avant que la carte soit pleine (un navigateur
+/// ouvert suffit), car un programme peut prendre 2 Go en moins de 6 s (31/12).
+pub(super) const PLACE_TRAVAIL: usize = 1_100 << 20;
+/// Couches en mémoire vive dans ce mode : avec l'assistant rendu, ~1,7 Go de plus sur la carte.
+pub(super) const COUCHES_TRAVAIL: u32 = 7;
+/// Silence avant d'y passer : recharger prend une dizaine de secondes.
+pub(super) const CALME_TRAVAIL: Duration = Duration::from_secs(20);
+
+/// Couches à laisser en mémoire vive pour passer en mode travail, ou `None` : la place ne manque
+/// pas, ou la mémoire vive n'y suffit pas.
+pub(super) fn passer_au_travail(
+    poids: &Poids,
+    deja: u32,
+    libre: usize,
+    ram: Option<usize>,
+) -> Option<u32> {
+    if libre >= PLACE_TRAVAIL || deja >= COUCHES_TRAVAIL {
+        return None;
+    }
+    let manque = poids.experts_des_couches(COUCHES_TRAVAIL) - poids.experts_des_couches(deja);
+    couches_possibles(poids, deja, manque, ram)
+}
+
+/// Ses programmes sont-ils partis ? Il faut de quoi reprendre les couches et l'assistant ; en mode
+/// travail, un peu plus, pour ne pas y retourner aussitôt.
+pub(super) fn place_revenue(libre: usize, rendues: usize, travail: bool) -> bool {
+    libre > rendues + PLACE_ASSISTANT + if travail { 100 << 20 } else { 0 }
+}
+
 /// Surveille la place pendant qu'elle attend : quand Jérémie ouvre un programme, elle en rend en
 /// quelques secondes. Un seul regard sous le seuil peut être une pointe ; deux de suite, non.
 #[derive(Default)]
 pub(super) struct Veille {
-    basse: u32,
+    pub(super) basse: u32,
     /// Dernière alerte, et la place d'alors.
-    alerte: Option<(Instant, usize)>,
+    pub(super) alerte: Option<(Instant, usize)>,
+    /// Place en dessous de laquelle passer en mode travail, s'il est permis.
+    pub(super) travail: Option<usize>,
 }
 
 impl Veille {
@@ -148,6 +184,7 @@ impl Veille {
     /// aussi, par exemple), elle n'insiste pas avant une minute, sauf si cela empire.
     pub(super) fn voir(&mut self, libre: usize, assistant: bool, maintenant: Instant) -> bool {
         let seuil = if assistant { PLACE_JUSTE } else { PLACE_SERREE };
+        let seuil = seuil.max(self.travail.unwrap_or(0));
         if libre >= seuil {
             self.basse = 0;
             return false;
@@ -166,7 +203,10 @@ impl Veille {
 
     /// De la place vient d'être rendue : la prochaine alerte compte de nouveau.
     pub(super) fn rendue(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            travail: self.travail,
+            ..Self::default()
+        };
     }
 
     /// Attend une demande, au plus `duree`, en regardant la place. Rend la main avant si elle

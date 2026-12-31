@@ -393,6 +393,8 @@ fn run(
     let aiguilleur = Aiguilleur::default();
     // Couches d'experts à laisser au moins en RAM au prochain chargement.
     let mut couches_min = 0u32;
+    // Ses programmes occupent la carte : elle leur garde de la place (`mode_travail`).
+    let mut travail = false;
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut monde = crate::monde::Suivi::default();
     let mut dernier_message: Option<Instant> = None;
@@ -524,7 +526,7 @@ fn run(
             let mut sans_assistant = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
-            if contexte_entier(spec.n_ctx, ctx_max) {
+            if contexte_entier(spec.n_ctx, ctx_max) && !travail {
                 brancher_assistant(&engine, cfg, spec, &mut session);
             }
             // Pendant la naissance, elle va chercher elle-même ce qu'elle sait faire.
@@ -765,6 +767,7 @@ fn run(
                         .flatten()
                 };
                 let branche = session.acceleree() && assistant_force().is_none();
+                veille.travail = (travail_permis(spec) && !travail).then_some(PLACE_TRAVAIL);
                 let (recu, serree) = veille.attendre(rx, duree, branche, regarder);
                 if serree {
                     urgence = true;
@@ -959,6 +962,29 @@ fn run(
                         let moins_de = |place: usize| {
                             spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
                         };
+                        let auto = spec.moe_couches_ram.is_none()
+                            && couches_forcees().is_none()
+                            && !spec.moe_on_cpu
+                            && spec.file != cfg.reflex.file;
+                        let au_travail = libre
+                            .filter(|_| {
+                                travail_permis(spec) && auto && !travail && calme >= CALME_TRAVAIL
+                            })
+                            .and_then(|l| {
+                                let ram = embryon_llm::ram_libre();
+                                passer_au_travail(&poids, couches_ram, l, ram)
+                            });
+                        if let Some(n) = au_travail {
+                            tracing::info!(
+                                "mode travail : {libre:?} octets libres, {n} couches en RAM et \
+                                 assistant rendu ; je recharge le modèle"
+                            );
+                            travail = true;
+                            couches_min = n;
+                            replacer = true;
+                            etat = Some(session.sauver());
+                            break;
+                        }
                         let pleine = moins_de(PLACE_SERREE);
                         carte_pleine = if pleine { carte_pleine + 1 } else { 0 };
                         if moins_de(PLACE_JUSTE)
@@ -978,14 +1004,12 @@ fn run(
                         carte_aise = if aise { carte_aise + 1 } else { 0 };
                         let assez = libre.is_some_and(|l| l >= PLACE_ASSISTANT);
                         carte_large = if assez { carte_large + 1 } else { 0 };
-                        if carte_large >= MINUTES_ASSISTANT && contexte_entier(spec.n_ctx, ctx_max)
+                        if carte_large >= MINUTES_ASSISTANT
+                            && !travail
+                            && contexte_entier(spec.n_ctx, ctx_max)
                         {
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
-                        let auto = spec.moe_couches_ram.is_none()
-                            && couches_forcees().is_none()
-                            && !spec.moe_on_cpu
-                            && spec.file != cfg.reflex.file;
                         // Ce programme est parti : reprendre toute la carte. Dix minutes de
                         // suite, pour ne pas faire l'aller-retour.
                         let large = auto
@@ -993,10 +1017,11 @@ fn run(
                             && libre.is_some_and(|l| {
                                 let rendues = poids.experts_des_couches(couches_ram)
                                     - poids.experts_des_couches(plancher(spec));
-                                l > rendues + PLACE_ASSISTANT
+                                place_revenue(l, rendues, travail)
                             });
                         // Mode frais : une couche de plus en RAM plutôt que de perdre l'assistant.
                         let voulu = spec.mode_frais
+                            && !travail
                             && auto
                             && assistant_force().is_none()
                             && !session.acceleree()
@@ -1042,6 +1067,7 @@ fn run(
                             } else if let Some(n) = possibles.filter(|_| !large) {
                                 couches_min = n;
                             }
+                            travail &= !large;
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
                                  couches en RAM ; je recharge le modèle"
@@ -2219,6 +2245,41 @@ mod tests {
         assert_eq!(possible(1_300, 2_300), None);
         // Entre les deux seuils, rien ne bouge : pas d'aller-retour.
         assert_eq!(contexte_adapte(16_384, 850 * MO, 9, 0), None);
+    }
+
+    /// Mode travail : la place faite suffit à un gros programme, et il ne fait pas d'aller-retour.
+    #[test]
+    fn mode_travail_avec_retour_lent() {
+        const MO: usize = 1 << 20;
+        let mut p = Poids::default();
+        p.experts_factices(30, 322 << 20);
+        let passer = |deja, libre: usize, ram: usize| {
+            passer_au_travail(&p, deja, libre * MO, Some(ram * MO))
+        };
+        assert_eq!(passer(3, 1_300, 6_000), None);
+        assert_eq!(passer(3, 1_050, 6_000), Some(7));
+        assert_eq!(passer(3, 1_050, 2_800), Some(5));
+        assert_eq!(passer(3, 1_050, 2_100), None);
+        assert_eq!(passer(7, 500, 6_000), None);
+
+        // À peine passée, la place rendue ne la fait pas revenir ; ses programmes fermés, si.
+        let rendues = p.experts_des_couches(7) - p.experts_des_couches(3);
+        let apres =
+            |autres: usize| place_revenue(autres * MO + rendues + RENDU_ASSISTANT, rendues, true);
+        assert!(!apres(1_099));
+        assert!(!apres(1_300));
+        assert!(apres(1_400));
+
+        // Elle réagit plus tôt quand ce mode est permis, et le reste après avoir rendu de la place.
+        let mut v = Veille {
+            travail: Some(PLACE_TRAVAIL),
+            ..Veille::default()
+        };
+        v.rendue();
+        let t = Instant::now();
+        assert!(!v.voir(1_050 * MO, true, t) && v.voir(1_050 * MO, true, t));
+        let mut sans = Veille::default();
+        assert!(!sans.voir(1_050 * MO, true, t) && !sans.voir(1_050 * MO, true, t));
     }
 
     #[test]

@@ -94,6 +94,9 @@ pub struct ModelSpec {
     /// l'assistant : la carte chauffe bien moins en écrivant (choix de Jérémie, 30/12). Éteint :
     /// tout sur la carte dès que ça tient, plus rapide et bien plus chaud.
     pub mode_frais: bool,
+    /// À l'essai, éteint : quand ses programmes remplissent la carte, leur garder environ 2 Go
+    /// d'avance (plus de couches en RAM, assistant rendu) au lieu de réagir quand elle est pleine.
+    pub mode_travail: bool,
 }
 
 impl Default for ModelSpec {
@@ -110,6 +113,7 @@ impl Default for ModelSpec {
             mmproj: None,
             assistant: None,
             mode_frais: true,
+            mode_travail: false,
         }
     }
 }

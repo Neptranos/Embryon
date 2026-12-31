@@ -1139,3 +1139,7 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   mémoire vive disparue. Pas encore mesuré sur la vraie carte ; `EMBRYON_MOTS_EN_RAM=1` remet l'ancien comportement.
 - Le lecteur d'images, une fois chargé, restait jusqu'à la fermeture (~1,1 Go de mémoire vive). Il est rendu si la carte se
   remplit, ou après deux minutes de calme quand il reste moins de 3 Go de mémoire vive.
+- `core.mode_travail`, ÉTEINT (essai : `EMBRYON_TRAVAIL=1`) : un programme peut prendre 2 Go en moins de 6 s, bien plus vite
+  qu'un rechargement (~11 s). Dès que ses programmes laissent moins de 1 100 Mo, et après 20 s de silence, elle passe à 7
+  couches en RAM sans assistant : ~1,7 Go rendus d'avance (calculé). Elle revient après dix minutes de place retrouvée.
+  La conversation est gardée. Estimation : 41 à 43 tokens/s au lieu de 62. Rien de mesuré.
