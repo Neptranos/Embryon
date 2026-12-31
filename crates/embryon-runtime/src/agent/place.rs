@@ -184,11 +184,34 @@ pub(super) fn passer_au_travail(
     couches_possibles(poids, deja, manque, ram)
 }
 
-/// Ses programmes sont-ils partis ? Il faut de quoi reprendre les couches et l'assistant ; en mode
-/// travail, un peu plus, pour ne pas y retourner aussitôt.
-pub(super) fn place_revenue(libre: usize, rendues: usize, travail: bool) -> bool {
-    libre > rendues + PLACE_ASSISTANT + if travail { 100 << 20 } else { 0 }
+/// Ses programmes sont partis : à combien de couches en mémoire vive revenir ? Le plus bas nombre
+/// qui laisse tenir l'assistant, même si tout ne peut pas être repris. En mode travail, tout ou
+/// rien : la place qu'elle vient de rendre suffirait à la faire revenir à moitié. `None` : trop peu à
+/// gagner pour recharger.
+pub(super) fn couches_de_retour(
+    poids: &Poids,
+    deja: u32,
+    plancher: u32,
+    libre: usize,
+    assistant: bool,
+    travail: bool,
+) -> Option<u32> {
+    // Branché, il a déjà sa place : ne pas la compter deux fois.
+    let libre = libre + if assistant { RENDU_ASSISTANT } else { 0 };
+    let fin = if travail {
+        deja.min(plancher + 1)
+    } else {
+        deja
+    };
+    let n = (plancher..fin).find(|n| {
+        let repris = poids.experts_des_couches(deja) - poids.experts_des_couches(*n);
+        libre >= repris + PLACE_ASSISTANT + MARGE_RETOUR
+    })?;
+    (n == plancher || deja - n >= 2).then_some(n)
 }
+const MARGE_RETOUR: usize = 100 << 20;
+/// Un retour qui n'a rien rendu n'est pas retenté avant ce temps.
+pub(super) const ENTRE_RETOURS: Duration = Duration::from_secs(60 * 60);
 
 /// Surveille la place pendant qu'elle attend : quand Jérémie ouvre un programme, elle en rend en
 /// quelques secondes. Un seul regard sous le seuil peut être une pointe ; deux de suite, non.
@@ -384,6 +407,30 @@ pub(super) fn ouvrir_session<'m>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vu sur le PC (31/12) : huit couches, ses programmes fermés, 2 650 Mo libres avec
+    /// l'assistant, et elle y restait. Tout reprendre laisserait trop peu ; quatre couches, assez.
+    #[test]
+    fn elle_revient_par_paliers() {
+        const MO: usize = 1 << 20;
+        let mut p = Poids::default();
+        p.experts_factices(30, 322 << 20);
+        let retour = |deja, libre: usize, assistant, travail| {
+            couches_de_retour(&p, deja, 3, libre * MO, assistant, travail)
+        };
+        assert_eq!(retour(8, 2_650, true, false), Some(4));
+        assert_eq!(retour(8, 3_000, true, false), Some(3));
+        assert_eq!(retour(8, 2_250, false, false), None);
+        assert_eq!(retour(8, 2_400, false, false), Some(6));
+        // Une seule couche à gagner : pas de rechargement, sauf pour finir.
+        assert_eq!(retour(8, 1_700, true, false), None);
+        assert_eq!(retour(4, 1_300, true, false), None);
+        assert_eq!(retour(4, 1_700, true, false), Some(3));
+        assert_eq!(retour(3, 9_000, true, false), None);
+        // En mode travail, tout ou rien.
+        assert_eq!(retour(7, 2_800, false, true), None);
+        assert_eq!(retour(7, 3_100, false, true), Some(3));
+    }
 
     #[test]
     fn trop_de_couches_pour_l_assistant() {

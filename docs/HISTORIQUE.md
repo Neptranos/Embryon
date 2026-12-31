@@ -1175,6 +1175,11 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
     sur 48 et 12 réponses justes sur 12 dans les deux cas. Contexte refait : tout est redonné.
   - `EMBRYON_CHALEUR_DEPART=2,20` : repos courts pendant le premier lot d'une lecture attendue de plus de 100 tokens.
   Le journal dit de quoi chaque message est fait (« à lire : … tokens »), sans aucun mot.
+- Retour après la fermeture de ses programmes (31/12) : à 8 couches en RAM avec l'assistant et 2 650 Mo libres, elle y restait.
+  Le retour demandait de quoi reprendre les cinq couches d'un coup, en comptant deux fois la place de l'assistant déjà
+  branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après dix minutes de place et
+  deux minutes de silence, et le note au journal. Un retour sans effet n'est pas retenté avant une heure. Pas encore essayé
+  sur la carte.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 
