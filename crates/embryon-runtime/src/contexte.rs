@@ -519,10 +519,70 @@ pub const OUTIL_SON: &str = "exprimer_son";
 /// Joint au résultat d'un son : la suite répond à ce qu'il a dit, pas au son.
 pub fn apres_le_son(dit: &str) -> String {
     format!(
-        "Maintenant, écris ta réponse à ce qu'il vient de dire. S'il demande quelque chose, \
-         fais-le tout de suite, sans redire sa demande : « {} »",
-        embryon_naissance::pas::couper(dit, 300)
+        "Écris maintenant ta réponse, sans redire sa demande : « {} »",
+        embryon_naissance::pas::couper(dit, 120)
     )
+}
+
+/// Rien à voir dans ce texte : des blancs, des caractères de largeur nulle ou des variantes seules.
+pub fn invisible(texte: &str) -> bool {
+    texte.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
+                | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+    })
+}
+
+/// Veut-il un son sans paroles ? Finir sans un mot est alors la bonne réponse.
+pub fn sans_paroles(dit: &str) -> bool {
+    let t: String = (dit.to_lowercase().replace('’', "'"))
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|m| !m.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let t = format!(" {t} ");
+    [
+        " sans rien dire",
+        " sans parler ",
+        " sans me parler ",
+        " sans un mot",
+        " sans mot",
+        " sans aucun mot",
+        " sans parole",
+        " sans aucune parole",
+        " sans rien ajouter",
+        " sans rien écrire",
+        " ne dis rien",
+        " dis rien ",
+        " ne parle pas ",
+        " rien d'autre ",
+        " juste un son ",
+        " juste ton son ",
+        " juste avec un son ",
+        " seulement un son ",
+        " seulement le son ",
+        " seulement par un son ",
+        " uniquement un son ",
+        " uniquement par un son ",
+        " rien qu'un son ",
+        " rien que le son ",
+        " que le son ",
+        " qu'un son ",
+        " que par un son ",
+    ]
+    .iter()
+    .any(|m| t.contains(m))
+}
+
+/// Joint au résultat de ce son-là.
+pub const SON_SEUL: &str =
+    "Il l'a entendu. Il voulait un son sans paroles : n'écris rien, sauf s'il attend un autre son.";
+
+/// Le résultat d'un son joué, réduit à ce qui lui sert : son #, pour le rejouer.
+pub fn joue(statut: &str) -> Option<String> {
+    let cle = statut.strip_prefix("joué : ")?.split_once('(')?.1;
+    Some(format!("joué ({}", cle))
 }
 
 /// Rappel quand elle parle d'elle-même après un échange à voix haute : une conversation relue ou
@@ -1114,6 +1174,27 @@ pub fn borner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_son_sans_paroles() {
+        assert!(invisible(" \u{200b}\n\u{fe0f}") && invisible(""));
+        assert!(!invisible("♪") && !invisible("🎶"));
+        for t in [
+            "Fais-moi un son doux, sans rien dire d'autre.",
+            "Réponds seulement par un son.",
+            "Juste un son, s'il te plaît",
+            "Ne dis rien, joue-moi ta joie",
+        ] {
+            assert!(sans_paroles(t), "{t}");
+        }
+        for t in [
+            "Fais un son et explique-le.",
+            "Tu as entendu ce son ?",
+            "Je sais que tu parles sans problème.",
+        ] {
+            assert!(!sans_paroles(t), "{t}");
+        }
+    }
 
     #[test]
     fn je_dans_sa_question_c_est_lui() {

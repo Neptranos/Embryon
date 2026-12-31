@@ -32,6 +32,7 @@ pub(super) struct Discussion {
     pub(super) ceder: Option<Arc<AtomicBool>>,
     /// Sa naissance finie, son invite a changé : à relire dès que personne n'attend.
     pub(super) a_basculer: bool,
+    pub(super) donne: super::deja_donne::DejaDonne,
 }
 
 /// Nombre de fois où elle continue seule un message que Jérémie n'a pas demandé. Ses réponses, elles,
@@ -228,6 +229,10 @@ impl Discussion {
         let oral = self.sons && !self.dit.is_empty() && reponse.chars().count() < 600;
         let t = sans_image_decrite(reponse, &|a| self.adresses.contains(a), oral);
         let t = sans_empreintes(&t, &self.empreintes);
+        // Un son seul finit parfois par des caractères invisibles : la bulle restait vide.
+        if contexte::invisible(&t) || embryon_core::texte::que_du_silence(&t) {
+            return String::new();
+        }
         if oral {
             sans_code_seul(&t, &self.dit)
         } else {
@@ -245,6 +250,7 @@ impl Discussion {
     ) {
         let debut = std::time::Instant::now();
         self.a_basculer = false;
+        self.donne.oublier();
         // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
         let budget = (session.n_ctx() / 4).min(6144);
         let n = self.fil.a_resumer(budget, &|t| session.compter(t));
@@ -305,11 +311,14 @@ impl Discussion {
         );
         self.a_basculer = matches!(r, Ok(false));
         match r {
-            Ok(true) => tracing::info!(
-                "nouvelle invite lue en {:.1} s, {} tokens",
-                debut.elapsed().as_secs_f32(),
-                session.ctx_used()
-            ),
+            Ok(true) => {
+                self.donne.oublier();
+                tracing::info!(
+                    "nouvelle invite lue en {:.1} s, {} tokens",
+                    debut.elapsed().as_secs_f32(),
+                    session.ctx_used()
+                );
+            }
             Ok(false) => tracing::info!("nouvelle invite : il écrit, la suite plus tard"),
             Err(e) => {
                 tracing::warn!("nouvelle invite non lue : {e:#}");
@@ -359,6 +368,7 @@ impl Discussion {
             return Ok(false);
         }
         self.fil = fil;
+        self.donne.oublier();
         tracing::info!(
             "conversation reprise pendant un silence en {:.1} s ({n} tours résumés, {avant} → {} tokens)",
             debut.elapsed().as_secs_f32(),
@@ -509,8 +519,11 @@ impl Discussion {
         let mut message = prompt.to_owned();
         // `message` est une note de suivi : seule, elle ne dit pas ce que Jérémie demande.
         let mut note = false;
+        // Un son peut être toute sa réponse : s'il l'a demandé, ou si elle le confirme.
+        let mut son_joue = false;
+        let mut muette = self.silence_permis;
         'demande: loop {
-            session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
+            session.attendre_reponse(muette, !answer.trim().is_empty());
             // ---------------------------------------------------- poser la demande
             let entrees: Vec<ImageInput<'_>> =
                 images.iter().map(|b| ImageInput::Bytes(b)).collect();
@@ -575,10 +588,29 @@ impl Discussion {
                     appels_coupes += 1;
                     note = true;
                     images.clear();
-                    message = "[Note du système : ton appel d'outil était trop long et a été \
-                               coupé, rien n'a été exécuté. Recommence en plusieurs appels plus \
-                               courts, par exemple un fichier à la fois.]"
-                        .into();
+                    message = if stats.repetee {
+                        "[Note du système : ton appel d'outil n'en finissait pas et a été coupé, \
+                         rien n'a été exécuté. Refais-le bien plus court, ou réponds sans lui.]"
+                    } else {
+                        "[Note du système : ton appel d'outil était trop long et a été coupé, \
+                         rien n'a été exécuté. Recommence en plusieurs appels plus courts, par \
+                         exemple un fichier à la fois.]"
+                    }
+                    .into();
+                    continue 'demande;
+                }
+                if let Some(e) = session
+                    .prendre_appel_illisible()
+                    .filter(|_| appels_coupes < 2)
+                {
+                    appels_coupes += 1;
+                    note = true;
+                    images.clear();
+                    message = format!(
+                        "[Note du système : ton appel d'outil était mal écrit, rien n'a été \
+                         exécuté ({}). Refais-le correctement.]",
+                        embryon_naissance::pas::couper(&e, 200)
+                    );
                     continue 'demande;
                 }
                 // Coupée en plein texte : elle continue seule, au mot près.
@@ -612,7 +644,7 @@ impl Discussion {
                         answer.clear();
                         on_token("");
                     }
-                    if answer.trim().is_empty() && !self.silence_permis {
+                    if answer.trim().is_empty() && !muette {
                         tracing::warn!(
                             "réponse vide : {} tokens écrits, dont {} de réflexion ; {} octets \
                              effacés ; coupée : {}",
@@ -626,11 +658,19 @@ impl Discussion {
                             note = true;
                             images.clear();
                             session.set_direct(true);
-                            message = self.consigne(
+                            // Après un son, dire « il n'a rien reçu » lui faisait croire que le
+                            // son avait échoué. Rester muette confirme qu'il se suffit.
+                            muette = son_joue;
+                            message = self.consigne(if son_joue {
+                                "[Note du système, pas écrite par Jérémie : ton son a bien été \
+                                 joué, il l'a entendu. S'il attend aussi des mots, écris-les \
+                                 maintenant, sans parler de cette note. S'il ne voulait que le \
+                                 son, n'écris rien.]"
+                            } else {
                                 "[Note du système, pas écrite par Jérémie : ta réponse était \
                                  vide, il n'a rien reçu. Réponds-lui maintenant, directement, \
-                                 avec ce que tu sais déjà.]",
-                            );
+                                 avec ce que tu sais déjà.]"
+                            });
                             continue 'demande;
                         }
                         answer = reponse_de_secours(&acquis);
@@ -727,7 +767,7 @@ impl Discussion {
                     tracing::warn!("{MAX_ETAPES} étapes : elle doit répondre maintenant");
                     conclure = true;
                     session.set_direct(true);
-                    session.attendre_reponse(self.silence_permis, false);
+                    session.attendre_reponse(muette, false);
                     let ordre = self.consigne(
                         "[Note du système, pas écrite par Jérémie : tu as utilisé beaucoup \
                          d'outils pour cette demande, il n'y en aura plus. Réponds-lui maintenant \
@@ -762,7 +802,7 @@ impl Discussion {
                     let voulu = call.str("groupe").and_then(contexte::groupe);
                     if let Some(g) = voulu.filter(|g| !self.groupes.contains(g.nom)) {
                         self.ajouter_groupe(session, tools.as_deref(), g.nom);
-                        session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
+                        session.attendre_reponse(muette, !answer.trim().is_empty());
                         let r = session.ask_apres_outil(
                             &call.name,
                             &serde_json::json!({ "charge": g.nom }),
@@ -924,12 +964,23 @@ impl Discussion {
                     }
                 }
                 if call.name == contexte::OUTIL_SON {
+                    son_joue |= out.ok;
                     self.retenir_empreintes(&response.to_string());
                 }
                 // Le son joué, elle répondait parfois à son intention, et non à ce qu'il avait dit.
                 if out.ok && call.name == contexte::OUTIL_SON && !self.dit.trim().is_empty() {
+                    // Relu avant chaque réponse dite : rien que l'utile (~96 tokens avant, pic à 89 °C).
+                    if let Some(s) = out.response["statut"].as_str().and_then(contexte::joue) {
+                        response["statut"] = s.into();
+                    }
                     if let Some(o) = response.as_object_mut() {
-                        o.insert("consigne".into(), contexte::apres_le_son(&self.dit).into());
+                        let suite = if contexte::sans_paroles(&self.dit) {
+                            muette = true;
+                            contexte::SON_SEUL.into()
+                        } else {
+                            contexte::apres_le_son(&self.dit)
+                        };
+                        o.insert("consigne".into(), suite.into());
                     }
                 }
                 self.retenir_adresses(&response.to_string());
@@ -958,7 +1009,7 @@ impl Discussion {
                     Some(v) if images_ok => Some((v, &entrees[..])),
                     _ => None,
                 };
-                session.attendre_reponse(self.silence_permis, !answer.trim().is_empty());
+                session.attendre_reponse(muette, !answer.trim().is_empty());
                 let r = session.tool_response(&call.name, &response, imgs, REPONSE_MAX, on_token);
                 let trace = |r: &serde_json::Value| {
                     let args = serde_json::Value::Object(call.args.clone()).to_string();

@@ -1169,6 +1169,51 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Première réponse après un redémarrage à 12 tokens/s au lieu de 60 (31/12) : le contexte est repris du disque, donc la carte n'a
   encore rien calculé. Cause supposée : elle prépare ses programmes au premier passage. Une réponse de 12 tokens, jetée, le fait
   à l'ouverture (`echauffer`). À confirmer sur la carte.
+- Pics pendant les lectures qu'il attend (94 °C, 31/12), deux réglages allumés après mesure sur la carte (dix messages dits,
+  une passe) : 454 → 267 tokens lus par message, premier mot 3,75 → 3,07 s, pics au-dessus de 80 °C 13 → 9, sons 10/10 et
+  souvenirs tardifs 3/3.
+  - Moins à lire (`agent/deja_donne.rs`, `EMBRYON_MOINS_LIRE=0` l'éteint) : un souvenir ou la longue consigne de la voix déjà
+    dans le contexte n'est plus répété, un court renvoi suffit. Contexte refait : tout est redonné. Ajoutés ensuite, pas encore
+    mesurés sur la carte : date entière une fois par jour puis l'heure seule, état d'esprit seulement s'il change.
+  - Départ en douceur (`EMBRYON_CHALEUR_DEPART`, « 2,20 », `0` l'éteint) : repos courts pendant le premier lot d'une lecture
+    attendue de plus de 100 tokens. Dès 55 °C, il vaut aussi pour
+    32 à 100 tokens (`EMBRYON_CHALEUR_COURTES`, `0` l'éteint) : 0 pic après dix sons contre 7, premier mot 3,1 → 3,4 s.
+  Le journal dit de quoi chaque message est fait (« à lire : … tokens »), sans aucun mot.
+- Après chaque son, une seconde lecture (~96 tokens, jusqu'à 89 °C) : le modèle doit lire le résultat de l'outil avant
+  d'écrire. Elle se fait déjà pendant que le son joue. Le résultat est réduit au # du son et à la demande, coupée à 120
+  caractères.
+- « ![un œil…]( de l'éveil), affiché en grand, au plus près de ce qu'il dit. » (31/12) : elle avait recopié la consigne des
+  images après son image. La consigne ne finit plus par ces mots, et un bout recopié mot pour mot après une image est retiré.
+- Lecture pendant la frappe : elle s'arrêtait après une intervention, et n'avait lieu qu'à une pause d'une seconde. La suite
+  se lit maintenant dans les deux cas, tous les 25 mots sans pause. Pas encore essayé sur la carte.
+- Son sans fin (PC, 31/12) : un appel d'`exprimer_son` écrit pendant 95 s et 6 100 tokens, message suivant sans réponse. L'arrêt
+  des répétitions attendait 7 500 octets répétés à l'identique ; des notes dont un chiffre change lui échappent (cause
+  probable, texte non gardé). Un outil sans texte libre peut maintenant donner la taille maximale d'un appel : 2 600 octets
+  pour un son (64 notes en prennent ~2 000), 1 500 s'il se répète mot pour mot. Elle refait alors plus court, deux fois au plus,
+  ou répond sans lui. Code et documents : aucune limite de taille.
+- « (Silence) » écrit après un son seul : retiré de l'écran et de la voix (`embryon-core/src/texte.rs`).
+- Moteur, colonnes vides des experts (`sauter_experts_vides`, build.rs de llama-cpp-sys-2) : à la lecture, un expert reçoit
+  rarement de quoi remplir sa tuile, et le reste était calculé pour rien. Sur la carte (31/12) : ~10 % de temps et 7 à 9 %
+  d'énergie en moins, 4 réponses identiques octet pour octet à température 0, contrôles des calculs sans écart. Lire les
+  lignes par quatre n'apportait rien de plus : écarté. Les shaders ne se compilent qu'au lancement : c'est la compilation
+  d'Embryon qui vérifie que llama.cpp n'a pas changé à ces endroits.
+- Relecture à la fermeture : personne n'attend, elle est étalée (91 → 61 °C, même durée). Au lancement aussi : 10 721 tokens
+  sont relus une seule fois après une mise à jour du programme, car l'état gardé dépend de sa version (`preparation.rs`).
+- Un son demandé « sans rien dire d'autre » : son silence passait pour une réponse vide, et la relance « il n'a rien reçu »
+  lui faisait croire que le son avait échoué. Le silence est maintenant une réponse, gardée « ♪ » dans la conversation ; dans
+  le doute, la relance dit que le son a été entendu et la laisse se taire.
+- Appels d'outils : des fermetures en trop après une valeur complète sont ignorées (`embryon-core/src/json.rs`). Une
+  accolade qui ferme trop tôt perdait les arguments suivants en silence : l'appel est refusé, avec la raison.
+- « Que sais-tu de moi ? » : aucun souvenir ne ressemble à la question, la recherche en donnait un sur cinq. Une question
+  large sur lui reçoit jusqu'à 12 souvenirs, les plus importants puis les plus récents (`apercu.rs`), sans humeurs ni
+  souvenirs d'elle ; une question précise sur lui dont la recherche ne trouve presque rien est complétée jusqu'à 6.
+- Retour après la fermeture de ses programmes (31/12) : à 8 couches en RAM avec l'assistant et 2 650 Mo libres, elle y restait.
+  Le retour demandait de quoi reprendre les cinq couches d'un coup, en comptant deux fois la place de l'assistant déjà
+  branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après une minute de place
+  stable (dix d'abord, trop long pour Jérémie) et 45 s sans un mot tapé ou dit ni réponse en cours, et le note au journal.
+  L'attente double, jusqu'à dix minutes, seulement si la place repart moins d'un quart d'heure après un retour. Un retour sans effet n'est pas retenté avant une heure, et une
+  seule couche à gagner ne vaut pas un rechargement. Sur la carte (une passe) : 8 → 4 couches, 37 → 62 t/s, premier mot
+  2,3 → 0,6 s, rechargement de 8,5 s, conversation gardée.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 

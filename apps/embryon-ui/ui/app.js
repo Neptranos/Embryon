@@ -337,6 +337,9 @@ function resumeFrappe() {
 let brouillonLu = 0;
 let brouillonJuge = 0;
 let brouillonMinuteur = 0;
+let presence = 0;
+// Écrit d'une traite, sans respirer : tant de mots nouveaux se lisent quand même.
+const SANS_PAUSE = 25;
 // Une respiration : elle lit d'avance. Une phrase finie ou une vraie pause : elle se demande
 // aussi si elle doit intervenir, ce qui coûte un calcul de plus.
 const RESPIRATION = 900;
@@ -357,15 +360,23 @@ function suivreBrouillon() {
     return;
   }
   const phrases = (texte.match(/\S+\s+\S*[.!?…](?=\s|$)/g) || []).length;
-  if (!pret || (mots < 15 && phrases < 3)) return;
+  if (!pret) return;
+  // Trop court pour être lu d'avance, mais elle sait qu'il écrit : elle ne recharge rien.
+  if (Date.now() - presence > 10000) {
+    presence = Date.now();
+    invoke("agent_send", { request: { type: "present" }, frappe: null });
+  }
+  if (mots < 15 && phrases < 3) return;
   // Seulement s'il y a du nouveau.
   const nouveau = (avant) => !avant || Math.abs(mots - avant) >= 8;
   if (!nouveau(brouillonJuge)) return;
-  const envoyer = (lire) => {
+  const envoyer = (lire, texte = $("message").value) => {
     brouillonLu = mots;
     if (!lire) brouillonJuge = mots;
     invoke("agent_send", { request: { type: "brouillon", texte, lire }, frappe: null });
   };
+  // Jusqu'au dernier mot fini.
+  if (Math.abs(mots - brouillonLu) >= SANS_PAUSE) envoyer(true, texte.replace(/\S+$/, ""));
   brouillonMinuteur = setTimeout(() => {
     if (/[.!?…]\s*$/.test(texte)) return envoyer(false);
     if (nouveau(brouillonLu)) envoyer(true);

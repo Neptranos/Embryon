@@ -94,6 +94,10 @@ pub struct ToolSpec {
     pub description: String,
     /// Paramètres.
     pub params: Vec<ToolParam>,
+    /// Taille d'un appel, en octets, qu'aucun usage normal n'atteint : au-delà, il est coupé. À ne
+    /// mettre que sur un outil sans texte libre ; un code ou un document n'en a jamais.
+    #[serde(skip)]
+    pub taille_max: Option<usize>,
 }
 
 impl ToolSpec {
@@ -103,7 +107,14 @@ impl ToolSpec {
             name: name.into(),
             description: description.into(),
             params,
+            taille_max: None,
         }
+    }
+
+    /// Coupe un appel plus long que `octets`.
+    pub fn au_plus(mut self, octets: usize) -> Self {
+        self.taille_max = Some(octets);
+        self
     }
 }
 
@@ -244,6 +255,14 @@ pub fn parse_call(text: &str) -> Result<ToolCall> {
         Value::Object(m) => m,
         _ => bail!("arguments d'outil invalides : {text}"),
     };
+    // Une fermeture trop tôt perdrait en silence les arguments suivants : une action partirait
+    // sans eux.
+    if !embryon_core::json::que_des_fermetures(p.rest()) {
+        bail!(
+            "accolade fermante en trop, la suite est perdue : {}",
+            p.rest().chars().take(80).collect::<String>()
+        );
+    }
     Ok(ToolCall { name, args })
 }
 
@@ -437,6 +456,8 @@ mod tests {
         let c = parse_call("call:x{<|\"|>a b<|\"|>:\"y\"}").unwrap();
         assert_eq!(c.str("a b"), Some("y"));
         assert!(parse_call("rien").is_err());
+        assert_eq!(parse_call("call:x{a:1}}").unwrap().int("a"), Some(1));
+        assert!(parse_call("call:x{a:{b:1}},c:2}").is_err());
     }
 
     #[test]

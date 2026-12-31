@@ -29,6 +29,7 @@ use crate::notes::{self, Notes};
 use crate::outils::{ToolBox, ToolOutput, MAX_ETAPES};
 use crate::{docs, souvenirs};
 
+mod deja_donne;
 mod discussion;
 mod fond;
 mod messages;
@@ -134,6 +135,7 @@ fn unlock_loop(
             | Request::Facteur { .. }
             | Request::CoupDOeil { .. }
             | Request::Brouillon { .. }
+            | Request::Present
             | Request::Stop => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
@@ -371,6 +373,7 @@ fn run(
         sons: false,
         ceder: None,
         a_basculer: false,
+        donne: deja_donne::DejaDonne::new(),
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
     let coupee = recuperer_echange_coupe(&memory, "")?;
@@ -402,6 +405,10 @@ fn run(
     let mut couches_min = 0u32;
     // Ses programmes occupent la carte : elle leur garde de la place (`mode_travail`).
     let mut travail = false;
+    // Ses programmes fermés : quand reprendre la carte.
+    let mut retour = Retour::default();
+    // Dernier signe de lui (un mot tapé ou dit, un message), ou fin de sa réponse à elle.
+    let mut presence = Instant::now();
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut monde = crate::monde::Suivi::default();
     let mut dernier_message: Option<Instant> = None;
@@ -524,6 +531,7 @@ fn run(
             let mut carte_vue = Instant::now();
             // Place à regarder tout de suite : contexte neuf, ou réponse qui vient de finir.
             let mut a_verifier = true;
+            let mut a_servi = false;
             let mut depuis_ouverture = 0u32;
             let mut urgence = false;
             let mut veille = Veille::default();
@@ -531,7 +539,6 @@ fn run(
             let mut copie_eveil = Instant::now();
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
-            let mut carte_vide = 0;
             let mut sans_assistant = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
@@ -572,8 +579,11 @@ fn run(
                             .into(),
                     })
                 };
+                // Étalée tant qu'il n'a rien demandé : 10 721 tokens d'une traite montaient à 93 °C.
+                session.sans_attente(signaux.debut_fond());
                 let r =
                     crate::preparation::ouvrir(&mut session, &memory, &coffre, &path, &prevenir);
+                session.sans_attente(false);
                 match r {
                     Ok(()) => {
                         crate::preparation::garder(&mut session, &memory, &coffre, &path);
@@ -749,6 +759,9 @@ fn run(
                         carte_pleine = carte_pleine.max(1);
                     }
                 }
+                if std::mem::take(&mut a_servi) {
+                    presence = Instant::now();
+                }
                 let envie = disc.eveil.as_ref().and_then(Eveil::attente);
                 // Le second niveau a répondu à sa place : cet échange n'est pas dans le contexte.
                 let a_noter = (deleguees.is_empty() && session.ctx_used() > 0)
@@ -790,7 +803,52 @@ fn run(
                 };
                 let branche = session.acceleree() && assistant_force().is_none();
                 veille.travail = (travail_permis(spec) && !travail).then_some(PLACE_TRAVAIL);
-                let (recu, serree) = veille.attendre(rx, duree, branche, regarder);
+                let auto = spec.moe_couches_ram.is_none()
+                    && couches_forcees().is_none()
+                    && !spec.moe_on_cpu
+                    && spec.file != cfg.reflex.file;
+                let permis = auto && envie.is_none() && !retour.vain(couches_ram, Instant::now());
+                let mut revenir = None;
+                let acceleree = session.acceleree();
+                let revenue = |libre: usize| {
+                    let n = permis
+                        .then(|| {
+                            let plancher = plancher(spec);
+                            couches_de_retour(
+                                &poids,
+                                couches_ram,
+                                plancher,
+                                libre,
+                                acceleree,
+                                travail,
+                            )
+                        })
+                        .flatten();
+                    let maintenant = Instant::now();
+                    if let Some(n) = n.filter(|_| retour.voir(n, maintenant)) {
+                        tracing::info!(
+                            "place revenue : {n} couches en RAM suffiraient au lieu de \
+                             {couches_ram}, si cela dure"
+                        );
+                    }
+                    revenir = n.filter(|_| retour.pret(presence.elapsed(), maintenant));
+                    revenir.is_some()
+                };
+                let (recu, serree) = veille.attendre(rx, duree, branche, regarder, revenue);
+                if let Some(n) = revenir.filter(|_| {
+                    recu.is_err() && scans.is_empty() && !disc.a_basculer && !signaux.en_attente()
+                }) {
+                    tracing::info!(
+                        "ses programmes sont fermés : {n} couches en RAM au lieu de \
+                         {couches_ram} ; je recharge le modèle"
+                    );
+                    couches_min = n;
+                    travail = false;
+                    retour.fait(couches_ram, Instant::now());
+                    replacer = true;
+                    etat = Some(session.sauver());
+                    break;
+                }
                 if serree {
                     urgence = true;
                     carte_pleine = carte_pleine.max(1);
@@ -992,10 +1050,6 @@ fn run(
                         let moins_de = |place: usize| {
                             spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
                         };
-                        let auto = spec.moe_couches_ram.is_none()
-                            && couches_forcees().is_none()
-                            && !spec.moe_on_cpu
-                            && spec.file != cfg.reflex.file;
                         let au_travail = libre
                             .filter(|_| {
                                 travail_permis(spec) && auto && !travail && calme >= CALME_TRAVAIL
@@ -1011,6 +1065,7 @@ fn run(
                             );
                             travail = true;
                             couches_min = n;
+                            retour.repartie(Instant::now());
                             replacer = true;
                             etat = Some(session.sauver());
                             break;
@@ -1040,15 +1095,6 @@ fn run(
                         {
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
-                        // Ce programme est parti : reprendre toute la carte. Dix minutes de
-                        // suite, pour ne pas faire l'aller-retour.
-                        let large = auto
-                            && couches_ram > plancher(spec)
-                            && libre.is_some_and(|l| {
-                                let rendues = poids.experts_des_couches(couches_ram)
-                                    - poids.experts_des_couches(plancher(spec));
-                                place_revenue(l, rendues, travail)
-                            });
                         // Mode frais : une couche de plus en RAM plutôt que de perdre l'assistant.
                         let voulu = spec.mode_frais
                             && !travail
@@ -1073,7 +1119,6 @@ fn run(
                                     embryon_llm::ram_libre(),
                                 )
                             });
-                        carte_vide = if large { carte_vide + 1 } else { 0 };
                         let possibles = libre.and_then(|l| {
                             couches_possibles(
                                 &poids,
@@ -1089,15 +1134,12 @@ fn run(
                                 .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
                             && couches_ram < COUCHES_MAX
                             && possibles.is_some())
-                            || carte_vide >= 10
                             || pour_assistant.is_some()
                         {
-                            if let Some(n) = pour_assistant {
-                                couches_min = n;
-                            } else if let Some(n) = possibles.filter(|_| !large) {
+                            if let Some(n) = pour_assistant.or(possibles) {
                                 couches_min = n;
                             }
-                            travail &= !large;
+                            retour.repartie(Instant::now());
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
                                  couches en RAM ; je recharge le modèle"
@@ -1297,6 +1339,13 @@ fn run(
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 let annulee = signaux.recue(&req);
+                if matches!(
+                    req,
+                    Request::Send { .. } | Request::Brouillon { .. } | Request::Present
+                ) {
+                    presence = Instant::now();
+                    a_servi = true;
+                }
                 if matches!(req, Request::Send { .. }) {
                     derniere_activite = Instant::now();
                 }
@@ -1466,6 +1515,9 @@ fn run(
                             // Leurs numéros, jamais leur contenu.
                             let numeros: Vec<i64> = found.iter().map(|m| m.id).collect();
                             tracing::info!("{} souvenirs fournis : {numeros:?}", found.len());
+                            disc.donne.voir(session.ctx_used());
+                            let (neufs, omis) = disc.donne.trier(found.clone());
+                            let notes_dites = notes.as_deref().map(|n| disc.donne.consigne(n));
                             let extracts = docs::recall(
                                 &memory,
                                 sens.as_deref(),
@@ -1482,17 +1534,23 @@ fn run(
                             let intervention = intervenue.take();
                             let mut prompt = format!(
                                 "{}\n\n{}",
-                                entete
-                                    .take()
-                                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
-                                    .map_or_else(note_date, |(e, _)| e),
+                                disc.donne.dater(
+                                    entete
+                                        .take()
+                                        .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
+                                        .map(|(e, _)| e),
+                                ),
                                 souvenirs::with_context(
                                     &text,
-                                    &found,
+                                    &neufs,
                                     &extracts,
                                     &disc.consigne("Jérémie")
                                 )
                             );
+                            if !omis.is_empty() {
+                                prompt.push_str(&deja_donne::renvoi(&omis));
+                            }
+                            let sans_notes = session.compter(&prompt);
                             if let Some(i) = &intervention {
                                 prompt.push_str(&format!(
                                     "\n\n(Pour toi : avant la fin de ce message, tu es \
@@ -1537,11 +1595,12 @@ fn run(
                                 }
                             }
                             // Indices d'humeur, avatar, vision : pour cette réponse seulement.
-                            if let Some(n) = notes.as_deref().filter(|n| !n.trim().is_empty()) {
+                            if let Some(n) = notes_dites.as_deref().filter(|n| !n.trim().is_empty())
+                            {
                                 prompt.push_str("\n\n");
                                 prompt.push_str(&disc.consigne(n.trim()));
                             }
-                            if let Some(h) = humeur {
+                            if let Some(h) = disc.donne.humeur(humeur) {
                                 prompt.push_str(&format!("\n\n(Pour toi : {h})"));
                             }
                             // Initiative : compter les langages demandés ; proposer d'en
@@ -1574,6 +1633,16 @@ fn run(
                                 tracing::info!("texte long demandé : note ajoutée");
                                 prompt.push_str(&contexte::note_longueur(mots));
                             }
+                            let (total, dit) = (session.compter(&prompt), session.compter(&text));
+                            tracing::info!(
+                                "à lire : {total} tokens, dont {dit} de lui, {} de date, souvenirs \
+                                 et extraits ({} souvenirs, {} plus haut, {} extraits), {} de notes",
+                                sans_notes.saturating_sub(dit),
+                                neufs.len(),
+                                omis.len(),
+                                extracts.len(),
+                                total.saturating_sub(sans_notes)
+                            );
                             let said = if image.is_some() {
                                 format!("[image] {text}")
                             } else {
@@ -1643,6 +1712,16 @@ fn run(
                                 if plein || session.ctx_used() == 0 {
                                     disc.reconstruire(&mut session, tools.as_deref(), emit);
                                     deleguees.clear(); // déjà dans le fil rejoué
+                                    if !omis.is_empty() {
+                                        // Ils n'étaient que dans le contexte d'avant.
+                                        let avec = souvenirs::with_context(
+                                            "",
+                                            &omis,
+                                            &[],
+                                            &disc.consigne("Jérémie"),
+                                        );
+                                        prompt = format!("{prompt}\n\n{}", avec.trim_start());
+                                    }
                                 }
                                 if !deleguees.is_empty() {
                                     let mut avant = String::from(
@@ -1696,7 +1775,12 @@ fn run(
                                     &suivre,
                                 )?
                             };
-                            let answer = disc.au_propre(&answer);
+                            disc.donne.voir(session.ctx_used());
+                            let mut answer = disc.au_propre(&answer);
+                            if answer.trim().is_empty() && !stats.interrompue {
+                                // Un son seul : sans trace, cet échange serait oublié.
+                                answer = SON_SANS_MOTS.into();
+                            }
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,
@@ -1768,6 +1852,7 @@ fn run(
                         Request::Reset => {
                             // Nouvelle discussion : l'ancienne sera relue à un moment calme.
                             disc.fil = Fil::default();
+                            disc.donne.oublier();
                             suites.clear();
                             if let Some(t) = tools.as_mut() {
                                 t.nouvelle_discussion();
@@ -1951,7 +2036,7 @@ fn run(
                             memory.add_avis(&question, &reponse, bon, c)?;
                             esprit.avis(&memory, &reponse, bon)?;
                         }
-                        Request::Evoluer => {}
+                        Request::Evoluer | Request::Present => {}
                         Request::Brouillon { texte, voix, lire } => {
                             if texte.trim().is_empty() {
                                 // Abandonné : le prochain message sera un autre.
@@ -1960,9 +2045,7 @@ fn run(
                             }
                             // Une fois par message suffit ; un début plus complet suit déjà
                             // (`annulee`) ; une réponse déléguée manque encore au contexte.
-                            if !cfg.fenetre.interventions
-                                || annulee
-                                || intervenue.is_some()
+                            if annulee
                                 || !deleguees.is_empty()
                                 || !contexte::assez_dit(&texte)
                                 || !signaux.debut_fond()
@@ -1974,12 +2057,14 @@ fn run(
                                 .as_ref()
                                 .is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(120))
                             {
-                                entete = Some((note_date(), Instant::now()));
+                                entete = Some((disc.donne.date(), Instant::now()));
                             }
                             let debut = &entete.as_ref().expect("posé juste avant").0;
                             let t0 = Instant::now();
                             let debut = format!("{debut}\n\n{}", texte.trim());
-                            if lire {
+                            // Une intervention par message, mais la suite se lit toujours : sans
+                            // cela, tout ce qu'il ajoutait était relu à l'envoi.
+                            if lire || intervenue.is_some() || !cfg.fenetre.interventions {
                                 return session.lire_d_avance(&debut, &signaux.arret);
                             }
                             let avis =
@@ -2089,6 +2174,9 @@ fn run(
                         emit(Event::Progress {
                             message: "Je relis notre conversation pour m'en souvenir…".into(),
                         });
+                        // Personne n'attend de réponse : lecture étalée, sans pic.
+                        embryon_llm::chaleur::detendre();
+                        session.sans_attente(true);
                         match souvenirs::extract(
                             &mut session,
                             &memory,
@@ -2372,8 +2460,10 @@ mod tests {
 
         // À peine passée, la place rendue ne la fait pas revenir ; ses programmes fermés, si.
         let rendues = p.experts_des_couches(7) - p.experts_des_couches(3);
-        let apres =
-            |autres: usize| place_revenue(autres * MO + rendues + RENDU_ASSISTANT, rendues, true);
+        let apres = |autres: usize| {
+            let libre = autres * MO + rendues + RENDU_ASSISTANT;
+            couches_de_retour(&p, 7, 3, libre, false, true) == Some(3)
+        };
         assert!(!apres(1_099));
         assert!(!apres(1_300));
         assert!(apres(1_400));
@@ -2429,9 +2519,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(1).unwrap();
         let minute = Duration::from_secs(60);
-        assert_eq!(v.attendre(&rx, minute, true, || Some(0)), (Ok(1), false));
+        assert_eq!(
+            v.attendre(&rx, minute, true, || Some(0), |_| false),
+            (Ok(1), false)
+        );
         let mut v = Veille::default();
-        let (r, serree) = v.attendre(&rx, minute, true, || Some(0));
+        let (r, serree) = v.attendre(&rx, minute, true, || Some(0), |_| false);
         assert!(r.is_err() && serree && t0.elapsed() < 4 * REGARD);
     }
 

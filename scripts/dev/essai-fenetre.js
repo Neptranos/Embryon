@@ -59,6 +59,8 @@ http.createServer((q,r)=>{const f=R+(q.url==='/'?'/index.html':q.url);if(!fs.exi
  await p.evaluate(()=>ev({type:'chaleur',etat:'ralentie'}));ok((await p.innerText('#bandeau-chaleur')).includes('ralentis'),'carte trop chaude : elle dit qu\'elle ralentit');await photo('chaleur');
  await p.evaluate(()=>ev({type:'chaleur',etat:'illisible'}));ok((await p.innerText('#bandeau-chaleur')).includes('plus à lire'),'température perdue : elle le dit');
  await p.evaluate(()=>ev({type:'chaleur',etat:'normale'}));ok(await p.isHidden('#bandeau-chaleur'),'vitesse normale : avertissement retiré');
+ {const n=(await lus()).length;await p.locator('#message').press('End');await p.locator('#message').pressSequentially(' mot'.repeat(60),{delay:5});const l=(await lus()).slice(n);
+  ok(l.length>=2&&l.every(t=>/\s$/.test(t)),'écrit sans respirer : lu quand même, par mots entiers');}
  await p.fill('#message','');ok(await p.isHidden('#intervention')&&(await lus()).at(-1)==='','message abandonné');
  ok((await p.evaluate(()=>S.filter(s=>s[0]==='agent_send'&&s[1].request.type==='send').map(s=>s[1].request.id))).join()==='1,2','numéros');
  ok(await p.evaluate(async()=>{const c=document.createElement('canvas');c.getContext('2d');const s=c.captureStream(10),m=new MediaRecorder(s),d=[];m.ondataavailable=e=>d.push(e.data);m.start();const x=setInterval(()=>c.getContext('2d').fillRect(0,0,Math.random()*99,9),30);await new Promise(r=>setTimeout(r,600));m.stop();await new Promise(r=>m.onstop=r);clearInterval(x);

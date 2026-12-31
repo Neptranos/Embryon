@@ -436,6 +436,9 @@ fn is_abbreviation(before: &str) -> bool {
 /// Nettoie une phrase du modèle avant de la dire : retire le Markdown, les
 /// blocs de code, les liens, les émojis ; remplace quelques symboles.
 pub fn clean_for_speech(text: &str) -> String {
+    if embryon_core::texte::que_du_silence(text) {
+        return String::new();
+    }
     let text = &crate::graphie::avant(text);
     let mut s = String::with_capacity(text.len());
     let mut in_code = false;
@@ -492,7 +495,10 @@ pub fn clean_for_speech(text: &str) -> String {
 }
 
 fn is_emoji(c: char) -> bool {
-    matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D)
+    matches!(
+        c as u32,
+        0x1F000..=0x1FAFF | 0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x20E3 | 0xFE0F | 0x200D
+    )
 }
 
 #[cfg(test)]
@@ -516,6 +522,14 @@ mod tests {
         g.ajouter(&"a".repeat(320));
         assert!(g.pret(20.0).is_some());
         assert_eq!(g.finir(), None);
+    }
+
+    #[test]
+    fn aucun_emoji_n_est_lu() {
+        for e in ["😊", "✨", "⭐", "⏰", "❤️", "♪", "👩‍💻"] {
+            assert_eq!(clean_for_speech(&format!("Oui {e}")).trim(), "Oui", "{e}");
+            assert!(clean_for_speech(e).trim().is_empty(), "{e}");
+        }
     }
 
     #[test]

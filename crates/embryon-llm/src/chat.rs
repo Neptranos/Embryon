@@ -230,6 +230,8 @@ pub struct ChatSession<'m> {
     annonce: String,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
+    /// Pourquoi le dernier appel d'outil n'a pas pu être lu.
+    appel_illisible: Option<String>,
     /// Famille du modèle : format de conversation.
     famille: Famille,
     /// Signal d'arrêt, regardé à chaque token écrit.
@@ -333,6 +335,7 @@ impl<'e> Model<'e> {
             outils: Vec::new(),
             annonce: String::new(),
             pending_call: None,
+            appel_illisible: None,
             stop: None,
             amorce: Vec::new(),
             reflexion: 0,
@@ -658,6 +661,7 @@ impl<'m> ChatSession<'m> {
         self.close_pending = etat.close_pending;
         self.entre_tours = etat.entre_tours;
         self.pending_call = None;
+        self.appel_illisible = None;
         Ok(())
     }
 
@@ -764,6 +768,7 @@ impl<'m> ChatSession<'m> {
         self.close_pending = false;
         self.entre_tours = false;
         self.pending_call = None;
+        self.appel_illisible = None;
         // Un contexte neuf déclare tous ses outils en tête.
         self.annonce.clear();
         self.sampler.reset();
@@ -795,6 +800,11 @@ impl<'m> ChatSession<'m> {
     /// [`tool_response`](Self::tool_response).
     pub fn take_tool_call(&mut self) -> Option<ToolCall> {
         self.pending_call.take()
+    }
+
+    /// Pourquoi l'appel d'outil qu'il vient d'écrire est perdu, s'il l'est.
+    pub fn prendre_appel_illisible(&mut self) -> Option<String> {
+        self.appel_illisible.take()
     }
 
     /// Donne au modèle le résultat d'un outil (et éventuellement des images, par
@@ -837,6 +847,7 @@ impl<'m> ChatSession<'m> {
     ) -> Result<(String, GenStats)> {
         let clos = self.famille.resultat_clos(nom, resultat);
         self.pending_call = None;
+        self.appel_illisible = None;
         self.close_pending = true;
         let text = clos + &self.turn_text(user);
         self.eval_text(text, max_tokens, on_text)
@@ -1785,7 +1796,11 @@ impl<'m> ChatSession<'m> {
                             self.pending_call = Some(c);
                             called = true;
                         }
-                        Err(e) => tracing::warn!("appel d'outil ignoré : {e:#}"),
+                        Err(e) => {
+                            // Sans son texte : il peut contenir ses mots.
+                            tracing::warn!("appel d'outil illisible, ignoré");
+                            self.appel_illisible = Some(format!("{e:#}"));
+                        }
                     }
                     // Le jeton de fermeture entre dans le cache ; la réponse de
                     // l'outil suivra dans le même tour.
@@ -1798,7 +1813,9 @@ impl<'m> ChatSession<'m> {
                 }
                 let piece = buf.push(&special);
                 raw.push_str(&piece);
-                if gen % 64 == 0 && repete_sans_fin(raw) {
+                if gen % 32 == 0 && sans_fin(raw, &self.outils)
+                    || gen % 64 == 0 && repete_sans_fin(raw)
+                {
                     tracing::warn!("appel d'outil arrêté après {gen} tokens : il se répète");
                     repetee = true;
                 }
@@ -1923,24 +1940,41 @@ fn tourne_en_rond(texte: &str) -> bool {
     fin.split_whitespace().count() >= 4 && texte.matches(fin).count() >= 3
 }
 
+/// Un appel qui dépasse la taille de son outil, ou s'y répète mot pour mot, n'en finira pas. Sur le
+/// PC (31/12) : un son de pluie, 6 100 tokens et 95 s, et le message suivant sans réponse.
+fn sans_fin(appel: &str, outils: &[ToolSpec]) -> bool {
+    let nom = (appel.trim_start().strip_prefix("call:"))
+        .and_then(|a| a.split_once('{'))
+        .map(|(n, _)| n.trim());
+    outils
+        .iter()
+        .find(|o| Some(o.name.as_str()) == nom)
+        .and_then(|o| o.taille_max)
+        .is_some_and(|max| appel.len() > max || se_repete(appel, max / 2, 200))
+}
+
 /// La réponse finit-elle par le même passage, répété exactement à la suite sur 6 000 octets ?
 /// Un refrain, un tableau, du code ou « écris 50 fois cette phrase » restent en dessous.
 fn repete_sans_fin(texte: &str) -> bool {
-    const LONGUEUR: usize = 6000;
-    const MOTIF_MAX: usize = 1500;
+    se_repete(texte, 6000, 1500)
+}
+
+/// Le même passage, de `motif_max` octets au plus, répété exactement jusqu'à la fin sur `longueur`
+/// octets ?
+fn se_repete(texte: &str, longueur: usize, motif_max: usize) -> bool {
     let t = texte.as_bytes();
-    let Some(debut) = t.len().checked_sub(LONGUEUR + MOTIF_MAX) else {
+    let Some(debut) = t.len().checked_sub(longueur + motif_max) else {
         return false;
     };
     let t = &t[debut..];
     let repere = &t[t.len() - 64..];
     // La répétition la plus proche de la fin donne la longueur du motif.
-    let avant = &t[t.len() - 64 - MOTIF_MAX..t.len() - 1];
+    let avant = &t[t.len() - 64 - motif_max..t.len() - 1];
     let Some(i) = avant.windows(64).rposition(|f| f == repere) else {
         return false;
     };
     let motif = avant.len() + 1 - 64 - i;
-    (MOTIF_MAX..t.len()).all(|i| t[i] == t[i - motif])
+    (motif_max..t.len()).all(|i| t[i] == t[i - motif])
 }
 
 /// Longueur du début commun à deux suites de tokens.
@@ -2058,6 +2092,30 @@ mod tests {
         for t in [phrase, refrain, tableau, code, String::new()] {
             assert!(!super::repete_sans_fin(&t), "{}", &t[..t.len().min(60)]);
         }
+    }
+
+    /// Un son sans fin est coupé vite, un vrai son et un long fichier jamais.
+    #[test]
+    fn un_appel_sans_fin_est_coupe() {
+        use crate::tools::ToolSpec;
+        let outils = [
+            ToolSpec::new("exprimer_son", "x", vec![]).au_plus(2_600),
+            ToolSpec::new("ecrire_projet", "x", vec![]),
+        ];
+        let son = |notes: &str| format!("call:exprimer_son{{geste:<|\"|>{{\"notes\": [{notes}");
+        let meme = "{\"hz\": 440, \"duree\": 0.1}, ";
+        let varie = |n: usize| {
+            (0..n)
+                .map(|i| format!("{{\"hz\": {}, \"duree\": 0.1}}, ", 300 + i))
+                .collect::<String>()
+        };
+        assert!(super::sans_fin(&son(&meme.repeat(60)), &outils));
+        assert!(super::sans_fin(&son(&varie(120)), &outils));
+        // Soixante-quatre notes, le maximum qui se joue ; un trille.
+        assert!(!super::sans_fin(&son(&varie(64)), &outils));
+        assert!(!super::sans_fin(&son(&meme.repeat(24)), &outils));
+        let fichier = format!("call:ecrire_projet{{contenu:<|\"|>{}", varie(3_000));
+        assert!(!super::sans_fin(&fichier, &outils) && !super::repete_sans_fin(&fichier));
     }
 
     #[test]
