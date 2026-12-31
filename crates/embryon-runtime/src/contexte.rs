@@ -623,12 +623,20 @@ pub fn suite_longueur(ecrits: usize, voulus: usize) -> (String, bool) {
     (note, false)
 }
 
+/// Début de la note d'un texte écrit en plusieurs fois.
+const NOTE_PLUSIEURS_FOIS: &str = "\n\n(Pour toi : tu as toute la place qu'il faut.";
+
+/// La demande porte-t-elle une note de long texte, l'une ou l'autre ?
+pub fn attend_un_long_texte(prompt: &str) -> bool {
+    prompt.contains(NOTE_LONGUEUR.trim_end_matches(')')) || prompt.contains(NOTE_PLUSIEURS_FOIS)
+}
+
 /// La note d'un long texte, avec un plan à sa mesure : sans lui, elle s'arrête aux deux tiers
 /// (1 600 et 2 200 mots pour 3 000 demandés, 30/12).
 pub fn note_longueur(mots: u32) -> String {
     if !conclut_d_emblee(mots as usize) {
         return format!(
-            "\n\n(Pour toi : tu as toute la place qu'il faut. Il veut {mots} mots : c'est le total \
+            "{NOTE_PLUSIEURS_FOIS} Il veut {mots} mots : c'est le total \
              du texte, écrit en plusieurs fois, et la suite te sera demandée ensuite. Prévois son \
              déroulement sans le montrer. Pour l'instant, écris la première partie, environ 1000 \
              mots, sans conclure. Ta réponse commence par la première phrase du texte lui-même : \
@@ -1257,6 +1265,13 @@ mod tests {
         }
         assert_eq!(longueur_demandee("un conte de 3 000 mots"), Some(3000));
         assert!(note_longueur(3000).starts_with(NOTE_LONGUEUR.trim_end_matches(')')));
+        // Chaque note est reconnue ensuite : sinon, la suite n'est jamais demandée (31/12).
+        for mots in [0, 700, 3_000, 4_000, 4_001, 6_000, 8_000] {
+            let demande = format!("Écris une histoire.{}", note_longueur(mots));
+            assert!(attend_un_long_texte(&demande), "{mots}");
+            assert_eq!(mots_voulus(&demande), mots as usize);
+        }
+        assert!(!attend_un_long_texte("Il veut 6000 mots : une histoire."));
         assert!(note_longueur(3000).contains("12 parties"));
         assert_eq!(mots_voulus(&note_longueur(3000)), 3000);
         assert_eq!(mots_voulus(&note_longueur(0)), 0);

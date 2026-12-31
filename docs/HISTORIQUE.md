@@ -1143,3 +1143,11 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   qu'un rechargement (~11 s). Dès que ses programmes laissent moins de 1 100 Mo, et après 20 s de silence, elle passe à 7
   couches en RAM sans assistant : ~1,7 Go rendus d'avance (calculé). Elle revient après dix minutes de place retrouvée.
   La conversation est gardée. Estimation : 41 à 43 tokens/s au lieu de 62. Rien de mesuré.
+
+### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
+
+- Une histoire de 6 000 mots s'arrêtait après la première partie : la note des textes écrits en plusieurs fois (803fec6)
+  n'était pas reconnue au moment de demander la suite. Les deux notes le sont maintenant, et un test le vérifie.
+- Le premier lancement après la naissance relisait 10 721 tokens en 86 s : née, elle n'avait que les modes d'emploi déjà
+  servis, alors qu'un lancement les donne tous. Elle les reçoit dès la fin de l'éveil, et ce qu'elle vient de lire est
+  enregistré, scellé, au calme. Même chose quand son prénom ou autre chose change son invite.

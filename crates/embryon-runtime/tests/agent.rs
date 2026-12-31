@@ -279,6 +279,10 @@ fn un_texte_trop_court_est_poursuivi() {
     let (long, coupes) = morceaux(2, "Ecris un conte de 3 000 mots.");
     println!("{court} mots, puis {long} en {} fois", coupes + 1);
     assert!(coupes >= 1 && long > 0);
+    // Au-delà de 4 000 mots, une autre note : la suite doit venir aussi.
+    let (long, coupes) = morceaux(3, "Ecris une histoire de 6 000 mots.");
+    println!("6 000 mots : {long} en {} fois", coupes + 1);
+    assert!(coupes >= 1 && long > 0);
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }
@@ -838,8 +842,30 @@ fn la_naissance_finit_toujours() {
         if !vus.iter().any(nee) {
             e.jusqu_a(nee);
         }
-        e.agent.send(Request::Stop);
-        e.fermer();
+        if !parle {
+            // Son nouveau départ est enregistré aussitôt : le prochain lancement ne le relit pas.
+            let gardee = cfg.vault_dir().join("preparation.scelle");
+            for _ in 0..200 {
+                if gardee.is_file() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            e.fermer();
+            let ouvrir = Request::Unlock {
+                password: MDP.into(),
+            };
+            let (e, _) = Essai::ouvrir_par(cfg.clone(), ouvrir);
+            e.envoyer(3, "Bonjour.");
+            let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+            let relue =
+                |e: &Event| matches!(e, Event::Progress { message } if message.contains("prépare"));
+            assert!(gardee.is_file() && !v.iter().any(relue), "{v:?}");
+            e.fermer();
+        } else {
+            e.agent.send(Request::Stop);
+            e.fermer();
+        }
         let v = embryon_memory::Vault::open(&cfg.vault_dir(), MDP).unwrap();
         let m = embryon_memory::Memory::open(&v).unwrap();
         let n = embryon_naissance::etat(&m).unwrap().unwrap();

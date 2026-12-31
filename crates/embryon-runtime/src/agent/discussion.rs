@@ -437,7 +437,7 @@ impl Discussion {
         let mut reprises = 0;
         let mut appels_coupes = 0;
         let mut relancee = false;
-        let long_attendu = prompt.contains(contexte::NOTE_LONGUEUR.trim_end_matches(')'));
+        let long_attendu = contexte::attend_un_long_texte(prompt);
         let mots_voulus = if long_attendu {
             contexte::mots_voulus(prompt)
         } else {

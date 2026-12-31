@@ -607,6 +607,7 @@ fn run(
                     );
                     demander_prenom(&disc, &mut suites);
                     prechauffer(&mut session);
+                    garder_preparation(&disc, &mut session, &memory, &path);
                 }
                 // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
                 if let Some(i) = (suites.iter().any(|s| s.reagir) && signaux.debut_fond())
@@ -914,6 +915,7 @@ fn run(
                                 disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
                                 deleguees.clear();
                                 prechauffer(&mut session);
+                                garder_preparation(&disc, &mut session, &memory, &path);
                             }
                             // Le reste du travail de fond garde son rythme d'une fois par minute.
                             if dernier_fond.elapsed() < minute {
@@ -921,6 +923,9 @@ fn run(
                             }
                         }
                         dernier_fond = Instant::now();
+                        if !urgence {
+                            garder_preparation(&disc, &mut session, &memory, &path);
+                        }
                         urgence = false;
                         // Née sans connaître son prénom : elle l'apprend quand il le dit.
                         if let Some(e) = (disc.eveil.as_mut())
