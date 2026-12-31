@@ -1188,8 +1188,9 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Retour après la fermeture de ses programmes (31/12) : à 8 couches en RAM avec l'assistant et 2 650 Mo libres, elle y restait.
   Le retour demandait de quoi reprendre les cinq couches d'un coup, en comptant deux fois la place de l'assistant déjà
   branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après dix minutes de place et
-  deux minutes de silence, et le note au journal. Un retour sans effet n'est pas retenté avant une heure. Pas encore essayé
-  sur la carte.
+  deux minutes de silence, et le note au journal. Un retour sans effet n'est pas retenté avant une heure, et une
+  seule couche à gagner ne vaut pas un rechargement. Sur la carte (une passe) : 8 → 4 couches, 37 → 62 t/s, premier mot
+  2,3 → 0,6 s, rechargement de 8,5 s, conversation gardée.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 

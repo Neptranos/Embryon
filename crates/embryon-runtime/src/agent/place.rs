@@ -207,7 +207,9 @@ pub(super) fn couches_de_retour(
         let repris = poids.experts_des_couches(deja) - poids.experts_des_couches(*n);
         libre >= repris + PLACE_ASSISTANT + MARGE_RETOUR
     })?;
-    (n == plancher || deja - n >= 2).then_some(n)
+    // Pour une seule couche, un rechargement coûterait plus qu'il ne rend. L'assistant débranché n'y
+    // change rien : avec cette place, il revient sans recharger.
+    (deja - n >= 2).then_some(n)
 }
 const MARGE_RETOUR: usize = 100 << 20;
 /// Un retour qui n'a rien rendu n'est pas retenté avant ce temps.
@@ -422,10 +424,11 @@ mod tests {
         assert_eq!(retour(8, 3_000, true, false), Some(3));
         assert_eq!(retour(8, 2_250, false, false), None);
         assert_eq!(retour(8, 2_400, false, false), Some(6));
-        // Une seule couche à gagner : pas de rechargement, sauf pour finir.
+        // Une seule couche à gagner : pas de rechargement.
         assert_eq!(retour(8, 1_700, true, false), None);
         assert_eq!(retour(4, 1_300, true, false), None);
-        assert_eq!(retour(4, 1_700, true, false), Some(3));
+        assert_eq!(retour(4, 9_000, true, false), None);
+        assert_eq!(retour(5, 9_000, true, false), Some(3));
         assert_eq!(retour(3, 9_000, true, false), None);
         // En mode travail, tout ou rien.
         assert_eq!(retour(7, 2_800, false, true), None);
