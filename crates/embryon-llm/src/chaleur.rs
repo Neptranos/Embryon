@@ -63,6 +63,9 @@ const DEJA_CHAUDE: i32 = 80;
 const ENCORE_CHAUDE: Duration = Duration::from_secs(10);
 /// Une lecture plus courte, un message de quelques phrases, se fait toujours d'une traite.
 const TRES_COURTE: usize = 100;
+/// Quand personne n'attend, presque rien n'est trop court : s'étaler ne coûte rien à personne. En
+/// dessous, les experts en mémoire vive sont calculés par le processeur, sans pic.
+const MINUSCULE: usize = 32;
 
 /// Mesuré le 30/12 sur une lecture entière : pics de 78 à 82 °C, contre 97 à 98 d'une traite.
 const DOSE: &str = "2,45";
@@ -463,6 +466,22 @@ fn rafraichir(g: &Garde) {
     }
 }
 
+/// Pour le journal : d'où part le pic d'une lecture. Rien pour les plus petites.
+pub(crate) fn noter_lecture(travail: Travail) {
+    let (n, comment) = match travail {
+        Travail::Lecture(n) => (n, "attendue"),
+        Travail::Avance(n) => (n, "sans attente"),
+        _ => return,
+    };
+    if n >= MINUSCULE {
+        let degres = match GARDE.get() {
+            Some(Some(g)) => g.degres.load(Ordering::SeqCst),
+            _ => 0,
+        };
+        tracing::info!("lecture de {n} tokens, {comment}, à {degres} °C");
+    }
+}
+
 /// À appeler avant chaque calcul : attend si la carte est trop chaude, sauf `stop`, et choisit
 /// si une lecture se fait d'une traite ou dosée.
 pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
@@ -488,7 +507,7 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
         Travail::Lecture(n) => {
             n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || encore() || en_route())
         }
-        Travail::Avance(n) => n > TRES_COURTE,
+        Travail::Avance(n) => n >= MINUSCULE,
         Travail::Suite => g.dosee.load(Ordering::SeqCst) || en_route(),
         Travail::Ecriture => false,
     };

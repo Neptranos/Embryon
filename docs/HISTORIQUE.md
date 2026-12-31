@@ -1152,6 +1152,13 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   a pu agir avant la panne. Si le pilote perd la carte, il faut fermer et rouvrir ; la conversation est gardée aussi.
   Essai sans remplir la carte : `EMBRYON_PANNE=60` fait échouer le 60e calcul après le début du premier message. Vérifié avec
   un modèle minuscule et sur une carte simulée (place et envoi refusés, puis rechargement identique), pas sur la vraie carte.
+- Lectures pendant l'éveil (31/12), comptées ici sur une naissance simulée avec un petit modèle : 5 à 6 lectures de 1 000 à
+  1 500 tokens entre deux paroles, toutes sans attente, donc déjà dosées. Restaient à fond : celles de moins de 100 tokens que
+  personne n'attend, maintenant dosées dès 32, les images, et les messages de Jérémie. Chaque lecture de 32 tokens ou plus est
+  notée au journal avec sa température de départ (« lecture de … tokens, attendue, à … °C »).
+- Première réponse après un redémarrage à 12 tokens/s au lieu de 60 (31/12) : le contexte est repris du disque, donc la carte n'a
+  encore rien calculé. Cause supposée : elle prépare ses programmes au premier passage. Une réponse de 12 tokens, jetée, le fait
+  à l'ouverture (`echauffer`). À confirmer sur la carte.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 

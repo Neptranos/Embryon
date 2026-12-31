@@ -73,6 +73,14 @@ pub fn ouvrir(
         session.ctx_used(),
         debut.elapsed().as_secs_f64()
     );
+    if reprise {
+        let debut = Instant::now();
+        session.echauffer()?;
+        tracing::info!(
+            "première réponse préparée en {:.1} s",
+            debut.elapsed().as_secs_f64()
+        );
+    }
     Ok(())
 }
 

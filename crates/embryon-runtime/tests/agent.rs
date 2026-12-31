@@ -1023,7 +1023,9 @@ fn prenom_garde_apres_une_fermeture() {
 #[ignore = "demande un vrai modèle"]
 fn naissance_lue() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("warn,embryon_naissance=info,embryon_runtime=info")
+        .with_env_filter(
+            "warn,embryon_naissance=info,embryon_runtime=info,embryon_llm::chaleur=info",
+        )
         .try_init();
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let modele = PathBuf::from(std::env::var("EMBRYON_ESSAI_MODELE").unwrap());

@@ -896,6 +896,22 @@ impl<'m> ChatSession<'m> {
         Ok(())
     }
 
+    /// Juste après avoir remis un contexte de départ déjà lu : la carte n'a encore rien calculé, et
+    /// prépare ses programmes au premier passage. Une réponse de quelques mots, jetée, le fait
+    /// maintenant : la vraie première réponse n'attend pas. Sans effet si la conversation est commencée.
+    pub fn echauffer(&mut self) -> Result<()> {
+        let intact = |s: &Self| {
+            (s.tete.as_ref()).is_some_and(|t| t.tokens.len() as i32 == s.n_past) && s.n_past > 0
+        };
+        if !intact(self) {
+            return Ok(());
+        }
+        let r = self.ask("Bonjour", 12, |_| {});
+        self.reset();
+        self.prechauffer()?;
+        r.map(|_| ())
+    }
+
     /// Comme [`Self::prechauffer`], pendant un silence : étalé pour ne pas chauffer la carte, et
     /// arrêté par `stop`. Faux si interrompu : le contexte est alors vide.
     pub fn prechauffer_au_calme(&mut self, stop: &Arc<AtomicBool>) -> Result<bool> {
@@ -1032,6 +1048,11 @@ impl<'m> ChatSession<'m> {
         } else {
             Travail::Lecture(tokens.len())
         };
+        crate::chaleur::noter_lecture(if note {
+            Travail::Avance(tokens.len())
+        } else {
+            travail
+        });
         for chunk in tokens.chunks(self.n_batch) {
             // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
             if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
@@ -1467,6 +1488,14 @@ impl<'m> ChatSession<'m> {
         self.check_room(n_in)?;
 
         let t0 = Instant::now();
+        // llama.cpp fait tous les lots d'une image : la dose se choisit une fois, avant.
+        let travail = if self.seule {
+            Travail::Avance(n_in)
+        } else {
+            Travail::Lecture(n_in)
+        };
+        crate::chaleur::noter_lecture(travail);
+        crate::chaleur::souffler(self.stop.as_deref(), travail);
         self.n_past = chunks
             .eval_chunks(
                 &mut vision.ctx,
