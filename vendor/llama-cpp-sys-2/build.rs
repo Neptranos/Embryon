@@ -446,6 +446,55 @@ fn regler_attention_rdna2(llama_src: &Path) {
     }
 }
 
+/// Embryon : à la lecture, un expert remplit rarement sa tuile de calcul, et llama.cpp calculait
+/// aussi les colonnes vides. Mesuré sur RX 6900 XT : 10 % de temps et 7 à 9 % d'énergie en moins,
+/// mêmes réponses (docs/HISTORIQUE.md). Chaque ajout est fait avant sa ligne repère.
+fn sauter_experts_vides(llama_src: &Path) {
+    const SAUTER: &str = "#ifdef MUL_MAT_ID\n        // Embryon : colonnes vides\n        if (warp_c * WN + tiwc * TN < _ne1)\n#endif\n";
+    const AJOUTS: [(&str, &str, &str); 3] = [
+        (
+            "mul_mm.comp",
+            "        [[unroll]] for (uint i = 0; i < BK / BK_STEP; i++) {",
+            SAUTER,
+        ),
+        (
+            "mul_mmq.comp",
+            "            const u16vec2 row_idx = row_ids[buf_ib];",
+            "            if (buf_ib >= _ne1) break; // Embryon : colonne vide\n",
+        ),
+        (
+            "mul_mmq.comp",
+            "        for (uint k_step = 0; k_step < BK_STEP; k_step++) {",
+            SAUTER,
+        ),
+    ];
+    for (nom, repere, ajout) in AJOUTS {
+        let fichier = llama_src
+            .join("ggml/src/ggml-vulkan/vulkan-shaders")
+            .join(nom);
+        let source =
+            std::fs::read_to_string(&fichier).unwrap_or_else(|e| panic!("{nom} illisible : {e}"));
+        let voulu = format!("{ajout}{repere}");
+        if source.contains(&voulu) {
+            continue;
+        }
+        // Les shaders ne se compilent qu'au lancement : une variable disparue se verrait trop tard.
+        for mot in ["warp_c * WN", "tiwc * TN", "if (row_i >= _ne1) break;"] {
+            assert!(
+                source.contains(mot),
+                "llama.cpp a changé ({nom}, « {mot} ») : revoir sauter_experts_vides (vendor/llama-cpp-sys-2/build.rs)"
+            );
+        }
+        assert_eq!(
+            source.matches(repere).count(),
+            1,
+            "llama.cpp a changé ({nom}) : revoir sauter_experts_vides (vendor/llama-cpp-sys-2/build.rs)"
+        );
+        std::fs::write(&fichier, source.replace(repere, &voulu))
+            .unwrap_or_else(|e| panic!("{nom} non écrit : {e}"));
+    }
+}
+
 /// Embryon : la conversation mise de côté passe par un tampon aussi grand qu'elle, gardé ensuite
 /// (407 Mo à 10 000 tokens). La copie sait déjà se faire en plusieurs fois : 32 Mo suffisent.
 fn copie_par_morceaux(llama_src: &Path) {
@@ -693,6 +742,7 @@ fn main() {
     recuperer_llama_cpp(Path::new(&manifest_dir), &llama_src);
     copie_par_morceaux(&llama_src);
     regler_attention_rdna2(&llama_src);
+    sauter_experts_vides(&llama_src);
     calcul_par_etapes(&llama_src);
     rattraper_pannes(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");

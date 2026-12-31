@@ -1182,6 +1182,11 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Après chaque son, une seconde lecture (~96 tokens, jusqu'à 89 °C) : le modèle doit lire le résultat de l'outil avant
   d'écrire. Elle se fait déjà pendant que le son joue. Le résultat est réduit au # du son et à la demande, coupée à 120
   caractères.
+- Moteur, colonnes vides des experts (`sauter_experts_vides`, build.rs de llama-cpp-sys-2) : à la lecture, un expert reçoit
+  rarement de quoi remplir sa tuile, et le reste était calculé pour rien. Sur la carte (31/12) : ~10 % de temps et 7 à 9 %
+  d'énergie en moins, 4 réponses identiques octet pour octet à température 0, contrôles des calculs sans écart. Lire les
+  lignes par quatre n'apportait rien de plus : écarté. Les shaders ne se compilent qu'au lancement : c'est la compilation
+  d'Embryon qui vérifie que llama.cpp n'a pas changé à ces endroits.
 - Relecture à la fermeture : personne n'attend, elle est étalée (91 → 61 °C, même durée). Au lancement aussi : 10 721 tokens
   sont relus une seule fois après une mise à jour du programme, car l'état gardé dépend de sa version (`preparation.rs`).
 - Un son demandé « sans rien dire d'autre » : son silence passait pour une réponse vide, et la relance « il n'a rien reçu »
