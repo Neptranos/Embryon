@@ -135,6 +135,7 @@ fn unlock_loop(
             | Request::Facteur { .. }
             | Request::CoupDOeil { .. }
             | Request::Brouillon { .. }
+            | Request::Present
             | Request::Stop => continue,
             _ => Err(anyhow::anyhow!("le coffre est verrouillé")),
         };
@@ -404,8 +405,10 @@ fn run(
     let mut couches_min = 0u32;
     // Ses programmes occupent la carte : elle leur garde de la place (`mode_travail`).
     let mut travail = false;
-    // Dernier retour vers la carte, et les couches en RAM juste avant.
-    let mut retour_tente: Option<(Instant, u32)> = None;
+    // Ses programmes fermés : quand reprendre la carte.
+    let mut retour = Retour::default();
+    // Dernier signe de lui (un mot tapé ou dit, un message), ou fin de sa réponse à elle.
+    let mut presence = Instant::now();
     let mut esprit = crate::esprit::Suivi::new(cfg.esprit.politesse_ms);
     let mut monde = crate::monde::Suivi::default();
     let mut dernier_message: Option<Instant> = None;
@@ -528,6 +531,7 @@ fn run(
             let mut carte_vue = Instant::now();
             // Place à regarder tout de suite : contexte neuf, ou réponse qui vient de finir.
             let mut a_verifier = true;
+            let mut a_servi = false;
             let mut depuis_ouverture = 0u32;
             let mut urgence = false;
             let mut veille = Veille::default();
@@ -535,7 +539,6 @@ fn run(
             let mut copie_eveil = Instant::now();
             let mut carte_aise = 0u32;
             let mut carte_large = 0u32;
-            let mut carte_vide = 0;
             let mut sans_assistant = 0;
             let mut session = ouvrir_session(&model, &mut ctx_max)?;
             n_ctx = Some(ctx_max);
@@ -756,6 +759,9 @@ fn run(
                         carte_pleine = carte_pleine.max(1);
                     }
                 }
+                if std::mem::take(&mut a_servi) {
+                    presence = Instant::now();
+                }
                 let envie = disc.eveil.as_ref().and_then(Eveil::attente);
                 // Le second niveau a répondu à sa place : cet échange n'est pas dans le contexte.
                 let a_noter = (deleguees.is_empty() && session.ctx_used() > 0)
@@ -797,7 +803,52 @@ fn run(
                 };
                 let branche = session.acceleree() && assistant_force().is_none();
                 veille.travail = (travail_permis(spec) && !travail).then_some(PLACE_TRAVAIL);
-                let (recu, serree) = veille.attendre(rx, duree, branche, regarder);
+                let auto = spec.moe_couches_ram.is_none()
+                    && couches_forcees().is_none()
+                    && !spec.moe_on_cpu
+                    && spec.file != cfg.reflex.file;
+                let permis = auto && envie.is_none() && !retour.vain(couches_ram, Instant::now());
+                let mut revenir = None;
+                let acceleree = session.acceleree();
+                let revenue = |libre: usize| {
+                    let n = permis
+                        .then(|| {
+                            let plancher = plancher(spec);
+                            couches_de_retour(
+                                &poids,
+                                couches_ram,
+                                plancher,
+                                libre,
+                                acceleree,
+                                travail,
+                            )
+                        })
+                        .flatten();
+                    let maintenant = Instant::now();
+                    if let Some(n) = n.filter(|_| retour.voir(n, maintenant)) {
+                        tracing::info!(
+                            "place revenue : {n} couches en RAM suffiraient au lieu de \
+                             {couches_ram}, si cela dure"
+                        );
+                    }
+                    revenir = n.filter(|_| retour.pret(presence.elapsed(), maintenant));
+                    revenir.is_some()
+                };
+                let (recu, serree) = veille.attendre(rx, duree, branche, regarder, revenue);
+                if let Some(n) = revenir.filter(|_| {
+                    recu.is_err() && scans.is_empty() && !disc.a_basculer && !signaux.en_attente()
+                }) {
+                    tracing::info!(
+                        "ses programmes sont fermés : {n} couches en RAM au lieu de \
+                         {couches_ram} ; je recharge le modèle"
+                    );
+                    couches_min = n;
+                    travail = false;
+                    retour.fait(couches_ram, Instant::now());
+                    replacer = true;
+                    etat = Some(session.sauver());
+                    break;
+                }
                 if serree {
                     urgence = true;
                     carte_pleine = carte_pleine.max(1);
@@ -999,10 +1050,6 @@ fn run(
                         let moins_de = |place: usize| {
                             spec.n_gpu_layers > 0 && libre.is_some_and(|l| l < place)
                         };
-                        let auto = spec.moe_couches_ram.is_none()
-                            && couches_forcees().is_none()
-                            && !spec.moe_on_cpu
-                            && spec.file != cfg.reflex.file;
                         let au_travail = libre
                             .filter(|_| {
                                 travail_permis(spec) && auto && !travail && calme >= CALME_TRAVAIL
@@ -1018,6 +1065,7 @@ fn run(
                             );
                             travail = true;
                             couches_min = n;
+                            retour.repartie(Instant::now());
                             replacer = true;
                             etat = Some(session.sauver());
                             break;
@@ -1047,20 +1095,6 @@ fn run(
                         {
                             brancher_assistant(&engine, cfg, spec, &mut session);
                         }
-                        // Ce programme est parti : reprendre la carte, au moins en partie. Dix
-                        // minutes de suite, pour ne pas faire l'aller-retour.
-                        let vain = retour_tente
-                            .is_some_and(|(t, n)| couches_ram >= n && t.elapsed() < ENTRE_RETOURS);
-                        let retour = libre.filter(|_| auto && !vain).and_then(|l| {
-                            couches_de_retour(
-                                &poids,
-                                couches_ram,
-                                plancher(spec),
-                                l,
-                                session.acceleree(),
-                                travail,
-                            )
-                        });
                         // Mode frais : une couche de plus en RAM plutôt que de perdre l'assistant.
                         let voulu = spec.mode_frais
                             && !travail
@@ -1085,16 +1119,6 @@ fn run(
                                     embryon_llm::ram_libre(),
                                 )
                             });
-                        if let Some(n) = retour.filter(|_| carte_vide == 0) {
-                            tracing::info!(
-                                "place revenue : {n} couches en RAM suffiraient au lieu de \
-                                 {couches_ram}, si cela dure"
-                            );
-                        }
-                        carte_vide = if retour.is_some() { carte_vide + 1 } else { 0 };
-                        let revenir = retour.filter(|_| {
-                            carte_vide >= MINUTES_REPRISE && calme >= Duration::from_secs(120)
-                        });
                         let possibles = libre.and_then(|l| {
                             couches_possibles(
                                 &poids,
@@ -1110,16 +1134,12 @@ fn run(
                                 .is_some_and(|l| spec.n_ctx > 0 || !paliers_suffisent(ctx_max, l))
                             && couches_ram < COUCHES_MAX
                             && possibles.is_some())
-                            || revenir.is_some()
                             || pour_assistant.is_some()
                         {
-                            if let Some(n) = revenir {
-                                couches_min = n;
-                                travail = false;
-                                retour_tente = Some((Instant::now(), couches_ram));
-                            } else if let Some(n) = pour_assistant.or(possibles) {
+                            if let Some(n) = pour_assistant.or(possibles) {
                                 couches_min = n;
                             }
+                            retour.repartie(Instant::now());
                             tracing::info!(
                                 "place sur la carte : {libre:?} octets libres, {couches_ram} \
                                  couches en RAM ; je recharge le modèle"
@@ -1319,6 +1339,13 @@ fn run(
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 let annulee = signaux.recue(&req);
+                if matches!(
+                    req,
+                    Request::Send { .. } | Request::Brouillon { .. } | Request::Present
+                ) {
+                    presence = Instant::now();
+                    a_servi = true;
+                }
                 if matches!(req, Request::Send { .. }) {
                     derniere_activite = Instant::now();
                 }
@@ -2009,7 +2036,7 @@ fn run(
                             memory.add_avis(&question, &reponse, bon, c)?;
                             esprit.avis(&memory, &reponse, bon)?;
                         }
-                        Request::Evoluer => {}
+                        Request::Evoluer | Request::Present => {}
                         Request::Brouillon { texte, voix, lire } => {
                             if texte.trim().is_empty() {
                                 // Abandonné : le prochain message sera un autre.
@@ -2492,9 +2519,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(1).unwrap();
         let minute = Duration::from_secs(60);
-        assert_eq!(v.attendre(&rx, minute, true, || Some(0)), (Ok(1), false));
+        assert_eq!(
+            v.attendre(&rx, minute, true, || Some(0), |_| false),
+            (Ok(1), false)
+        );
         let mut v = Veille::default();
-        let (r, serree) = v.attendre(&rx, minute, true, || Some(0));
+        let (r, serree) = v.attendre(&rx, minute, true, || Some(0), |_| false);
         assert!(r.is_err() && serree && t0.elapsed() < 4 * REGARD);
     }
 

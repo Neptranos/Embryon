@@ -113,6 +113,9 @@ pub enum Request {
     /// part (la conversation n'en garde rien). Jamais envoyé par l'interface web.
     #[serde(skip_deserializing)]
     CoupDOeil { image: Vec<u8>, consigne: String },
+    /// Il commence à taper ou à parler, trop peu encore pour un [`Request::Brouillon`] : ce n'est
+    /// pas le moment de recharger le modèle.
+    Present,
     /// Ce que Jérémie a dit ou écrit jusqu'ici d'un message qu'il n'a pas fini : lu
     /// d'avance, et Embryon peut intervenir ([`Event::Intervention`]). Vide : abandonné.
     Brouillon {

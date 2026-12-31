@@ -1186,7 +1186,6 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   images après son image. La consigne ne finit plus par ces mots, et un bout recopié mot pour mot après une image est retiré.
 - Lecture pendant la frappe : elle s'arrêtait après une intervention, et n'avait lieu qu'à une pause d'une seconde. La suite
   se lit maintenant dans les deux cas, tous les 25 mots sans pause. Pas encore essayé sur la carte.
-- À l'essai, éteint : `EMBRYON_CHALEUR_LONGUES=1000` dose dès le début une lecture attendue d'au moins 1 000 tokens.
 - Moteur, colonnes vides des experts (`sauter_experts_vides`, build.rs de llama-cpp-sys-2) : à la lecture, un expert reçoit
   rarement de quoi remplir sa tuile, et le reste était calculé pour rien. Sur la carte (31/12) : ~10 % de temps et 7 à 9 %
   d'énergie en moins, 4 réponses identiques octet pour octet à température 0, contrôles des calculs sans écart. Lire les
@@ -1204,8 +1203,9 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   souvenirs d'elle ; une question précise sur lui dont la recherche ne trouve presque rien est complétée jusqu'à 6.
 - Retour après la fermeture de ses programmes (31/12) : à 8 couches en RAM avec l'assistant et 2 650 Mo libres, elle y restait.
   Le retour demandait de quoi reprendre les cinq couches d'un coup, en comptant deux fois la place de l'assistant déjà
-  branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après dix minutes de place et
-  deux minutes de silence, et le note au journal. Un retour sans effet n'est pas retenté avant une heure, et une
+  branché. Elle revient maintenant au plus bas nombre de couches qui tient (4 dans ce cas), après une minute de place
+  stable (dix d'abord, trop long pour Jérémie) et 45 s sans un mot tapé ou dit ni réponse en cours, et le note au journal.
+  L'attente double, jusqu'à dix minutes, seulement si la place repart moins d'un quart d'heure après un retour. Un retour sans effet n'est pas retenté avant une heure, et une
   seule couche à gagner ne vaut pas un rechargement. Sur la carte (une passe) : 8 → 4 couches, 37 → 62 t/s, premier mot
   2,3 → 0,6 s, rechargement de 8,5 s, conversation gardée.
 

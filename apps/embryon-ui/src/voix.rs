@@ -686,14 +686,16 @@ impl Voix {
                     .app
                     .try_state::<Arc<crate::verrou::Verrou>>()
                     .is_some_and(|v| v.est_ferme());
-                if !ferme && embryon_runtime::contexte::assez_dit(&texte) {
-                    if let Some(a) = self.agent() {
-                        a.send(Request::Brouillon {
+                if let Some(a) = self.agent().filter(|_| !ferme) {
+                    a.send(if embryon_runtime::contexte::assez_dit(&texte) {
+                        Request::Brouillon {
                             texte,
                             voix: true,
                             lire: false,
-                        });
-                    }
+                        }
+                    } else {
+                        Request::Present
+                    });
                 }
                 return;
             }

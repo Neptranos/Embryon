@@ -134,8 +134,9 @@ pub(super) const PLACE_URGENTE: usize = 700 << 20;
 pub(super) const PLACE_VOULUE: usize = 1_300 << 20;
 /// Ce que rend un palier de contexte (90 Mo mesurés de 32K à 24K, le 30/12).
 pub(super) const GAIN_PALIER: usize = 90 << 20;
-/// Minutes de suite où la place doit être là avant de la reprendre.
-pub(super) const MINUTES_ASSISTANT: u32 = 3;
+/// Minutes de suite où la place doit être là avant de rebrancher l'assistant, ou d'agrandir le
+/// contexte.
+pub(super) const MINUTES_ASSISTANT: u32 = 2;
 pub(super) const MINUTES_REPRISE: u32 = 10;
 
 /// Tailles du contexte, d'un palier à l'autre : rien n'est coupé en deux d'un coup.
@@ -215,6 +216,68 @@ const MARGE_RETOUR: usize = 100 << 20;
 /// Un retour qui n'a rien rendu n'est pas retenté avant ce temps.
 pub(super) const ENTRE_RETOURS: Duration = Duration::from_secs(60 * 60);
 
+/// Place libre stable avant de reprendre la carte, quand ses programmes sont fermés.
+const STABLE: Duration = Duration::from_secs(60);
+/// Et au plus, si la place vient de repartir plusieurs fois de suite.
+const STABLE_MAX: Duration = Duration::from_secs(10 * 60);
+/// Une place reprise moins longtemps que cela était un aller-retour.
+const ALLER_RETOUR: Duration = Duration::from_secs(15 * 60);
+/// Sans un mot de lui, tapé ou dit, ni réponse en cours : recharger prend une dizaine de secondes.
+pub(super) const SILENCE_RETOUR: Duration = Duration::from_secs(45);
+
+/// Quand reprendre la carte après la fermeture de ses programmes. Garde sa mémoire d'un
+/// chargement du modèle à l'autre.
+#[derive(Default)]
+pub(super) struct Retour {
+    /// Depuis quand la place est là, et le nombre de couches qu'elle permet.
+    vu: Option<(Instant, u32)>,
+    /// Attente rallongée après un aller-retour.
+    delai: Option<Duration>,
+    /// Dernier retour, et les couches en RAM juste avant.
+    dernier: Option<(Instant, u32)>,
+}
+
+impl Retour {
+    /// Un regard : `n`, les couches en RAM qui suffiraient. Encore plus de place : d'autres
+    /// programmes se ferment, elle attend qu'ils aient fini pour ne recharger qu'une fois.
+    /// Vrai au premier regard d'une attente.
+    pub(super) fn voir(&mut self, n: Option<u32>, maintenant: Instant) -> bool {
+        let nouveau = self.vu.is_none() && n.is_some();
+        self.vu = match (self.vu, n) {
+            (_, None) => None,
+            (Some((t, avant)), Some(n)) if n >= avant => Some((t, avant)),
+            (_, Some(n)) => Some((maintenant, n)),
+        };
+        nouveau
+    }
+
+    pub(super) fn pret(&self, silence: Duration, maintenant: Instant) -> bool {
+        silence >= SILENCE_RETOUR
+            && (self.vu).is_some_and(|(t, _)| maintenant - t >= self.delai.unwrap_or(STABLE))
+    }
+
+    /// Le retour précédent n'a rien rendu : pas de nouvel essai avant [`ENTRE_RETOURS`].
+    pub(super) fn vain(&self, couches: u32, maintenant: Instant) -> bool {
+        (self.dernier).is_some_and(|(t, n)| couches >= n && maintenant - t < ENTRE_RETOURS)
+    }
+
+    pub(super) fn fait(&mut self, avant: u32, maintenant: Instant) {
+        self.vu = None;
+        self.dernier = Some((maintenant, avant));
+    }
+
+    /// Des couches repartent en mémoire vive. Juste après un retour, c'était un aller-retour : le
+    /// prochain attend deux fois plus. Sinon, de nouveau une minute.
+    pub(super) fn repartie(&mut self, maintenant: Instant) {
+        self.vu = None;
+        self.delai = (self.dernier)
+            .filter(|(t, _)| maintenant - *t < ALLER_RETOUR)
+            .map(|_| (self.delai.unwrap_or(STABLE) * 2).min(STABLE_MAX));
+        // Elle a bien rendu de la place : ce retour-là n'était pas vain.
+        self.dernier = None;
+    }
+}
+
 /// Surveille la place pendant qu'elle attend : quand Jérémie ouvre un programme, elle en rend en
 /// quelques secondes. Un seul regard sous le seuil peut être une pointe ; deux de suite, non.
 #[derive(Default)]
@@ -257,13 +320,14 @@ impl Veille {
     }
 
     /// Attend une demande, au plus `duree`, en regardant la place. Rend la main avant si elle
-    /// manque (`true`).
+    /// manque (`true`), ou si `revenue` dit qu'il est temps de la reprendre.
     pub(super) fn attendre<T>(
         &mut self,
         rx: &std::sync::mpsc::Receiver<T>,
         duree: Duration,
         assistant: bool,
         libre: impl Fn() -> Option<usize>,
+        mut revenue: impl FnMut(usize) -> bool,
     ) -> (Result<T, RecvTimeoutError>, bool) {
         let fin = Instant::now() + duree;
         loop {
@@ -272,10 +336,11 @@ impl Veille {
                 Err(RecvTimeoutError::Timeout) => {}
                 r => return (r, false),
             }
-            if libre().is_some_and(|l| self.voir(l, assistant, Instant::now())) {
+            let libre = libre();
+            if libre.is_some_and(|l| self.voir(l, assistant, Instant::now())) {
                 return (Err(RecvTimeoutError::Timeout), true);
             }
-            if Instant::now() >= fin {
+            if libre.is_some_and(&mut revenue) || Instant::now() >= fin {
                 return (Err(RecvTimeoutError::Timeout), false);
             }
         }
@@ -433,6 +498,43 @@ mod tests {
         // En mode travail, tout ou rien.
         assert_eq!(retour(7, 2_800, false, true), None);
         assert_eq!(retour(7, 3_100, false, true), Some(3));
+    }
+
+    /// Ses programmes fermés, elle reprend sa vitesse en une minute, sans aller-retour sans fin.
+    #[test]
+    fn elle_revient_vite_sans_va_et_vient() {
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        let calme = SILENCE_RETOUR;
+        let mut r = Retour::default();
+        assert!(r.voir(Some(5), t0) && !r.voir(Some(5), s(10)));
+        // Il écrit, ou la place n'est pas encore stable.
+        assert!(!r.pret(calme, s(50)) && !r.pret(Duration::from_secs(10), s(70)));
+        assert!(r.pret(calme, s(60)));
+        // Un autre programme se ferme : tout reprendre d'un coup. Une petite baisse ne compte pas.
+        r.voir(Some(3), s(60));
+        r.voir(Some(4), s(80));
+        assert!(!r.pret(calme, s(110)) && r.pret(calme, s(120)));
+        // La place repart avant la fin : tout recommence.
+        r.voir(None, s(121));
+        r.voir(Some(3), s(122));
+        assert!(!r.pret(calme, s(150)));
+        // Revenue, puis un programme rouvert aussitôt : deux minutes, puis quatre, dix au plus.
+        let mut t = 200;
+        for attente in [120, 240, 480, 600, 600] {
+            r.fait(8, s(t));
+            assert!(r.vain(8, s(t + 60)) && !r.vain(3, s(t + 60)));
+            r.repartie(s(t + 60));
+            assert!(!r.vain(8, s(t + 61)));
+            r.voir(Some(3), s(t + 100));
+            assert!(!r.pret(calme, s(t + 99 + attente)) && r.pret(calme, s(t + 100 + attente)));
+            t += 1_000;
+        }
+        // Rouvert bien plus tard : de nouveau une minute.
+        r.fait(8, s(t));
+        r.repartie(s(t + 1_000));
+        r.voir(Some(3), s(t + 1_100));
+        assert!(r.pret(calme, s(t + 1_160)));
     }
 
     #[test]

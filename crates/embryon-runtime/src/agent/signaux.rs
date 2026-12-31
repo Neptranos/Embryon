@@ -33,6 +33,7 @@ impl Signaux {
                 | Request::Facteur { .. }
                 | Request::CoupDOeil { .. }
                 | Request::Brouillon { .. }
+                | Request::Present
         )
     }
 
