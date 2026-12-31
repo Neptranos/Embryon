@@ -576,8 +576,11 @@ fn run(
                             .into(),
                     })
                 };
+                // Étalée tant qu'il n'a rien demandé : 10 721 tokens d'une traite montaient à 93 °C.
+                session.sans_attente(signaux.debut_fond());
                 let r =
                     crate::preparation::ouvrir(&mut session, &memory, &coffre, &path, &prevenir);
+                session.sans_attente(false);
                 match r {
                     Ok(()) => {
                         crate::preparation::garder(&mut session, &memory, &coffre, &path);
@@ -1746,7 +1749,11 @@ fn run(
                                 )?
                             };
                             disc.donne.voir(session.ctx_used());
-                            let answer = disc.au_propre(&answer);
+                            let mut answer = disc.au_propre(&answer);
+                            if answer.trim().is_empty() && !stats.interrompue {
+                                // Un son seul : sans trace, cet échange serait oublié.
+                                answer = SON_SANS_MOTS.into();
+                            }
                             contexte::ranger_poses(
                                 &memory,
                                 conversation,

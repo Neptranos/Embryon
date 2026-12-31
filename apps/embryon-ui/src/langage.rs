@@ -314,7 +314,7 @@ fn ranger_noms(v: Value, ignores: &mut Vec<String>) -> Value {
 pub fn geste_de(args: &Map<String, Value>) -> anyhow::Result<(Geste, Vec<String>)> {
     let mut ignores = Vec::new();
     let v = match args.get("geste") {
-        Some(Value::String(s)) => serde_json::from_str(s)
+        Some(Value::String(s)) => embryon_core::json::lire(s)
             .map_err(|e| anyhow::anyhow!("« geste » n'est pas un JSON lisible ({e}) : {FORME}"))?,
         Some(v) => v.clone(),
         None => {

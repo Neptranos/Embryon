@@ -1176,12 +1176,19 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
     dans le contexte n'est plus répété, un court renvoi suffit. Contexte refait : tout est redonné. Ajoutés ensuite, pas encore
     mesurés sur la carte : date entière une fois par jour puis l'heure seule, état d'esprit seulement s'il change.
   - Départ en douceur (`EMBRYON_CHALEUR_DEPART`, « 2,20 », `0` l'éteint) : repos courts pendant le premier lot d'une lecture
-    attendue de plus de 100 tokens. À l'essai, `EMBRYON_CHALEUR_COURTES=55` l'étend aux lectures de 32 à 100 tokens dès 55 °C.
+    attendue de plus de 100 tokens. Dès 55 °C, il vaut aussi pour
+    32 à 100 tokens (`EMBRYON_CHALEUR_COURTES`, `0` l'éteint) : 0 pic après dix sons contre 7, premier mot 3,1 → 3,4 s.
   Le journal dit de quoi chaque message est fait (« à lire : … tokens »), sans aucun mot.
 - Après chaque son, une seconde lecture (~96 tokens, jusqu'à 89 °C) : le modèle doit lire le résultat de l'outil avant
   d'écrire. Elle se fait déjà pendant que le son joue. Le résultat est réduit au # du son et à la demande, coupée à 120
   caractères.
-- Relecture à la fermeture : personne n'attend, elle est étalée.
+- Relecture à la fermeture : personne n'attend, elle est étalée (91 → 61 °C, même durée). Au lancement aussi : 10 721 tokens
+  sont relus une seule fois après une mise à jour du programme, car l'état gardé dépend de sa version (`preparation.rs`).
+- Un son demandé « sans rien dire d'autre » : son silence passait pour une réponse vide, et la relance « il n'a rien reçu »
+  lui faisait croire que le son avait échoué. Le silence est maintenant une réponse, gardée « ♪ » dans la conversation ; dans
+  le doute, la relance dit que le son a été entendu et la laisse se taire.
+- Appels d'outils : des fermetures en trop après une valeur complète sont ignorées (`embryon-core/src/json.rs`). Une
+  accolade qui ferme trop tôt perdait les arguments suivants en silence : l'appel est refusé, avec la raison.
 - « Que sais-tu de moi ? » : aucun souvenir ne ressemble à la question, la recherche en donnait un sur cinq. Une question
   large sur lui reçoit jusqu'à 12 souvenirs, les plus importants puis les plus récents (`apercu.rs`), sans humeurs ni
   souvenirs d'elle ; une question précise sur lui dont la recherche ne trouve presque rien est complétée jusqu'à 6.

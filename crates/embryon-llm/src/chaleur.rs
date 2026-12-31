@@ -72,6 +72,9 @@ const DOSE: &str = "2,45";
 /// Premier lot d'une lecture attendue : 0,3 s de plus avec 30 couches. Mesuré le 31/12 avec les
 /// messages allégés : 9 pics au-dessus de 80 °C sur dix messages, contre 13.
 const DEPART: &str = "2,20";
+/// Dès cette température, le résultat d'un son (~60 tokens) part en douceur aussi. Mesuré le 31/12 :
+/// aucun pic après dix sons, contre 7, pour 0,3 s de plus. « 0 » l'éteint.
+const TIEDE: i32 = 55;
 
 /// Une lecture dosée : un repos toutes les quelques couches du modèle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,7 +232,7 @@ struct Garde {
     dose: Option<Dose>,
     /// Départ en douceur : repos du premier lot d'une lecture attendue.
     depart: Option<Dose>,
-    /// À l'essai : départ en douceur aussi pour une lecture très courte, dès cette température.
+    /// Départ en douceur aussi pour une lecture très courte, dès cette température.
     courtes: Option<i32>,
     en_depart: AtomicBool,
     /// La lecture en cours est dosée.
@@ -316,8 +319,8 @@ pub fn surveiller_avec(
                 Err(_) => lire_dose(DEPART),
             },
             courtes: std::env::var("EMBRYON_CHALEUR_COURTES")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
+                .map_or(Some(TIEDE), |v| v.trim().parse().ok())
+                .filter(|c| *c > 0),
             en_depart: AtomicBool::new(false),
             dosee: AtomicBool::new(false),
             muette: AtomicBool::new(false),

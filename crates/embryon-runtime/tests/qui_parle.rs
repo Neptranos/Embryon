@@ -172,3 +172,63 @@ fn elle_dit_ce_qu_elle_sait_de_lui() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// « Un son, sans rien dire d'autre » : après le son, elle se tait, ou ne prétend pas avoir échoué.
+#[test]
+#[ignore = "demande un vrai modèle"]
+fn un_son_seul_lui_suffit() -> anyhow::Result<()> {
+    use embryon_llm::{ParamType, ToolParam, ToolSpec};
+    let engine = Engine::new(false)?;
+    let modele = engine.load(
+        std::env::var("EMBRYON_ESSAI_MODELE")?.as_ref(),
+        &LoadOptions {
+            n_gpu_layers: 0,
+            ..LoadOptions::default()
+        },
+    )?;
+    let systeme = "Tu es Embryon, une intelligence artificielle. Tu parles français, au féminin, en tutoyant.";
+    let son = ToolSpec::new(
+        contexte::OUTIL_SON,
+        "Joue un son sans mots que tu inventes, pour t'exprimer.",
+        vec![ToolParam::required(
+            "geste",
+            ParamType::String,
+            "le son, décrit en quelques mots",
+        )],
+    );
+    let (mut tues, mut sons) = (0, 0);
+    for dit in [
+        "Fais-moi un son doux, sans rien dire d'autre.",
+        "Réponds-moi seulement par un son.",
+        "Joue ta joie, sans parler.",
+    ] {
+        assert!(contexte::sans_paroles(dit));
+        for _ in 0..2 {
+            let o = SessionOptions {
+                n_ctx: 4096,
+                ..SessionOptions::default()
+            };
+            let mut s = modele.chat(&o, systeme, 1.0)?;
+            s.preparer(systeme, std::slice::from_ref(&son), Vec::new(), 0);
+            s.set_direct(true);
+            s.ask(
+                &format!("{dit}\n\n{}", contexte::NOTE_SONS),
+                120,
+                |_: &str| {},
+            )?;
+            let Some(a) = s.take_tool_call() else {
+                continue;
+            };
+            sons += 1;
+            s.attendre_reponse(true, false);
+            let fait =
+                serde_json::json!({ "statut": "joué (#a1b2c3)", "consigne": contexte::SON_SEUL });
+            let (r, _) = s.tool_response(&a.name, &fait, None, 60, |_: &str| {})?;
+            println!("{dit} → « {} »", r.replace('\n', " "));
+            tues += u32::from(r.trim().is_empty());
+            assert!(!r.contains("échou"), "{r}");
+        }
+    }
+    println!("{tues} silences après {sons} sons");
+    Ok(())
+}

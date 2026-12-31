@@ -230,6 +230,8 @@ pub struct ChatSession<'m> {
     annonce: String,
     /// Appel d'outil écrit par le modèle et pas encore traité.
     pending_call: Option<ToolCall>,
+    /// Pourquoi le dernier appel d'outil n'a pas pu être lu.
+    appel_illisible: Option<String>,
     /// Famille du modèle : format de conversation.
     famille: Famille,
     /// Signal d'arrêt, regardé à chaque token écrit.
@@ -333,6 +335,7 @@ impl<'e> Model<'e> {
             outils: Vec::new(),
             annonce: String::new(),
             pending_call: None,
+            appel_illisible: None,
             stop: None,
             amorce: Vec::new(),
             reflexion: 0,
@@ -658,6 +661,7 @@ impl<'m> ChatSession<'m> {
         self.close_pending = etat.close_pending;
         self.entre_tours = etat.entre_tours;
         self.pending_call = None;
+        self.appel_illisible = None;
         Ok(())
     }
 
@@ -764,6 +768,7 @@ impl<'m> ChatSession<'m> {
         self.close_pending = false;
         self.entre_tours = false;
         self.pending_call = None;
+        self.appel_illisible = None;
         // Un contexte neuf déclare tous ses outils en tête.
         self.annonce.clear();
         self.sampler.reset();
@@ -795,6 +800,11 @@ impl<'m> ChatSession<'m> {
     /// [`tool_response`](Self::tool_response).
     pub fn take_tool_call(&mut self) -> Option<ToolCall> {
         self.pending_call.take()
+    }
+
+    /// Pourquoi l'appel d'outil qu'il vient d'écrire est perdu, s'il l'est.
+    pub fn prendre_appel_illisible(&mut self) -> Option<String> {
+        self.appel_illisible.take()
     }
 
     /// Donne au modèle le résultat d'un outil (et éventuellement des images, par
@@ -837,6 +847,7 @@ impl<'m> ChatSession<'m> {
     ) -> Result<(String, GenStats)> {
         let clos = self.famille.resultat_clos(nom, resultat);
         self.pending_call = None;
+        self.appel_illisible = None;
         self.close_pending = true;
         let text = clos + &self.turn_text(user);
         self.eval_text(text, max_tokens, on_text)
@@ -1785,7 +1796,11 @@ impl<'m> ChatSession<'m> {
                             self.pending_call = Some(c);
                             called = true;
                         }
-                        Err(e) => tracing::warn!("appel d'outil ignoré : {e:#}"),
+                        Err(e) => {
+                            // Sans son texte : il peut contenir ses mots.
+                            tracing::warn!("appel d'outil illisible, ignoré");
+                            self.appel_illisible = Some(format!("{e:#}"));
+                        }
                     }
                     // Le jeton de fermeture entre dans le cache ; la réponse de
                     // l'outil suivra dans le même tour.

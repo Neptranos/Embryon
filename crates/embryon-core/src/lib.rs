@@ -6,6 +6,7 @@ pub mod adl;
 pub mod approbation;
 pub mod carte;
 pub mod config;
+pub mod json;
 pub mod reglages;
 
 pub use approbation::{Approbations, Demande};

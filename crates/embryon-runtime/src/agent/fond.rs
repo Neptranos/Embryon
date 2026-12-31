@@ -19,6 +19,9 @@ pub(super) fn note_date() -> String {
     )
 }
 
+/// Ce que garde la conversation d'une réponse faite d'un son, sans un mot.
+pub(super) const SON_SANS_MOTS: &str = "♪";
+
 /// Numéros des réponses qu'Embryon commence d'elle-même, loin de ceux des messages.
 pub(super) const SUITES: u64 = 1 << 50;
 

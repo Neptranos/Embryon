@@ -53,7 +53,7 @@ impl Geste {
     /// réglages que pour sa lumière, plus `duree_s`, `x`, `y` (écart en rayons) et
     /// `onde`. Tout est ramené dans le cadre ; renvoie aussi les remarques.
     pub fn lire(texte: &str) -> Result<(Geste, Vec<String>), String> {
-        let v: Value = serde_json::from_str(texte.trim())
+        let v: Value = embryon_core::json::lire(texte.trim())
             .map_err(|e| format!("étapes illisibles (tableau JSON attendu) : {e}"))?;
         let liste = v
             .as_array()
