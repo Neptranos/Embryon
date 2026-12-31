@@ -1118,3 +1118,15 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Seuil de l'assistant : sur la carte (cbfa49e), il restait à 40 %, la valeur par défaut, car un assistant qui réussit ne
   laisse aucun pas sans devinette à mesurer. Seize sont faits exprès au début, puis huit tous les 512.
 - Même essai : 7 926 mots sur 8 000, 59 à 63 tokens/s jusqu'à 23 467 tokens, « la suite » entre 66 et 78 °C.
+
+### De qui parle un souvenir, et lectures que personne n'attend (31/12)
+
+- Après une naissance, « comment est-ce que je m'appelle ? » recevait « Je m'appelle Embryon » une fois sur cinq. Ses deux
+  premiers souvenirs disent « je » pour elle, mêlés à ceux de « l'utilisateur » et à ce qu'il note lui-même en « je ».
+  Reproduit avec Gemma E2B sur neuf questions dans les deux sens : « tu habites dans un ordinateur », par exemple.
+- Les souvenirs fournis sont maintenant en deux parties, « Sur toi, Embryon » puis « Sur lui », avec son prénom à la
+  place de « l'utilisateur ». Rien ne change dans le coffre : les naissances déjà faites en profitent.
+- E2B : 14 justes sur 18 avant, 24 sur 27 après (« quel est mon travail » reste raté par ce petit modèle). Épreuve à
+  refaire avec le 26B : `cargo test --release -p embryon-runtime --test qui_parle -- --ignored --nocapture`.
+- Ce qu'elle fait d'elle-même (explorer pendant l'éveil, ranger, relire au calme) se lisait à fond sous 80 °C.
+  C'est maintenant étalé (`sans_attente`), et un message qui arrive rend sa vitesse à la lecture. Pas mesuré.

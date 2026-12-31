@@ -277,6 +277,8 @@ pub struct ChatSession<'m> {
     d_avance: bool,
     /// Le prochain message est une note du programme, au milieu d'un long texte.
     enchaine: bool,
+    /// Voir `sans_attente`.
+    seule: bool,
     /// Voir `garder_libre` : octets à laisser, dernier regard, et s'il était déjà sous le seuil.
     a_garder: usize,
     place_vue: Instant,
@@ -350,6 +352,7 @@ impl<'e> Model<'e> {
             a_part: false,
             d_avance: false,
             enchaine: false,
+            seule: false,
             a_garder: 0,
             place_vue: Instant::now(),
             place_basse: false,
@@ -1024,7 +1027,7 @@ impl<'m> ChatSession<'m> {
         let note = std::mem::take(&mut self.enchaine) && tokens.len() <= self.n_batch;
         let mut travail = if note {
             Travail::Avance(usize::MAX)
-        } else if self.d_avance || (self.a_part && self.stop.is_some()) {
+        } else if self.d_avance || self.seule || (self.a_part && self.stop.is_some()) {
             Travail::Avance(tokens.len())
         } else {
             Travail::Lecture(tokens.len())
@@ -1131,6 +1134,12 @@ impl<'m> ChatSession<'m> {
         });
         self.d_avance = false;
         r
+    }
+
+    /// Personne n'attend ce qu'elle lit maintenant (elle agit d'elle-même, ou range) : la lecture
+    /// s'étale sans rien afficher. Un message qui arrive lui rend sa vitesse (`chaleur::presser`).
+    pub fn sans_attente(&mut self, seule: bool) {
+        self.seule = seule;
     }
 
     /// Voir `enchaine`.

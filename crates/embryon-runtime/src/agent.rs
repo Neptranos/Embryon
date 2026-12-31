@@ -638,6 +638,7 @@ fn run(
                     disc.ceder = Some(Arc::clone(&signaux.arret));
                     session.set_stop(disc.ceder.clone());
                     disc.dit.clear();
+                    session.sans_attente(true);
                     let r = disc.repondre(
                         &mut session,
                         &mut vision,
@@ -650,6 +651,7 @@ fn run(
                     );
                     disc.silence_permis = false;
                     disc.ceder = None;
+                    session.sans_attente(false);
                     session.set_stop(Some(Arc::clone(&signaux.stop)));
                     match r {
                         Ok((texte, stats)) => {
@@ -768,6 +770,8 @@ fn run(
                     urgence = true;
                     carte_pleine = carte_pleine.max(1);
                 }
+                // Temps mort : relire ou ranger peut prendre son temps.
+                session.sans_attente(recu.is_err());
                 let req = match recu {
                     Ok(r) => r,
                     Err(RecvTimeoutError::Timeout) => {
@@ -1401,7 +1405,12 @@ fn run(
                                     .take()
                                     .filter(|(_, t)| t.elapsed() < Duration::from_secs(180))
                                     .map_or_else(note_date, |(e, _)| e),
-                                souvenirs::with_context(&text, &found, &extracts)
+                                souvenirs::with_context(
+                                    &text,
+                                    &found,
+                                    &extracts,
+                                    &disc.consigne("Jérémie")
+                                )
                             );
                             if let Some(i) = &intervention {
                                 prompt.push_str(&format!(

@@ -624,6 +624,15 @@ pub fn decouvrir(
     ecrire(m, &n)
 }
 
+/// Début des souvenirs qu'elle écrit sur elle-même.
+const RECIT: &str = "Ma naissance, le ";
+const COMPRIS: &str = "Ce que j'ai compris en m'éveillant : ";
+
+/// Ce souvenir est-il d'elle, sur elle ? « Je » y est elle, et non la personne qui lui parle.
+pub fn d_elle(souvenir: &str) -> bool {
+    souvenir.starts_with(RECIT) || souvenir.starts_with(COMPRIS)
+}
+
 /// Elle écrit son premier souvenir et la naissance se termine. À appeler quand elle l'a
 /// choisi ([`Pas::finie`]) ou, au plus tard, avant sa première nuit. `echanges` : la
 /// conversation de ce premier jour. Une réponse vide laisse la naissance ouverte.
@@ -659,7 +668,7 @@ années. Garde ce qui a compté pour toi, sans rien inventer. Réponds seulement
     let nee_le = n.nee_le.unwrap_or(quand);
     let id = m.add_memory(
         MemoryKind::Fait,
-        &format!("Ma naissance, le {} : {recit}", nee_le.format("%d/%m/%Y")),
+        &format!("{RECIT}{} : {recit}", nee_le.format("%d/%m/%Y")),
         5,
         None,
         None,
@@ -673,10 +682,7 @@ années. Garde ce qui a compté pour toi, sans rien inventer. Réponds seulement
         format!("{quoi} : {}", pas::couper(t, 200))
     }));
     if !compris.is_empty() {
-        let texte = format!(
-            "Ce que j'ai compris en m'éveillant : {}",
-            compris.join(" ; ")
-        );
+        let texte = format!("{COMPRIS}{}", compris.join(" ; "));
         m.add_memory(MemoryKind::Fait, &texte, 5, None, None)?;
     }
     let mut n = etat(m)?.unwrap_or(n);
@@ -799,6 +805,8 @@ mod tests {
         let souvenirs = m.list_memories(10).unwrap();
         // Le récit, et ce qu'elle a compris.
         assert_eq!(souvenirs.len(), 2);
+        assert!(souvenirs.iter().all(|s| d_elle(&s.content)));
+        assert!(!d_elle("Je suis jardinier dans un parc."));
         let recit = souvenirs.iter().find(|s| s.id == id).unwrap();
         assert!(recit.content.contains("27/12/2026"));
         assert_eq!(n().invite(), None);

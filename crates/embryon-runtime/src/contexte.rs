@@ -508,7 +508,7 @@ pub fn question_sur_lui(texte: &str) -> bool {
 /// Jointe à une telle question.
 pub const NOTE_JE: &str =
     "\n\n(Pour toi : c'est Jérémie qui parle. « Je », « moi » et « mon », dans son message, c'est \
-     Jérémie, pas toi.)";
+     Jérémie, pas toi. Réponds avec ce que tu sais de Jérémie, et dis-lui « tu ».)";
 
 /// Et quand elle sait comment il s'appelle : « Comment je m'appelle ? » lui faisait donner le sien.
 pub const NOTE_NOMS: &str = "\n\n(Pour toi : son prénom est Jérémie ; le tien est Embryon.)";
