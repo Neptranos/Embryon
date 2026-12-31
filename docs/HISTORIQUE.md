@@ -1142,7 +1142,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - `core.mode_travail`, ÉTEINT (essai : `EMBRYON_TRAVAIL=1`) : un programme peut prendre 2 Go en moins de 6 s, bien plus vite
   qu'un rechargement (~11 s). Dès que ses programmes laissent moins de 1 100 Mo, et après 20 s de silence, elle passe à 7
   couches en RAM sans assistant : ~1,7 Go rendus d'avance (calculé). Elle revient après dix minutes de place retrouvée.
-  La conversation est gardée. Estimation : 41 à 43 tokens/s au lieu de 62. Rien de mesuré.
+  La conversation est gardée. Mesuré : 38,8 tokens/s au lieu de 59,4 et 1 565 Mo
+  de carte rendus (MESURES.md). Le passage d'un mode à l'autre, avec de vrais programmes, reste à essayer.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 
