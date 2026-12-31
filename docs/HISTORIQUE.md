@@ -1182,6 +1182,11 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - Après chaque son, une seconde lecture (~96 tokens, jusqu'à 89 °C) : le modèle doit lire le résultat de l'outil avant
   d'écrire. Elle se fait déjà pendant que le son joue. Le résultat est réduit au # du son et à la demande, coupée à 120
   caractères.
+- « ![un œil…]( de l'éveil), affiché en grand, au plus près de ce qu'il dit. » (31/12) : elle avait recopié la consigne des
+  images après son image. La consigne ne finit plus par ces mots, et un bout recopié mot pour mot après une image est retiré.
+- Lecture pendant la frappe : elle s'arrêtait après une intervention, et n'avait lieu qu'à une pause d'une seconde. La suite
+  se lit maintenant dans les deux cas, tous les 25 mots sans pause. Pas encore essayé sur la carte.
+- À l'essai, éteint : `EMBRYON_CHALEUR_LONGUES=1000` dose dès le début une lecture attendue d'au moins 1 000 tokens.
 - Moteur, colonnes vides des experts (`sauter_experts_vides`, build.rs de llama-cpp-sys-2) : à la lecture, un expert reçoit
   rarement de quoi remplir sa tuile, et le reste était calculé pour rien. Sur la carte (31/12) : ~10 % de temps et 7 à 9 %
   d'énergie en moins, 4 réponses identiques octet pour octet à température 0, contrôles des calculs sans écart. Lire les

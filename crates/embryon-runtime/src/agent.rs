@@ -2018,9 +2018,7 @@ fn run(
                             }
                             // Une fois par message suffit ; un début plus complet suit déjà
                             // (`annulee`) ; une réponse déléguée manque encore au contexte.
-                            if !cfg.fenetre.interventions
-                                || annulee
-                                || intervenue.is_some()
+                            if annulee
                                 || !deleguees.is_empty()
                                 || !contexte::assez_dit(&texte)
                                 || !signaux.debut_fond()
@@ -2037,7 +2035,9 @@ fn run(
                             let debut = &entete.as_ref().expect("posé juste avant").0;
                             let t0 = Instant::now();
                             let debut = format!("{debut}\n\n{}", texte.trim());
-                            if lire {
+                            // Une intervention par message, mais la suite se lit toujours : sans
+                            // cela, tout ce qu'il ajoutait était relu à l'envoi.
+                            if lire || intervenue.is_some() || !cfg.fenetre.interventions {
                                 return session.lire_d_avance(&debut, &signaux.arret);
                             }
                             let avis =

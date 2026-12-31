@@ -234,6 +234,8 @@ struct Garde {
     depart: Option<Dose>,
     /// Départ en douceur aussi pour une lecture très courte, dès cette température.
     courtes: Option<i32>,
+    /// À l'essai, éteint : une lecture attendue d'au moins tant de tokens est dosée dès le début.
+    longues: Option<usize>,
     en_depart: AtomicBool,
     /// La lecture en cours est dosée.
     dosee: AtomicBool,
@@ -321,6 +323,10 @@ pub fn surveiller_avec(
             courtes: std::env::var("EMBRYON_CHALEUR_COURTES")
                 .map_or(Some(TIEDE), |v| v.trim().parse().ok())
                 .filter(|c| *c > 0),
+            longues: std::env::var("EMBRYON_CHALEUR_LONGUES")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|n| *n > 0),
             en_depart: AtomicBool::new(false),
             dosee: AtomicBool::new(false),
             muette: AtomicBool::new(false),
@@ -545,6 +551,7 @@ pub(crate) fn souffler(stop: Option<&AtomicBool>, travail: Travail) {
     let dosee = match travail {
         Travail::Lecture(n) => {
             n > TRES_COURTE && (degres >= DEJA_CHAUDE.min(seuil()) || encore() || en_route())
+                || g.longues.is_some_and(|l| n >= l)
         }
         Travail::Avance(n) => n >= MINUSCULE,
         Travail::Suite => g.dosee.load(Ordering::SeqCst) || en_route(),

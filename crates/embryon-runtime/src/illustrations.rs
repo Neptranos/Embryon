@@ -9,7 +9,7 @@ pub const CONSIGNES: &str = "Images : tu peux illustrer tes réponses toi-même,
 sans outil. Quel que soit le sujet, demande-toi ce qu'il gagnerait à voir, et montre-le sans \
 qu'il ait à le demander ; si une image n'apporte rien, n'en mets pas. Une seule suffit presque \
 toujours : un symbole, ou un dessin.\n\
-- Symbole : ![ce qu'il montre](un émoji), affiché en grand, au plus près de ce qu'il dit.\n\
+- Symbole, placé au plus près de ce qu'il dit et affiché en grand : ![ce qu'il montre](un émoji)\n\
 - Dessin, quand voir fait mieux comprendre qu'un texte (un mécanisme, un lieu, des étapes, des \
 quantités à comparer, une ambiance…) : un bloc ```svg, affiché pendant que tu l'écris. Commence \
 par <svg viewBox=\"0 0 640 H\">, H étant la hauteur utile, et un <title>, sans fond : la fenêtre est sombre, prends des \
@@ -62,8 +62,20 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool, oral: bool
                         dites.push(dit);
                     }
                     reste = &apres[n..];
+                    let recopie = consigne_recopiee(reste);
+                    reste = &reste[recopie..];
                 }
                 None => {
+                    // Une vraie image, puis la consigne recopiée avec elle.
+                    let fin = (avant.ends_with('!').then(|| apres.find(')')).flatten())
+                        .map(|f| (f + 1, consigne_recopiee(&apres[f + 1..])))
+                        .filter(|(f, n)| *n > 0 && apres[..*f].contains("]("));
+                    if let Some((f, n)) = fin {
+                        change = true;
+                        out.push_str(&apres[..f]);
+                        reste = &apres[f + n..];
+                        continue;
+                    }
                     out.push('[');
                     reste = &apres[1..];
                 }
@@ -78,6 +90,31 @@ pub fn sans_image_decrite(texte: &str, connue: &dyn Fn(&str) -> bool, oral: bool
     } else {
         out.trim().to_owned()
     }
+}
+
+/// Combien d'octets au début de `t` recopient la consigne des images, mot pour mot (au moins quatre
+/// mots) : « ![un œil](…), affiché en grand, au plus près de ce qu'il dit. » (31/12).
+fn consigne_recopiee(t: &str) -> usize {
+    // L'ancienne tournure, qu'une conversation gardée peut encore lui souffler.
+    const AVANT: &str = ", affiché en grand, au plus près de ce qu'il dit.";
+    let ligne = t.lines().next().unwrap_or_default().trim_end();
+    let mut fins: Vec<usize> = ligne
+        .char_indices()
+        .filter(|(_, c)| c.is_whitespace())
+        .map(|(i, _)| i)
+        .collect();
+    fins.push(ligne.len());
+    (fins.into_iter().rev())
+        .find(|&f| {
+            let debut = ligne[..f].trim_start();
+            debut
+                .split_whitespace()
+                .filter(|m| m.contains(char::is_alphanumeric))
+                .count()
+                >= 4
+                && (AVANT.contains(debut) || CONSIGNES.contains(debut))
+        })
+        .unwrap_or(0)
 }
 
 /// `t` commence par « [image : … ] » ou un mot pour elle-même, sans lien derrière : la
@@ -203,6 +240,32 @@ mod tests {
             f("Notes : [a, b] et [notes](https://b.fr)"),
             "Notes : [a, b] et [notes](https://b.fr)"
         );
+    }
+
+    #[test]
+    fn la_consigne_recopiee_ne_s_affiche_pas() {
+        let suite = ", affiché en grand, au plus près de ce qu'il dit.";
+        assert_eq!(
+            f(&format!(
+                "Bonjour.\n\n![un œil entrouvert…]( de l'éveil){suite}"
+            )),
+            "Bonjour."
+        );
+        assert_eq!(
+            f(&format!("Oui ![un œil](👁){suite} Et toi ?")),
+            "Oui ![un œil](👁) Et toi ?"
+        );
+        assert_eq!(
+            f("![a](🌙) - Rien d'autre ne s'affiche ici"),
+            "![a](🌙) ici"
+        );
+        // Une vraie phrase après une image reste entière.
+        for t in [
+            "![un œil](👁), et je te regarde.",
+            "Il est affiché en grand, au plus près de ce qu'il dit.",
+        ] {
+            assert_eq!(f(t), t);
+        }
     }
 
     #[test]
