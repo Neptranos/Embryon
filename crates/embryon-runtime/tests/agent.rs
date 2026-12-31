@@ -507,6 +507,41 @@ fn apres_une_panne_la_discussion_reprend() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Un autre programme remplit la carte pendant qu'elle répond : la fenêtre reste ouverte, elle
+/// recharge son modèle, et rien de la conversation n'est perdu.
+#[test]
+fn carte_pleine_en_pleine_reponse() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("carte-pleine");
+    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    e.envoyer(1, "Bonjour.");
+    e.reponse(1);
+    embryon_llm::panne::simuler(3);
+    e.envoyer(2, "Raconte ta journée.");
+    let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+    match v.last() {
+        Some(Event::Echec { id: 2, message }) => assert!(message.contains("plus de place")),
+        e => panic!("{e:?}"),
+    }
+    // Dès le message suivant, elle répond, avec tout ce qui a été dit avant.
+    e.envoyer(3, "Reprends.");
+    e.reponse(3);
+    e.agent.send(Request::ListConversations { query: None });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
+    let Some(Event::Conversations { courante, .. }) = v.last() else {
+        unreachable!()
+    };
+    e.agent.send(Request::OpenConversation { id: *courante });
+    let v = e.jusqu_a(|e| matches!(e, Event::Conversation { .. }));
+    let Some(Event::Conversation { messages, .. }) = v.last() else {
+        unreachable!()
+    };
+    assert_eq!(messages.len(), 6);
+    assert!(!embryon_llm::panne::survenue());
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn fermer_sans_mot_de_passe() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());

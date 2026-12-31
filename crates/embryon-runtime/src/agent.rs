@@ -334,6 +334,12 @@ fn run(
     // Dernier silence où la conversation a été reprise d'avance : une fois par silence.
     let mut repris_au: Option<Instant> = None;
     let mut reactions_de_suite = 0;
+    // Calculs refusés par la carte depuis sa dernière réponse, et panne à simuler pour un essai :
+    // nombre de calculs après le début de son premier message.
+    let mut pannes = 0u32;
+    let mut panne_simulee: Option<i32> = std::env::var("EMBRYON_PANNE")
+        .ok()
+        .and_then(|v| v.parse().ok());
     // Elle s'est interrompue pour lui laisser la place.
     let mut elle_a_cede = false;
     // Sa phrase remplacée par la suivante avant d'être lue : « Fais plutôt… » « …en une phrase ».
@@ -432,6 +438,8 @@ fn run(
             .unwrap_or_default();
         let mut ctx_max = n_ctx.unwrap_or_else(|| model.taille_contexte(spec.n_ctx));
         disc.reflexion = spec.reflexion as usize;
+        // Notée en fermant l'ancien contexte : déjà réparée.
+        embryon_llm::panne::prendre();
 
         if premier {
             emit(Event::Ready {
@@ -594,6 +602,14 @@ fn run(
                 Ok(())
             };
             loop {
+                if embryon_llm::panne::prendre() {
+                    pannes += 1;
+                    tracing::warn!("carte pleine pendant un calcul : je recharge le modèle");
+                    // Encore pleine juste après un rechargement : lui laisser le temps de se vider.
+                    std::thread::sleep(Duration::from_secs(10 * u64::from((pannes - 1).min(3))));
+                    replacer = true;
+                    break;
+                }
                 // La limite de sa naissance ne dépend ni d'un silence, ni d'un bilan, ni d'un prénom.
                 if (disc.eveil.as_ref()).is_some_and(|e| e.doit_finir(signaux.en_attente())) {
                     finir_naissance(
@@ -1314,6 +1330,9 @@ fn run(
                             contexte: notes,
                         } => {
                             emit(Event::Debut { id });
+                            if let Some(n) = panne_simulee.take() {
+                                embryon_llm::panne::simuler(n);
+                            }
                             if let Some(t) = tools.as_mut() {
                                 t.message_recu(&text);
                             }
@@ -1673,6 +1692,7 @@ fn run(
                             memory.add_message(conversation, "assistant", &garde)?;
                             memory.set_meta(CLE_EN_COURS, "")?;
                             disc.fil.tours.push((said, garde));
+                            pannes = 0;
                             if let Some(e) = disc.eveil.as_mut() {
                                 e.elle_a_parle(&answer);
                             }
@@ -2059,8 +2079,26 @@ fn run(
                         }
                         break;
                     }
-                    let message = format!("{e:#}");
+                    let mut message = format!("{e:#}");
                     tracing::warn!("demande en échec : {message}");
+                    let pleine = embryon_llm::panne::survenue();
+                    if pleine || embryon_llm::panne::carte_perdue(&e) {
+                        message = if pleine {
+                            "Ma carte graphique n'avait plus de place : un autre programme vient \
+                             sans doute de la remplir. Je recharge mon modèle, notre conversation \
+                             est gardée. Dis « reprends » et je te réponds."
+                        } else {
+                            "Ma carte graphique ne répond plus. Ferme-moi puis rouvre-moi : notre \
+                             conversation est gardée."
+                        }
+                        .into();
+                        // Son message reste dans la conversation, avec la réponse coupée.
+                        if recuperer_echange_coupe(&memory)? == Some(conversation) {
+                            disc.fil
+                                .tours
+                                .extend(tours(&memory.messages(conversation)?).pop());
+                        }
+                    }
                     if id_message.is_some() {
                         memory.set_meta(CLE_EN_COURS, "")?;
                     }

@@ -1144,6 +1144,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   couches en RAM sans assistant : ~1,7 Go rendus d'avance (calculé). Elle revient après dix minutes de place retrouvée.
   La conversation est gardée. Mesuré : 38,8 tokens/s au lieu de 59,4 et 1 565 Mo
   de carte rendus (MESURES.md). Le passage d'un mode à l'autre, avec de vrais programmes, reste à essayer.
+- Carte remplie d'un coup pendant un calcul (31/12) : llama.cpp levait une exception qui fermait le programme. Elle est
+  rattrapée (`rattraper_pannes` dans `vendor/llama-cpp-sys-2/build.rs`, `embryon-llm/src/panne.rs`) : la réponse échoue avec
+  un message, le modèle est rechargé, l'échange coupé reste dans la conversation. Pas de nouvel essai automatique : un outil
+  a pu agir avant la panne. Si le pilote perd la carte, il faut fermer et rouvrir ; la conversation est gardée aussi.
+  Essai sans remplir la carte : `EMBRYON_PANNE=60` fait échouer le 60e calcul après le début du premier message. Vérifié avec
+  un modèle minuscule et sur une carte simulée (place et envoi refusés, puis rechargement identique), pas sur la vraie carte.
 
 ### Longs textes au-delà de 4 000 mots, et démarrage après la naissance (31/12)
 

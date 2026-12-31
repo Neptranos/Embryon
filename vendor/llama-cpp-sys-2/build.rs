@@ -490,6 +490,77 @@ fn calcul_par_etapes(llama_src: &Path) {
     std::fs::write(&fichier, neuf).expect("calcul par étapes non écrit");
 }
 
+/// Embryon : une place refusée par la carte pendant un calcul lève une exception C++ qui, à travers
+/// Rust, ferme le programme. Le calcul échoue à la place, et ce contexte ne calcule plus : ce qu'il
+/// contient n'est plus sûr (crates/embryon-llm/src/panne.rs).
+fn rattraper_pannes(llama_src: &Path) {
+    const MARQUE: &str = "llama_embryon_panne";
+    const CONSTRUCTEUR: &str = "\nllama_context::llama_context(\n";
+    const LIBERER: &str = "void llama_free(llama_context * ctx) {\n    delete ctx;\n}\n";
+    const ATTENDRE: &str = "    ggml_backend_sched_synchronize(sched.get());\n\n    // FIXME: if multiple single tokens";
+    const CALCULER: &str =
+        "    const int ret = ctx->decode(batch);\n    if (ret != 0 && ret != 1) {";
+    let fichier = llama_src.join("src/llama-context.cpp");
+    let source = std::fs::read_to_string(&fichier)
+        .expect("llama-context.cpp illisible")
+        .replace("\r\n", "\n");
+    if source.contains(MARQUE) {
+        return;
+    }
+    for repere in [CONSTRUCTEUR, LIBERER, ATTENDRE, CALCULER] {
+        assert_eq!(
+            source.matches(repere).count(),
+            1,
+            "llama.cpp a changé : revoir rattraper_pannes (vendor/llama-cpp-sys-2/build.rs)"
+        );
+    }
+    let definitions = r#"
+extern "C" {
+    volatile int llama_embryon_panne = 0;
+    volatile int llama_embryon_panne_essai = 0;
+}
+static const llama_context * volatile embryon_ctx_en_panne = nullptr;
+
+static void embryon_noter_panne(const llama_context * ctx, const char * quoi) {
+    LLAMA_LOG_ERROR("embryon: calcul abandonne : %s\n", quoi);
+    embryon_ctx_en_panne = ctx;
+    llama_embryon_panne = 1;
+}
+"#;
+    let neuf = source
+        .replace(CONSTRUCTEUR, &format!("{definitions}{CONSTRUCTEUR}"))
+        .replace(
+            LIBERER,
+            "void llama_free(llama_context * ctx) {\n    delete ctx;\n    \
+             if (embryon_ctx_en_panne == ctx) {\n        embryon_ctx_en_panne = nullptr;\n    }\n}\n",
+        )
+        .replace(
+            ATTENDRE,
+            "    try {\n        ggml_backend_sched_synchronize(sched.get());\n    \
+             } catch (const std::exception & e) {\n        embryon_noter_panne(this, e.what());\n    }\n\n    \
+             // FIXME: if multiple single tokens",
+        )
+        .replace(
+            CALCULER,
+            r#"    int ret = -4;
+    if (embryon_ctx_en_panne != ctx) {
+        try {
+            if (llama_embryon_panne_essai > 0) {
+                llama_embryon_panne_essai = llama_embryon_panne_essai - 1;
+                if (llama_embryon_panne_essai == 0) {
+                    throw std::runtime_error("essai de panne");
+                }
+            }
+            ret = ctx->decode(batch);
+        } catch (const std::exception & e) {
+            embryon_noter_panne(ctx, e.what());
+        }
+    }
+    if (ret != 0 && ret != 1) {"#,
+        );
+    std::fs::write(&fichier, neuf).expect("rattrapage des pannes non écrit");
+}
+
 /// Embryon : télécharge llama.cpp (sous-module, version figée par le dépôt) s'il manque,
 /// pour qu'un simple « git clone » puis « cargo build » suffise.
 fn recuperer_llama_cpp(crate_dir: &Path, llama_src: &Path) {
@@ -623,6 +694,7 @@ fn main() {
     copie_par_morceaux(&llama_src);
     regler_attention_rdna2(&llama_src);
     calcul_par_etapes(&llama_src);
+    rattraper_pannes(&llama_src);
     let build_shared_libs = cfg!(feature = "dynamic-link");
 
     let build_shared_libs = std::env::var("LLAMA_BUILD_SHARED_LIBS")

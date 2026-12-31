@@ -11,6 +11,7 @@ mod embed;
 mod engine;
 mod format;
 mod outils_qwen;
+pub mod panne;
 mod placement;
 mod predire;
 mod rentable;
