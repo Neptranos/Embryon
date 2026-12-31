@@ -1186,6 +1186,12 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   images après son image. La consigne ne finit plus par ces mots, et un bout recopié mot pour mot après une image est retiré.
 - Lecture pendant la frappe : elle s'arrêtait après une intervention, et n'avait lieu qu'à une pause d'une seconde. La suite
   se lit maintenant dans les deux cas, tous les 25 mots sans pause. Pas encore essayé sur la carte.
+- Son sans fin (PC, 31/12) : un appel d'`exprimer_son` écrit pendant 95 s et 6 100 tokens, message suivant sans réponse. L'arrêt
+  des répétitions attendait 7 500 octets répétés à l'identique ; des notes dont un chiffre change lui échappent (cause
+  probable, texte non gardé). Un outil sans texte libre peut maintenant donner la taille maximale d'un appel : 2 600 octets
+  pour un son (64 notes en prennent ~2 000), 1 500 s'il se répète mot pour mot. Elle refait alors plus court, deux fois au plus,
+  ou répond sans lui. Code et documents : aucune limite de taille.
+- « (Silence) » écrit après un son seul : retiré de l'écran et de la voix (`embryon-core/src/texte.rs`).
 - Moteur, colonnes vides des experts (`sauter_experts_vides`, build.rs de llama-cpp-sys-2) : à la lecture, un expert reçoit
   rarement de quoi remplir sa tuile, et le reste était calculé pour rien. Sur la carte (31/12) : ~10 % de temps et 7 à 9 %
   d'énergie en moins, 4 réponses identiques octet pour octet à température 0, contrôles des calculs sans écart. Lire les

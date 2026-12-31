@@ -94,6 +94,10 @@ pub struct ToolSpec {
     pub description: String,
     /// Paramètres.
     pub params: Vec<ToolParam>,
+    /// Taille d'un appel, en octets, qu'aucun usage normal n'atteint : au-delà, il est coupé. À ne
+    /// mettre que sur un outil sans texte libre ; un code ou un document n'en a jamais.
+    #[serde(skip)]
+    pub taille_max: Option<usize>,
 }
 
 impl ToolSpec {
@@ -103,7 +107,14 @@ impl ToolSpec {
             name: name.into(),
             description: description.into(),
             params,
+            taille_max: None,
         }
+    }
+
+    /// Coupe un appel plus long que `octets`.
+    pub fn au_plus(mut self, octets: usize) -> Self {
+        self.taille_max = Some(octets);
+        self
     }
 }
 

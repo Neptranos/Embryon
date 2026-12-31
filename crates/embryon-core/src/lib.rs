@@ -8,6 +8,7 @@ pub mod carte;
 pub mod config;
 pub mod json;
 pub mod reglages;
+pub mod texte;
 
 pub use approbation::{Approbations, Demande};
 pub use config::{

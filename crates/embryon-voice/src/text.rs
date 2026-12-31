@@ -436,6 +436,9 @@ fn is_abbreviation(before: &str) -> bool {
 /// Nettoie une phrase du modèle avant de la dire : retire le Markdown, les
 /// blocs de code, les liens, les émojis ; remplace quelques symboles.
 pub fn clean_for_speech(text: &str) -> String {
+    if embryon_core::texte::que_du_silence(text) {
+        return String::new();
+    }
     let text = &crate::graphie::avant(text);
     let mut s = String::with_capacity(text.len());
     let mut in_code = false;

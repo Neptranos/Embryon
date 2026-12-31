@@ -230,7 +230,7 @@ impl Discussion {
         let t = sans_image_decrite(reponse, &|a| self.adresses.contains(a), oral);
         let t = sans_empreintes(&t, &self.empreintes);
         // Un son seul finit parfois par des caractères invisibles : la bulle restait vide.
-        if contexte::invisible(&t) {
+        if contexte::invisible(&t) || embryon_core::texte::que_du_silence(&t) {
             return String::new();
         }
         if oral {
@@ -588,10 +588,15 @@ impl Discussion {
                     appels_coupes += 1;
                     note = true;
                     images.clear();
-                    message = "[Note du système : ton appel d'outil était trop long et a été \
-                               coupé, rien n'a été exécuté. Recommence en plusieurs appels plus \
-                               courts, par exemple un fichier à la fois.]"
-                        .into();
+                    message = if stats.repetee {
+                        "[Note du système : ton appel d'outil n'en finissait pas et a été coupé, \
+                         rien n'a été exécuté. Refais-le bien plus court, ou réponds sans lui.]"
+                    } else {
+                        "[Note du système : ton appel d'outil était trop long et a été coupé, \
+                         rien n'a été exécuté. Recommence en plusieurs appels plus courts, par \
+                         exemple un fichier à la fois.]"
+                    }
+                    .into();
                     continue 'demande;
                 }
                 if let Some(e) = session

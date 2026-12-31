@@ -389,6 +389,8 @@ pub fn outil() -> ToolSpec {
             },
         ],
     )
+    // Un son prend 100 à 500 octets ; 64 notes, le maximum joué, environ 2 000.
+    .au_plus(2_600)
 }
 
 #[cfg(test)]
