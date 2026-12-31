@@ -229,6 +229,10 @@ impl Discussion {
         let oral = self.sons && !self.dit.is_empty() && reponse.chars().count() < 600;
         let t = sans_image_decrite(reponse, &|a| self.adresses.contains(a), oral);
         let t = sans_empreintes(&t, &self.empreintes);
+        // Un son seul finit parfois par des caractères invisibles : la bulle restait vide.
+        if contexte::invisible(&t) {
+            return String::new();
+        }
         if oral {
             sans_code_seul(&t, &self.dit)
         } else {

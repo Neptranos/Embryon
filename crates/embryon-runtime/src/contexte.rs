@@ -524,6 +524,16 @@ pub fn apres_le_son(dit: &str) -> String {
     )
 }
 
+/// Rien à voir dans ce texte : des blancs, des caractères de largeur nulle ou des variantes seules.
+pub fn invisible(texte: &str) -> bool {
+    texte.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
+                | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+    })
+}
+
 /// Veut-il un son sans paroles ? Finir sans un mot est alors la bonne réponse.
 pub fn sans_paroles(dit: &str) -> bool {
     let t: String = (dit.to_lowercase().replace('’', "'"))
@@ -1167,6 +1177,8 @@ mod tests {
 
     #[test]
     fn un_son_sans_paroles() {
+        assert!(invisible(" \u{200b}\n\u{fe0f}") && invisible(""));
+        assert!(!invisible("♪") && !invisible("🎶"));
         for t in [
             "Fais-moi un son doux, sans rien dire d'autre.",
             "Réponds seulement par un son.",
