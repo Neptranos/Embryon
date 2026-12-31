@@ -47,13 +47,35 @@ pub(super) fn placer_couches(
     couches_forcees()
         .or(spec.moe_couches_ram)
         .unwrap_or_else(|| {
-            Poids::lire(chemin).unwrap_or_default().couches_en_ram(
-                engine.gpu_free_memory(),
-                embryon_llm::ram_libre(),
-                en_plus,
-                min.max(plancher(spec)),
-            )
+            let (libre, ram) = (engine.gpu_free_memory(), embryon_llm::ram_libre());
+            let poids = Poids::lire(chemin).unwrap_or_default();
+            let n = couches_au_chargement(&poids, libre, ram, en_plus, min.max(plancher(spec)));
+            let mo = |o: Option<usize>| o.map(|o| o >> 20);
+            tracing::info!(
+                "placement : {n} couches en RAM ({:?} Mo libres sur la carte, {:?} en mémoire vive)",
+                mo(libre),
+                mo(ram)
+            );
+            n
         })
+}
+
+/// L'assistant pousse environ deux couches de plus en mémoire vive. Au-delà de
+/// [`COUCHES_ASSISTANT`], il ne les rattrape plus : 9 couches avec lui écrivent comme 7 sans lui
+/// (38 tokens/s, 31/12) et prennent 800 Mo de mémoire vive de plus à ses programmes.
+fn couches_au_chargement(
+    poids: &Poids,
+    libre: Option<usize>,
+    ram: Option<usize>,
+    en_plus: u64,
+    min: u32,
+) -> u32 {
+    let n = poids.couches_en_ram(libre, ram, en_plus, min);
+    if n > COUCHES_ASSISTANT && en_plus > 0 {
+        poids.couches_en_ram(libre, ram, 0, min)
+    } else {
+        n
+    }
 }
 
 /// Charge un modèle, en réessayant : juste après une création d'image ou une séance, la
@@ -356,5 +378,30 @@ pub(super) fn ouvrir_session<'m>(
                 *n_ctx /= 2;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trop_de_couches_pour_l_assistant() {
+        const MO: usize = 1 << 20;
+        let mut p = Poids::default();
+        p.experts_factices(30, 322 << 20); // 9 660 Mo
+        let voulu = embryon_llm::PLACE_ASSISTANT;
+        let n = |libre: usize, en_plus| {
+            couches_au_chargement(&p, Some(libre * MO), Some(8_000 * MO), en_plus, 3)
+        };
+        // Carte libre : trois couches et l'assistant, comme avant.
+        assert_eq!(n(13_000, voulu), 3);
+        // Un navigateur : une ou deux couches de plus pour garder l'assistant.
+        assert_eq!((n(10_800, voulu), n(10_800, 0)), (5, 4));
+        // Ses programmes prennent beaucoup de place : neuf couches avec lui, sept sans lui.
+        assert_eq!(p.couches_en_ram(Some(9_650 * MO), None, voulu, 3), 9);
+        assert_eq!(n(9_650, voulu), 7);
+        // Et il n'est pas rappelé ensuite au prix de couches en plus.
+        assert_eq!(couches_pour_assistant(&p, 7, 1_300 * MO, None), None);
     }
 }

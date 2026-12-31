@@ -215,4 +215,6 @@ Une passe par placement, même texte, départ à 45 °C, aucun autre programme. 
 | 9 + assistant | 38,3 | 112 | 2,94 | 64 °C | 10 906 Mo | 3 211 Mo |
 
 - Table des mots en une seule copie : environ 1 Go de mémoire vive rendu, même vitesse.
+- ONLYOFFICE, vidéo et onglets ouverts avant elle : 9 couches + assistant choisies seule, 41 à 44 t/s, 15 154 Mo de carte au total,
+  1 534 Mo de RAM libres au plus bas, tout reste fluide. Ouverte avant ONLYOFFICE, l'essai a été coupé par sa garde de mémoire.
 - ONLYOFFICE prend jusqu'à 2 618 Mo pendant 5 à 8 s à l'ouverture, puis 830 à 1 410 Mo.

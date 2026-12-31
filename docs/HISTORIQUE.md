@@ -1037,6 +1037,8 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
 - `core.mode_frais`, allumé : 3 couches en RAM au moins, jamais tout sur la carte. L'assistant est d'abord rendu si la carte se
   remplit (sécurité), puis, après trois minutes et au calme, une ou deux couches de plus partent en RAM pour qu'il revienne, six
   au plus. Retour à 3 couches après dix minutes de place. Rechargement du modèle sans perdre la conversation.
+- La même limite de six vaut au lancement (31/12). Avec ONLYOFFICE et un navigateur déjà ouverts, elle choisissait 9 couches et
+  l'assistant : tout restait fluide, mais 1,5 Go de mémoire vive libres. 7 sans lui écrivent aussi vite et en laissent 800 Mo de plus.
 - Premier pic malgré le dosage dès 80 °C, cause déduite du code : le point chaud retombe en quelques secondes après une longue
   écriture alors que le radiateur reste chaud. La lecture suivante part donc sous 80 °C, sans dose. À confirmer au journal
   (« lecture dosée à … »). Doser plus bas demande l'accord de Jérémie.
