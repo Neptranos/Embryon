@@ -30,6 +30,8 @@ pub(super) struct Discussion {
     pub(super) sons: bool,
     /// Levé quand Jérémie écrit pendant ce qu'elle fait d'elle-même : elle s'arrête là.
     pub(super) ceder: Option<Arc<AtomicBool>>,
+    /// Sa naissance finie, son invite a changé : à relire dès que personne n'attend.
+    pub(super) a_basculer: bool,
 }
 
 /// Nombre de fois où elle continue seule un message que Jérémie n'a pas demandé. Ses réponses, elles,
@@ -242,6 +244,7 @@ impl Discussion {
         emit: &dyn Fn(Event),
     ) {
         let debut = std::time::Instant::now();
+        self.a_basculer = false;
         // Relire coûte cher (de 1 170 tokens/s au début à 130 vers 32 000) : on borne.
         let budget = (session.n_ctx() / 4).min(6144);
         let n = self.fil.a_resumer(budget, &|t| session.compter(t));
@@ -275,6 +278,44 @@ impl Discussion {
             "conversation reprise en {:.1} s ({n} tours résumés)",
             debut.elapsed().as_secs_f32()
         );
+    }
+
+    /// Passe à l'invite et aux outils du moment. S'il écrit entre-temps, elle répond d'abord avec
+    /// ceux d'avant, et la lecture reprend ensuite où elle en était (31 s d'attente, 31/12).
+    pub(super) fn basculer(
+        &mut self,
+        session: &mut ChatSession<'_>,
+        tools: Option<&dyn ToolBox>,
+        stop: &Arc<AtomicBool>,
+    ) {
+        let budget = (session.n_ctx() / 4).min(6144);
+        if session.ctx_used() == 0 || self.fil.a_resumer(budget, &|t| session.compter(t)) > 0 {
+            self.reconstruire(session, tools, &|_| {});
+            prechauffer(session);
+            return;
+        }
+        let debut = Instant::now();
+        let amorce = self.fil.amorce(budget, &|t| session.compter(t));
+        let r = session.passer_a(
+            &self.systeme(tools),
+            &self.outils(tools),
+            amorce,
+            self.reflexion,
+            stop,
+        );
+        self.a_basculer = matches!(r, Ok(false));
+        match r {
+            Ok(true) => tracing::info!(
+                "nouvelle invite lue en {:.1} s, {} tokens",
+                debut.elapsed().as_secs_f32(),
+                session.ctx_used()
+            ),
+            Ok(false) => tracing::info!("nouvelle invite : il écrit, la suite plus tard"),
+            Err(e) => {
+                tracing::warn!("nouvelle invite non lue : {e:#}");
+                self.reconstruire(session, tools, &|_| {});
+            }
+        }
     }
 
     /// Contexte presque plein et personne ne parle : le résume et le refait maintenant, plutôt que

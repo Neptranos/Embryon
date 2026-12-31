@@ -413,8 +413,22 @@ fn veiller(g: &Garde, carte: Thermometre, ouvrir: fn() -> Option<Thermometre>) {
     }
 }
 
-/// Quelqu'un attend maintenant : la lecture faite d'avance finit son lot sans se reposer.
+/// Quelqu'un attend, jusqu'à [`detendre`].
+static PRESSEE: AtomicBool = AtomicBool::new(false);
+
+/// Plus personne n'attend : les lectures de fond s'étalent de nouveau.
+pub fn detendre() {
+    PRESSEE.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn pressee() -> bool {
+    PRESSEE.load(Ordering::SeqCst)
+}
+
+/// Quelqu'un attend maintenant : la lecture faite d'avance finit son lot sans se reposer, et celles
+/// qui la suivraient ne s'étalent pas non plus.
 pub fn presser() {
+    PRESSEE.store(true, Ordering::SeqCst);
     if let Some(Some(g)) = GARDE.get() {
         if g.muette.load(Ordering::SeqCst) {
             g.dosee.store(false, Ordering::SeqCst);

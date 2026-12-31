@@ -134,6 +134,17 @@ impl Essai {
         }
     }
 
+    /// Pour un modèle qui ne finit jamais.
+    fn arreter_la_reponse(&self) {
+        self.jusqu_a(|e| match e {
+            Event::Echec { message, .. } => panic!("{message}"),
+            e => matches!(e, Event::Token { .. }),
+        });
+        self.agent.send(Request::Stop);
+        let v = self.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
+        assert!(matches!(v.last(), Some(Event::Answer { .. })), "{v:?}");
+    }
+
     fn fermer(self) {
         self.agent.send(Request::Quit);
         self.jusqu_a(|e| matches!(e, Event::Closed { .. }));
@@ -513,19 +524,28 @@ fn apres_une_panne_la_discussion_reprend() {
 fn carte_pleine_en_pleine_reponse() {
     let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
     let d = dossier("carte-pleine");
-    let e = Essai::ouvrir(config(&d, "bref.gguf"), true);
+    let e = Essai::ouvrir(config(&d, "bavard.gguf"), true);
     e.envoyer(1, "Bonjour.");
-    e.reponse(1);
-    embryon_llm::panne::simuler(3);
+    e.arreter_la_reponse();
+    embryon_llm::panne::simuler(12);
     e.envoyer(2, "Raconte ta journée.");
     let v = e.jusqu_a(|e| matches!(e, Event::Answer { .. } | Event::Echec { .. }));
-    match v.last() {
-        Some(Event::Echec { id: 2, message }) => assert!(message.contains("plus de place")),
-        e => panic!("{e:?}"),
-    }
+    // Ce qu'elle avait écrit reste, et la raison est dite.
+    let Some(Event::Answer {
+        text: debut,
+        id: 2,
+        interrompue: true,
+        ..
+    }) = v.last()
+    else {
+        panic!("{:?}", v.last())
+    };
+    assert!(!debut.is_empty());
+    let v = e.jusqu_a(|e| matches!(e, Event::Info { .. }));
+    assert!(matches!(v.last(), Some(Event::Info { message }) if message.contains("plus de place")));
     // Dès le message suivant, elle répond, avec tout ce qui a été dit avant.
     e.envoyer(3, "Reprends.");
-    e.reponse(3);
+    e.arreter_la_reponse();
     e.agent.send(Request::ListConversations { query: None });
     let v = e.jusqu_a(|e| matches!(e, Event::Conversations { .. }));
     let Some(Event::Conversations { courante, .. }) = v.last() else {
@@ -537,7 +557,30 @@ fn carte_pleine_en_pleine_reponse() {
         unreachable!()
     };
     assert_eq!(messages.len(), 6);
+    assert!(messages[3].content.starts_with(debut.as_str()));
+    assert!(messages[3].content.contains("[réponse coupée"));
     assert!(!embryon_llm::panne::survenue());
+    e.fermer();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Le premier calcul d'un message cherche dans ses souvenirs, avec un contexte à part : une panne
+/// là se répare sans recharger le cœur, et ne bloque ni cette réponse ni les suivantes.
+#[test]
+fn carte_pleine_en_cherchant_ses_souvenirs() {
+    let _g = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dossier("carte-pleine-sens");
+    let mut cfg = config(&d, "bavard.gguf");
+    cfg.memory.embedding_model = "sens.gguf".into();
+    let e = Essai::ouvrir(cfg, true);
+    for id in 1..=3 {
+        if id == 2 {
+            embryon_llm::panne::simuler(1);
+        }
+        e.envoyer(id, "De quoi te souviens-tu ?");
+        e.arreter_la_reponse();
+        assert!(!embryon_llm::panne::survenue());
+    }
     e.fermer();
     let _ = std::fs::remove_dir_all(d);
 }
@@ -878,10 +921,13 @@ fn la_naissance_finit_toujours() {
             e.jusqu_a(nee);
         }
         if !parle {
-            // Son nouveau départ est enregistré aussitôt : le prochain lancement ne le relit pas.
+            // Son nouveau départ est lu et enregistré dès que personne n'attend : le prochain lancement ne le relit pas.
             let gardee = cfg.vault_dir().join("preparation.scelle");
+            // Celui de l'éveil y est déjà, écrit au plus tard à l'instant.
+            let nee_a = std::time::SystemTime::now() + Duration::from_millis(500);
+            let ecrit = || gardee.metadata().and_then(|m| m.modified());
             for _ in 0..200 {
-                if gardee.is_file() {
+                if ecrit().is_ok_and(|t| t > nee_a) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));

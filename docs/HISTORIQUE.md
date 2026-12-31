@@ -1152,6 +1152,16 @@ avec), et son carnet de sons lui est relu dès que la conversation a été racco
   a pu agir avant la panne. Si le pilote perd la carte, il faut fermer et rouvrir ; la conversation est gardée aussi.
   Essai sans remplir la carte : `EMBRYON_PANNE=60` fait échouer le 60e calcul après le début du premier message. Vérifié avec
   un modèle minuscule et sur une carte simulée (place et envoi refusés, puis rechargement identique), pas sur la vraie carte.
+- Panne au tout premier calcul (31/12, vue sur le PC avec `EMBRYON_PANNE=1`) : c'est la recherche dans ses souvenirs, qui
+  a son propre contexte, et chaque message suivant échouait. Ce contexte est maintenant refait sur place (`embed.rs`),
+  sans recharger le cœur. S'il échoue encore, elle cherche par les mots, sait qu'il peut lui manquer des souvenirs, et
+  répond. Aucun texte technique à l'écran : le détail est au journal.
+- Après une panne en pleine réponse, ce qu'elle avait écrit reste à l'écran et dans la conversation, suivi de
+  « [réponse coupée…] » : « reprends » a donc de quoi continuer. Avant, ce début était perdu.
+- Naissance finie : elle relit une autre invite (10 700 tokens). Un message écrit pendant ce temps attendait la fin,
+  étalée (31 s). Maintenant `ChatSession::passer_a` s'arrête entre deux lots, remet la conversation d'avant, et reprend
+  la lecture où elle en était quand plus personne n'attend. Les autres lectures de fond ne s'étalent plus dès qu'il écrit.
+  Fermée avant la fin de cette lecture, elle la refait au lancement suivant.
 - Lectures pendant l'éveil (31/12), comptées ici sur une naissance simulée avec un petit modèle : 5 à 6 lectures de 1 000 à
   1 500 tokens entre deux paroles, toutes sans attente, donc déjà dosées. Restaient à fond : celles de moins de 100 tokens que
   personne n'attend, maintenant dosées dès 32, les images, et les messages de Jérémie. Chaque lecture de 32 tokens ou plus est

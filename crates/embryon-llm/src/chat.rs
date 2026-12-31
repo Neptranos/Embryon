@@ -279,6 +279,9 @@ pub struct ChatSession<'m> {
     enchaine: bool,
     /// Voir `sans_attente`.
     seule: bool,
+    /// Voir [`Self::passer_a`] : cette lecture s'arrête au signal, et ce qui en est déjà lu.
+    interruptible: bool,
+    tete_en_cours: Option<Tete>,
     /// Voir `garder_libre` : octets à laisser, dernier regard, et s'il était déjà sous le seuil.
     a_garder: usize,
     place_vue: Instant,
@@ -353,6 +356,8 @@ impl<'e> Model<'e> {
             d_avance: false,
             enchaine: false,
             seule: false,
+            interruptible: false,
+            tete_en_cours: None,
             a_garder: 0,
             place_vue: Instant::now(),
             place_basse: false,
@@ -929,6 +934,103 @@ impl<'m> ChatSession<'m> {
         }
     }
 
+    /// Change d'invite, d'outils et d'échanges à rejouer, sans faire attendre : si `stop` se lève,
+    /// la conversation d'avant est remise telle quelle (faux), et ce qui est déjà lu de la
+    /// nouvelle invite sert à la fois suivante.
+    pub fn passer_a(
+        &mut self,
+        systeme: &str,
+        outils: &[ToolSpec],
+        amorce: Vec<Turn>,
+        reflexion: usize,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<bool> {
+        let etat = (self.n_past > 0).then(|| self.sauver());
+        let avant = (
+            std::mem::take(&mut self.system),
+            std::mem::take(&mut self.outils),
+            std::mem::take(&mut self.amorce),
+            self.reflexion,
+            std::mem::take(&mut self.annonce),
+            self.tete.take(),
+        );
+        self.preparer(systeme, outils, amorce, reflexion);
+        let ancien = self.stop.replace(Arc::clone(stop));
+        self.interruptible = true;
+        let r = self.lire_nouvelle_tete().and_then(|()| self.prechauffer());
+        self.interruptible = false;
+        self.stop = ancien;
+        match r {
+            Ok(()) => {
+                self.tete_en_cours = None;
+                return Ok(true);
+            }
+            Err(e) if !e.is::<LectureArretee>() => {
+                self.reset();
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+        // Lue en entier mais pas ses échanges : elle resservira aussi.
+        if let Some(t) = self.tete.take() {
+            self.tete_en_cours = Some(t);
+        }
+        self.reset();
+        (
+            self.system,
+            self.outils,
+            self.amorce,
+            self.reflexion,
+            self.annonce,
+            self.tete,
+        ) = avant;
+        if let Some(e) = etat {
+            if let Err(e) = self.restaurer(&e) {
+                self.reset();
+                return Err(e);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lit l'invite et les outils en reprenant ce qu'un essai interrompu en avait lu. Le contexte
+    /// finit vide : la suite les remet d'un coup.
+    fn lire_nouvelle_tete(&mut self) -> Result<()> {
+        let texte = self.texte_de_tete();
+        let tokens = self.model.vocab().tokenize(texte.as_bytes(), true, true);
+        self.check_room(tokens.len())?;
+        let mut lus = 0;
+        if let Some(t) = self.tete_en_cours.take() {
+            if tokens.starts_with(&t.tokens) && self.ctx.state_seq_set(&t.etat, 0).is_ok() {
+                lus = t.tokens.len();
+            } else {
+                self.ctx.clear_kv_cache();
+            }
+        }
+        let r = if lus < tokens.len() {
+            self.lire_a(&tokens[lus..], lus as i32).map(|_| ())
+        } else {
+            Ok(())
+        };
+        let fait = (self.ctx.kv_cache_seq_pos_max(0) + 1).max(0) as usize;
+        let garde = (self.ctx)
+            .state_seq_get(0, LlamaStateSeqFlags::empty())
+            .ok()
+            .filter(|_| fait > 0 && fait <= tokens.len())
+            .map(|etat| Tete {
+                tokens: tokens[..fait].to_vec(),
+                etat,
+            });
+        self.ctx.clear_kv_cache();
+        if let Err(e) = r {
+            self.tete_en_cours = garde;
+            return Err(e);
+        }
+        self.tete = garde;
+        self.tete_neuve = self.tete.is_some();
+        Ok(())
+    }
+
     /// L'invite et les outils tels que le modèle vient de les lire, en octets, pour les
     /// remettre au prochain lancement ([`Self::rendre_tete`]). `None` : rien de neuf.
     pub fn tete_a_garder(&mut self) -> Option<Vec<u8>> {
@@ -1043,7 +1145,9 @@ impl<'m> ChatSession<'m> {
         let note = std::mem::take(&mut self.enchaine) && tokens.len() <= self.n_batch;
         let mut travail = if note {
             Travail::Avance(usize::MAX)
-        } else if self.d_avance || self.seule || (self.a_part && self.stop.is_some()) {
+        } else if (self.d_avance || self.seule || (self.a_part && self.stop.is_some()))
+            && !crate::chaleur::pressee()
+        {
             Travail::Avance(tokens.len())
         } else {
             Travail::Lecture(tokens.len())
@@ -1055,7 +1159,9 @@ impl<'m> ChatSession<'m> {
         });
         for chunk in tokens.chunks(self.n_batch) {
             // Une pensée de fond laisse la place tout de suite : son contexte est jeté après.
-            if self.a_part && self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            if (self.a_part || self.interruptible)
+                && (self.stop.as_ref()).is_some_and(|s| s.load(Ordering::SeqCst))
+            {
                 return Err(LectureArretee.into());
             }
             batch.clear();

@@ -370,9 +370,10 @@ fn run(
         silence_permis: false,
         sons: false,
         ceder: None,
+        a_basculer: false,
     };
     // Arrêtée en pleine réponse la dernière fois : reprendre cette discussion-là.
-    let coupee = recuperer_echange_coupe(&memory)?;
+    let coupee = recuperer_echange_coupe(&memory, "")?;
     let mut conversation = match coupee {
         Some(c) => c,
         None => memory.new_conversation()?,
@@ -622,8 +623,12 @@ fn run(
                         emit,
                     );
                     demander_prenom(&disc, &mut suites);
-                    prechauffer(&mut session);
-                    garder_preparation(&disc, &mut session, &memory, &path);
+                    if signaux.debut_fond() {
+                        session.sans_attente(true);
+                        disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
+                        session.sans_attente(false);
+                        garder_preparation(&disc, &mut session, &memory, &path);
+                    }
                 }
                 // Travaux terminés : elle regarde ce qu'elle a fait, sauf si Jérémie attend.
                 if let Some(i) = (suites.iter().any(|s| s.reagir) && signaux.debut_fond())
@@ -761,7 +766,7 @@ fn run(
                     && expert_actif.is_none()
                     && disc.eveil.as_ref().and_then(Eveil::attente).is_none()
                     && repris_au != Some(derniere_activite);
-                let duree = if urgence {
+                let duree = if urgence || disc.a_basculer {
                     Duration::from_secs(1)
                 } else if scans.is_empty() {
                     let note =
@@ -811,6 +816,11 @@ fn run(
                         // Temps mort : une seule chose à la fois, et tout s'arrête dès
                         // qu'une demande arrive.
                         if !signaux.debut_fond() {
+                            continue;
+                        }
+                        if disc.a_basculer {
+                            disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
+                            garder_preparation(&disc, &mut session, &memory, &path);
                             continue;
                         }
                         if !scans.is_empty() && !urgence {
@@ -927,10 +937,9 @@ fn run(
                                     ..Default::default()
                                 });
                             }
-                            if choix.prenom_appris || session.ctx_used() == 0 {
-                                disc.reconstruire(&mut session, tools.as_deref(), &|_| {});
+                            if choix.prenom_appris || disc.a_basculer || session.ctx_used() == 0 {
+                                disc.basculer(&mut session, tools.as_deref(), &signaux.arret);
                                 deleguees.clear();
-                                prechauffer(&mut session);
                                 garder_preparation(&disc, &mut session, &memory, &path);
                             }
                             // Le reste du travail de fond garde son rythme d'une fois par minute.
@@ -1321,6 +1330,8 @@ fn run(
                     Request::Send { id, .. } => Some(*id),
                     _ => None,
                 };
+                // Ce qu'elle a écrit de sa réponse : une panne ne l'efface pas.
+                let ecrit = std::cell::RefCell::new(String::new());
                 let outcome: Result<()> = (|| {
                     match req {
                         Request::Send {
@@ -1443,7 +1454,14 @@ fn run(
                                 registre.compter_utilisation(&experts[i].0, &aujourdhui());
                                 let _ = registre.sauver(&dossier_experts);
                             }
-                            let sens = sens(embedder.as_mut(), &text)?;
+                            // Sans recherche par le sens, il reste celle par les mots.
+                            let (sens, sans_recherche) = match sens(embedder.as_mut(), &text) {
+                                Ok(v) => (v, false),
+                                Err(e) => {
+                                    tracing::warn!("souvenirs cherchés par les mots seuls : {e:#}");
+                                    (None, true)
+                                }
+                            };
                             let found = souvenirs::recall(cfg, &memory, sens.as_deref(), &text)?;
                             // Leurs numéros, jamais leur contenu.
                             let numeros: Vec<i64> = found.iter().map(|m| m.id).collect();
@@ -1481,6 +1499,13 @@ fn run(
                                      intervenue en disant « {i} ». Tiens-en compte, sans te \
                                      répéter.)"
                                 ));
+                            }
+                            if sans_recherche {
+                                prompt.push_str(
+                                    "\n\n(Pour toi : la recherche dans tes souvenirs a mal marché \
+                                     cette fois, il peut en manquer. Si la réponse en dépend, \
+                                     dis-le simplement, sans affirmer que tu ne sais pas.)",
+                                );
                             }
                             for s in suites.drain(..).filter(|s| !s.note.is_empty()) {
                                 prompt.push_str(&format!("\n\n(Pour toi : {})", s.note));
@@ -1650,6 +1675,16 @@ fn run(
                                     emit(Event::Reflexion);
                                 }
                                 disc.dit.clone_from(&text);
+                                let suivre = |e: Event| {
+                                    if let Event::Token { text } = &e {
+                                        let mut d = ecrit.borrow_mut();
+                                        if text.is_empty() {
+                                            d.clear();
+                                        }
+                                        d.push_str(text);
+                                    }
+                                    emit(e);
+                                };
                                 disc.repondre(
                                     &mut session,
                                     &mut vision,
@@ -1658,7 +1693,7 @@ fn run(
                                     &memory,
                                     &prompt,
                                     image.as_deref(),
-                                    emit,
+                                    &suivre,
                                 )?
                             };
                             let answer = disc.au_propre(&answer);
@@ -2082,6 +2117,7 @@ fn run(
                     let mut message = format!("{e:#}");
                     tracing::warn!("demande en échec : {message}");
                     let pleine = embryon_llm::panne::survenue();
+                    let debut = disc.au_propre(&ecrit.take()).trim().to_owned();
                     if pleine || embryon_llm::panne::carte_perdue(&e) {
                         message = if pleine {
                             "Ma carte graphique n'avait plus de place : un autre programme vient \
@@ -2093,16 +2129,45 @@ fn run(
                         }
                         .into();
                         // Son message reste dans la conversation, avec la réponse coupée.
-                        if recuperer_echange_coupe(&memory)? == Some(conversation) {
+                        if recuperer_echange_coupe(&memory, &debut)? == Some(conversation) {
                             disc.fil
                                 .tours
                                 .extend(tours(&memory.messages(conversation)?).pop());
                         }
                     }
+                    // Le détail est au journal : à l'écran, il ne lui servirait à rien.
+                    if !pleine
+                        && embryon_llm::panne::de_calcul(&e)
+                        && !embryon_llm::panne::carte_perdue(&e)
+                    {
+                        message =
+                            "Un calcul a échoué. Redemande-moi ; si cela recommence, ferme-moi \
+                                   puis rouvre-moi : notre conversation est gardée."
+                                .into();
+                    }
                     if id_message.is_some() {
                         memory.set_meta(CLE_EN_COURS, "")?;
                     }
                     emit(match id_message {
+                        // Ce qui est écrit reste à l'écran, et elle le continuera.
+                        Some(id) if pleine && !debut.is_empty() => {
+                            session.reset();
+                            emit(Event::Answer {
+                                text: debut,
+                                prompt_tokens: 0,
+                                prompt_tps: 0.0,
+                                gen_tps: 0.0,
+                                ctx_used: 0,
+                                ctx_max,
+                                memories_used: 0,
+                                extracts_used: 0,
+                                question: String::new(),
+                                expert: None,
+                                id,
+                                interrompue: true,
+                            });
+                            Event::Info { message }
+                        }
                         Some(id) => {
                             // Contexte peut-être à moitié écrit : refait au prochain message.
                             session.reset();
@@ -2391,8 +2456,8 @@ mod tests {
             &serde_json::to_string(&(c, "Bonjour")).unwrap(),
         )
         .unwrap();
-        recuperer_echange_coupe(&m).unwrap();
-        recuperer_echange_coupe(&m).unwrap();
+        recuperer_echange_coupe(&m, "").unwrap();
+        recuperer_echange_coupe(&m, "").unwrap();
         let messages = m.messages(c).unwrap();
         assert_eq!(messages.len(), 2, "une seule fois");
         assert_eq!(messages[0].content, "Bonjour");

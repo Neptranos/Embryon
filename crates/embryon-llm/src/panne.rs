@@ -35,6 +35,11 @@ pub fn simuler(n: i32) {
     unsafe { llama_embryon_panne_essai.store(n, Ordering::SeqCst) };
 }
 
+/// Un calcul a échoué, quelle qu'en soit la cause : le détail n'est pas pour l'écran.
+pub fn de_calcul(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<DecodeError>())
+}
+
 /// Le pilote a perdu la carte : seul un nouveau lancement la rouvre.
 pub fn carte_perdue(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {

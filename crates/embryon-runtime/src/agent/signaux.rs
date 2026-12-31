@@ -81,6 +81,11 @@ impl Signaux {
             self.arret.store(true, Ordering::SeqCst);
             return false;
         }
+        embryon_llm::chaleur::detendre();
+        // Une demande arrivée entre-temps attend quand même.
+        if self.en_attente() {
+            embryon_llm::chaleur::presser();
+        }
         // Un « Stop » arrivé après la dernière réponse ne vise pas ce travail.
         self.stop.store(false, Ordering::SeqCst);
         true
